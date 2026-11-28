@@ -540,11 +540,11 @@ mod tests {
 
     #[test]
     fn hosts_and_origins() {
-        assert!(local_host("127.0.0.1:4466", 4466));
-        assert!(local_host("localhost:4466", 4466));
-        assert!(local_host("localhost", 4466));
-        assert!(!local_host("evil.example:4466", 4466));
-        assert!(!local_host("127.0.0.1:80", 4466));
+        assert!(local_host("127.0.0.1:4477", 4477));
+        assert!(local_host("localhost:4477", 4477));
+        assert!(local_host("localhost", 4477));
+        assert!(!local_host("evil.example:4477", 4477));
+        assert!(!local_host("127.0.0.1:80", 4477));
         assert!(local_origin("http://localhost:3000"));
         assert!(local_origin("http://127.0.0.1"));
         assert!(!local_origin("https://evil.example"));

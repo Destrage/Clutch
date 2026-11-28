@@ -11,9 +11,10 @@ consistent with Stream Deck, hotkeys and macros.
 - **MCP server** built into the app, **off by default**, under Settings → Remote control →
   **AI assistants (MCP)**:
   - Streamable HTTP transport on `http://127.0.0.1:<port>/mcp` (localhost only, default port
-    4466), with a bearer token generated on first enable. **Copy connection** puts a ready
-    config snippet (URL + token) on the clipboard for Claude, Cursor and similar clients;
-    **Copy as command** gives the stdio form. **New token** replaces a leaked token.
+    4477, next to obs-websocket's 4455 and the overlay server's 4466), with a bearer token
+    generated on first enable. **Copy connection** puts a ready config snippet (URL + token)
+    on the clipboard for Claude, Cursor and similar clients; **Copy as command** gives the
+    stdio form. **New token** replaces a leaked token.
   - `clutch --mcp-stdio` runs a small stdio bridge that relays to the running app, for clients
     that only launch stdio servers. It exits with a clear error when Clutch isn't running or MCP
     is off.

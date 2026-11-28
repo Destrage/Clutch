@@ -11,8 +11,8 @@ use crate::studio::Studio;
 
 pub use http::PROTOCOL_VERSIONS;
 
-/// The default port (obs-websocket uses 4455).
-pub const DEFAULT_PORT: u16 = 4466;
+/// The default port (obs-websocket uses 4455, the overlay server 4466).
+pub const DEFAULT_PORT: u16 = 4477;
 
 pub struct Mcp {
     server: http::Server,
