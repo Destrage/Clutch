@@ -1,0 +1,112 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Clutch soundboard effects</title>
+<style>
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; }
+  .effect {
+    position: absolute; opacity: 0;
+    transition: opacity var(--ms) ease, transform var(--ms) cubic-bezier(0.2, 0.9, 0.3, 1.2);
+  }
+  .effect img, .effect video { display: block; width: 100%; height: auto; }
+  .effect.none { transition: none; }
+  .effect.fade { transform: none; }
+  .effect.pop { transform: scale(0.4); }
+  .effect.slide { transform: translateY(var(--from)); }
+  .effect.shown { opacity: 1; transform: none; }
+</style>
+</head>
+<body>
+<script>
+"use strict";
+const params = new URLSearchParams(location.search);
+// Effects on screen by pad key: [{ el, timer }].
+const shown = new Map();
+const ANIM_MS = 280;
+const MARGIN = 0.03;
+
+function connect() {
+  const ws = new WebSocket(`ws://${location.host}/ws?t=${params.get("t")}&source=${params.get("source")}`);
+  ws.onmessage = (e) => {
+    let msg;
+    try { msg = JSON.parse(e.data); } catch { return; }
+    if (msg.type === "effect") show(msg);
+    if (msg.type === "stop") stop(msg.key);
+  };
+  ws.onclose = () => setTimeout(connect, 2000);
+}
+
+function leave(entry, now) {
+  clearTimeout(entry.timer);
+  const el = entry.el;
+  if (now || el.classList.contains("none")) { el.remove(); return; }
+  el.classList.remove("shown");
+  setTimeout(() => el.remove(), ANIM_MS + 50);
+}
+
+/// Removes the effects of `key`, or every effect without one, at once.
+function stop(key) {
+  for (const [k, list] of shown) {
+    if (key && k !== key) continue;
+    list.forEach((e) => leave(e, true));
+    shown.delete(k);
+  }
+}
+
+function forget(key, entry) {
+  const list = shown.get(key) || [];
+  const i = list.indexOf(entry);
+  if (i >= 0) list.splice(i, 1);
+  if (!list.length) shown.delete(key);
+}
+
+function show(fx) {
+  const W = window.innerWidth, H = window.innerHeight;
+  const el = document.createElement("div");
+  el.className = "effect " + (fx.animation || "fade");
+  el.style.setProperty("--ms", ANIM_MS + "ms");
+  // Slides come in from the nearest edge (top half from above, else from below).
+  el.style.setProperty("--from", (fx.ay < 0.5 ? -1 : 1) * 0.3 * H + "px");
+  const w = Math.max(0.02, Math.min(1, fx.size || 0.35)) * W;
+  el.style.width = w + "px";
+  const media = document.createElement(fx.video ? "video" : "img");
+  media.src = fx.url;
+  if (fx.video) { media.muted = true; media.autoplay = true; media.playsInline = true; }
+  el.appendChild(media);
+  document.body.appendChild(el);
+  const entry = { el, timer: 0 };
+  if (!shown.has(fx.key)) shown.set(fx.key, []);
+  shown.get(fx.key).push(entry);
+
+  // Placed by its anchor once its height is known: corners and edges keep a small margin.
+  const place = () => {
+    const h = el.getBoundingClientRect().height;
+    const mx = MARGIN * W, my = MARGIN * H;
+    const left = fx.ax * (W - w) + (fx.ax === 0 ? mx : fx.ax === 1 ? -mx : 0);
+    const top = fx.ay * (H - h) + (fx.ay === 0 ? my : fx.ay === 1 ? -my : 0);
+    el.style.left = left + "px";
+    el.style.top = top + "px";
+  };
+  const start = (mediaSeconds) => {
+    place();
+    requestAnimationFrame(() => requestAnimationFrame(() => el.classList.add("shown")));
+    const seconds = fx.seconds > 0 ? fx.seconds : mediaSeconds > 0 ? mediaSeconds : 3;
+    entry.timer = setTimeout(() => { forget(fx.key, entry); leave(entry, false); }, seconds * 1000);
+  };
+  if (fx.video) {
+    let started = false;
+    const go = () => { if (!started) { started = true; start(isFinite(media.duration) ? media.duration : 0); } };
+    media.onloadedmetadata = go;
+    media.onerror = go;
+    setTimeout(go, 1500);
+  } else {
+    media.onload = () => start(0);
+    media.onerror = () => start(0);
+  }
+}
+
+connect();
+</script>
+</body>
+</html>

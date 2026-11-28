@@ -98,4 +98,17 @@ pub trait Studio {
     fn run_macro(&mut self, name: &str) -> Result<(), String> {
         Err(format!("no macro named “{name}”"))
     }
+
+    /// Soundboard pad names.
+    fn pad_names(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Plays the soundboard pad with this name (or id), as if it had been clicked.
+    fn play_pad(&mut self, pad: &str) -> Result<(), String> {
+        Err(format!("no soundboard pad named “{pad}”"))
+    }
+
+    /// Stops every soundboard sound and visual.
+    fn stop_pads(&mut self) {}
 }

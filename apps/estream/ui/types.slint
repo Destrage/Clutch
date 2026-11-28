@@ -612,6 +612,8 @@ export struct AutomationForm {
     source-names: [string],
     output-names: [string],
     action-names: [string],
+    /// Soundboard pads.
+    pad-names: [string],
     /// Game event kinds, and game names ("Any game" first).
     event-names: [string],
     game-names: [string],
@@ -903,4 +905,74 @@ export struct CanvasForm {
     scale-items: bool,
     /// A stream, recording, replay buffer or virtual camera uses the canvas.
     locked: bool,
+}
+
+/// A soundboard pad, as a tile.
+export struct PadRow {
+    id: string,
+    name: string,
+    /// An emoji or a short text ("": the name's first letter).
+    icon: string,
+    color: color,
+    /// The pad's picture (its visual, when that is an image).
+    picture: image,
+    has-picture: bool,
+    playing: bool,
+    hotkey: string,
+    /// Neither a sound nor a visual yet.
+    empty: bool,
+}
+
+/// A canvas a pad's visual can show on.
+export struct PadCanvas {
+    name: string,
+    on: bool,
+}
+
+/// The pad being edited ("" id: none).
+export struct PadForm {
+    id: string,
+    name: string,
+    icon: string,
+    /// Index in the board's colours (-1: another colour).
+    color: int,
+    /// The sound's file name ("": no sound).
+    sound: string,
+    volume: float,
+    start: float,
+    end: float,
+    /// 0 the stream and me, 1 the stream only, 2 only me.
+    hear: int,
+    /// The visual's file name ("": none).
+    visual: string,
+    /// 0..8: top left .. bottom right.
+    place: int,
+    /// Width in % of the canvas.
+    size: float,
+    /// Seconds on screen (0: its own length).
+    seconds: float,
+    /// 0 none, 1 fade, 2 pop, 3 slide.
+    animation: int,
+    canvases: [PadCanvas],
+    /// When pressed while playing: 0 start over, 1 stop, 2 play over itself.
+    again: int,
+    hotkey: string,
+    recording: bool,
+    page: int,
+    can-earlier: bool,
+    can-later: bool,
+}
+
+/// The soundboard editor (shown while `open`).
+export struct BoardForm {
+    open: bool,
+    pages: [string],
+    page: int,
+    pads: [PadRow],
+    colors: [color],
+    pad: PadForm,
+    stop-hotkey: string,
+    recording-stop: bool,
+    /// A line under the title (what an import or share did).
+    note: string,
 }

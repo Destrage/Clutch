@@ -19,6 +19,9 @@ pub struct Project {
     /// Macros and their triggers.
     #[serde(default, skip_serializing_if = "crate::Automation::is_empty")]
     pub automation: crate::Automation,
+    /// Soundboard pads and pages.
+    #[serde(default, skip_serializing_if = "crate::Soundboard::is_empty")]
+    pub soundboard: crate::Soundboard,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -411,6 +414,7 @@ impl Project {
             audio: ProjectAudio::default(),
             transition: crate::Transition::default(),
             automation: crate::Automation::default(),
+            soundboard: crate::Soundboard::default(),
         }
     }
 

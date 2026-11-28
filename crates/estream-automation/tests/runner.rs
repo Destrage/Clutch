@@ -7,8 +7,8 @@ use estream_automation::{Host, Runner};
 use estream_core::{Rational, SceneId, SourceId};
 use estream_engine::{Command, Engine, EngineConfig};
 use estream_project::{
-    Automation, Chord, GameEventKind, Macro, OutputKind, Project, Scene, SceneItem, SourceDef,
-    Step, Toggle, Trigger,
+    Automation, Chord, GameEventKind, Macro, OutputKind, Pad, PadPage, Project, Scene, SceneItem,
+    Soundboard, SourceDef, Step, Toggle, Trigger,
 };
 use serde_json::json;
 use std::cell::RefCell;
@@ -21,6 +21,8 @@ struct FakeHost {
     active: [bool; 4],
     actions: Vec<String>,
     clips: Vec<(Duration, Duration)>,
+    /// Pads played ("stop" for Stop all).
+    pads: Vec<String>,
 }
 
 fn index(o: Output) -> usize {
@@ -90,6 +92,13 @@ impl Studio for FakeHost {
     fn press_input_button(&mut self, _: SourceId, _: &str) -> Result<(), String> {
         Ok(())
     }
+    fn play_pad(&mut self, pad: &str) -> Result<(), String> {
+        self.pads.push(pad.to_owned());
+        Ok(())
+    }
+    fn stop_pads(&mut self) {
+        self.pads.push("stop".into());
+    }
 }
 
 impl Host for FakeHost {
@@ -142,6 +151,7 @@ fn setup() -> Setup {
             active: [false; 4],
             actions: Vec::new(),
             clips: Vec::new(),
+            pads: Vec::new(),
         },
         runner: Runner::new(false),
         a,
@@ -504,4 +514,39 @@ fn save_clip_step_asks_the_host_for_a_clip() {
     });
     let summary = estream_automation::trigger_summary(&with_trigger, &s.host.engine.snapshot());
     assert_eq!(summary, "On hype in Valorant");
+}
+
+#[test]
+fn soundboard_hotkeys_and_steps_play_pads() {
+    let mut s = setup();
+    let mut horn = Pad::new("Air horn");
+    horn.hotkey = Chord::parse("F5").unwrap();
+    let id = horn.id;
+    let mut page = PadPage::new("Memes");
+    page.pads.push(horn);
+    s.host
+        .engine
+        .execute(Command::SetSoundboard {
+            soundboard: Soundboard {
+                pages: vec![page],
+                stop_hotkey: Chord::parse("F6").unwrap(),
+            },
+        })
+        .unwrap();
+    let mut m = Macro::new("Hype");
+    m.steps = vec![Step::PlayPad { pad: id }, Step::StopSounds];
+    let macro_id = m.id;
+    s.set(vec![m]);
+    s.tick(0);
+
+    assert!(s.runner.press(&Chord::parse("F5").unwrap(), s.t0));
+    assert!(s.runner.press(&Chord::parse("F6").unwrap(), s.t0));
+    assert!(!s.runner.press(&Chord::parse("F7").unwrap(), s.t0));
+    s.tick(10);
+    assert_eq!(s.host.pads, [id.to_string(), "stop".to_owned()]);
+
+    s.host.pads.clear();
+    let now = s.t0 + Duration::from_millis(20);
+    s.runner.run(&mut s.host, macro_id, now);
+    assert_eq!(s.host.pads, [id.to_string(), "stop".to_owned()]);
 }

@@ -1,13 +1,15 @@
-//! The overlay server: Clutch's own overlay pages (Alerts, Chat overlay) for browser sources, on
-//! the loopback address only. Every request needs the install's token; user files are served by
-//! id, never by path. Pages get their settings and live events over a WebSocket.
+//! The overlay server: Clutch's own overlay pages (Alerts, Chat overlay, soundboard effects) for
+//! browser sources, on the loopback address only. Every request needs the install's token; user
+//! files are served by id, never by path. Pages get their settings and live events over a
+//! WebSocket.
 //!
-//! Routes (all with `?t=<token>`): `/alerts` and `/chat` (the pages), `/asset/<id>` (a registered
-//! file), `/ws?source=<id>` (JSON messages: `config` on connect and when it changes, then
-//! `alert`s, or the kept chat lines and new ones).
+//! Routes (all with `?t=<token>`): `/alerts`, `/chat` and `/soundboard` (the pages),
+//! `/asset/<id>` (a registered file), `/ws?source=<id>` (JSON messages: `config` on connect and
+//! when it changes, then `alert`s, the kept chat lines and new ones, or soundboard effects).
 
 pub mod alerts;
 pub mod chat;
+pub mod soundboard;
 
 use serde_json::Value;
 use std::collections::HashMap;
@@ -21,6 +23,7 @@ use std::time::Duration;
 
 const ALERTS_PAGE: &str = include_str!("alerts.html");
 const CHAT_PAGE: &str = include_str!("chat.html");
+const SOUNDBOARD_PAGE: &str = include_str!("soundboard.html");
 /// Clients are pinged this often so dead ones are noticed.
 const PING_EVERY: Duration = Duration::from_secs(15);
 /// Messages kept per source for pages that connect later.
@@ -141,6 +144,14 @@ impl OverlayServer {
             }
         }
         self.send(Some(source), message);
+    }
+
+    /// Whether a page of `source` is connected.
+    pub fn has_page(&self, source: &str) -> bool {
+        self.shared
+            .clients
+            .lock()
+            .is_ok_and(|c| c.iter().any(|c| c.source == source))
     }
 
     /// Sends a message to the pages of `source`, or to every page.
@@ -265,6 +276,12 @@ fn handle(mut stream: TcpStream, shared: &Shared, token: &str) -> std::io::Resul
             "200 OK",
             "text/html; charset=utf-8",
             CHAT_PAGE.as_bytes(),
+        ),
+        "/soundboard" => respond(
+            &mut stream,
+            "200 OK",
+            "text/html; charset=utf-8",
+            SOUNDBOARD_PAGE.as_bytes(),
         ),
         "/ws" => websocket(stream, &req, shared),
         p => match p.strip_prefix("/asset/") {

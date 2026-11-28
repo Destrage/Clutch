@@ -188,6 +188,10 @@ pub enum Command {
     SetAutomation {
         automation: estream_project::Automation,
     },
+    /// Replaces the soundboard (pads and pages).
+    SetSoundboard {
+        soundboard: estream_project::Soundboard,
+    },
     AddItem {
         scene: SceneId,
         parent: Option<ItemId>,
@@ -223,6 +227,8 @@ pub enum Change {
     TransitionChanged,
     /// Macros or triggers changed.
     AutomationChanged,
+    /// Soundboard pads or pages changed.
+    SoundboardChanged,
     CanvasAdded {
         canvas: CanvasId,
     },
@@ -281,6 +287,7 @@ pub enum CoalesceKey {
     SourceAudio(SourceId),
     SourceFilters(SourceId),
     Automation,
+    Soundboard,
 }
 
 #[derive(Debug)]
@@ -305,6 +312,7 @@ impl Command {
             Command::UpdateSourceAudio { source, .. } => Some(CoalesceKey::SourceAudio(*source)),
             Command::SetSourceFilters { source, .. } => Some(CoalesceKey::SourceFilters(*source)),
             Command::SetAutomation { .. } => Some(CoalesceKey::Automation),
+            Command::SetSoundboard { .. } => Some(CoalesceKey::Soundboard),
             _ => None,
         }
     }
@@ -610,6 +618,13 @@ impl Command {
                 Ok(Applied {
                     inverse: SetAutomation { automation: old },
                     changes: vec![Change::AutomationChanged],
+                })
+            }
+            SetSoundboard { soundboard } => {
+                let old = std::mem::replace(&mut project.soundboard, soundboard);
+                Ok(Applied {
+                    inverse: SetSoundboard { soundboard: old },
+                    changes: vec![Change::SoundboardChanged],
                 })
             }
             SetProjectAudio { audio } => {

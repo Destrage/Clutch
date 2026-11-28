@@ -21,6 +21,12 @@ pub struct Ctx {
     pub active_fps: f64,
 }
 
+/// Soundboard pads in the hotkey list: "Soundboard: Air horn".
+const PAD_HOTKEY: &str = "Soundboard: ";
+const STOP_ALL: &str = "Stop all";
+/// The vendor name of Clutch's own requests (`CallVendorRequest`).
+pub const VENDOR: &str = "clutch";
+
 /// Every request type Clutch answers (for `GetVersion`).
 pub const REQUESTS: &[&str] = &[
     "GetVersion",
@@ -29,6 +35,7 @@ pub const REQUESTS: &[&str] = &[
     "Sleep",
     "GetHotkeyList",
     "TriggerHotkeyByName",
+    "CallVendorRequest",
     "GetSceneCollectionList",
     "GetProfileList",
     "GetVideoSettings",
@@ -614,13 +621,62 @@ pub fn handle(
             }))
         }
         // Clutch's macros stand in for OBS hotkeys (Stream Deck "hotkey" buttons).
-        "GetHotkeyList" => Ok(json!({ "hotkeys": studio.macro_names() })),
+        // Soundboard pads are listed too ("Soundboard: Air horn"), for the same buttons.
+        "GetHotkeyList" => {
+            let mut names = studio.macro_names();
+            let pads = studio.pad_names();
+            if !pads.is_empty() {
+                names.extend(pads.iter().map(|p| format!("{PAD_HOTKEY}{p}")));
+                names.push(format!("{PAD_HOTKEY}{STOP_ALL}"));
+            }
+            Ok(json!({ "hotkeys": names }))
+        }
         "TriggerHotkeyByName" => {
             let name = a.str("hotkeyName")?;
-            studio
-                .run_macro(name)
-                .map(|_| Value::Null)
+            let pad = name
+                .strip_prefix(PAD_HOTKEY)
+                .filter(|p| *p == STOP_ALL || studio.pad_names().iter().any(|n| n == p));
+            let done = match pad {
+                Some(STOP_ALL) => {
+                    studio.stop_pads();
+                    Ok(())
+                }
+                Some(pad) => studio.play_pad(pad),
+                None => studio.run_macro(name),
+            };
+            done.map(|_| Value::Null)
                 .map_err(|e| RequestError::new(st::RESOURCE_NOT_FOUND, e))
+        }
+        "CallVendorRequest" => {
+            let vendor = a.str("vendorName")?;
+            let request = a.str("requestType")?;
+            if !vendor.eq_ignore_ascii_case(VENDOR) {
+                return Err(not_found(format!("no vendor named “{vendor}”")));
+            }
+            let data = a.get("requestData").cloned().unwrap_or(json!({}));
+            let response = match request {
+                "GetSoundboardPadList" => json!({ "pads": studio.pad_names() }),
+                "PlaySoundboardPad" => {
+                    let pad = Args(&data).str("pad")?;
+                    studio.play_pad(pad).map_err(not_found)?;
+                    json!({})
+                }
+                "StopSoundboard" => {
+                    studio.stop_pads();
+                    json!({})
+                }
+                other => {
+                    return Err(RequestError::new(
+                        st::UNKNOWN_REQUEST_TYPE,
+                        format!("Clutch has no vendor request “{other}”"),
+                    ));
+                }
+            };
+            Ok(json!({
+                "vendorName": vendor,
+                "requestType": request,
+                "responseData": response,
+            }))
         }
         "GetSceneCollectionList" => {
             let name = studio.collection_name();

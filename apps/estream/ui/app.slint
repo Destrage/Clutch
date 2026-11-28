@@ -5,7 +5,7 @@ import "fonts/Figtree.ttf";
 import "fonts/Jost.ttf";
 import { Theme, Platform } from "theme.slint";
 import { Icons } from "icons.slint";
-import { CanvasTab, SceneRow, LayerRow, CanvasBox, Guide, Inspect, PaletteEntry, Preset, SetupLine, SourceType, PropRow, MixerStrip, AudioInspect, SettingsForm, LiveRow, DestinationRow, VideoFilterRow, MediaInspect, AutomationForm, MacroRow, TriggerRow, StepRow, ClipsForm, ClipRow, ClipPlayerState, MontageForm, StatsForm, StatTile, StatRow, AlertRow, InspectorFolds, CanvasForm, CanvasSize, ShareForm, MaskEditView, MaskInspect } from "types.slint";
+import { CanvasTab, SceneRow, LayerRow, PadRow, BoardForm, CanvasBox, Guide, Inspect, PaletteEntry, Preset, SetupLine, SourceType, PropRow, MixerStrip, AudioInspect, SettingsForm, LiveRow, DestinationRow, VideoFilterRow, MediaInspect, AutomationForm, MacroRow, TriggerRow, StepRow, ClipsForm, ClipRow, ClipPlayerState, MontageForm, StatsForm, StatTile, StatRow, AlertRow, InspectorFolds, CanvasForm, CanvasSize, ShareForm, MaskEditView, MaskInspect } from "types.slint";
 import { VSplitter, HSplitter, TooltipLayer, Hint } from "widgets.slint";
 import { Preview } from "preview.slint";
 import { InspectorPanel } from "inspector.slint";
@@ -16,6 +16,7 @@ import { StatsDialog } from "stats.slint";
 import { ClipsDialog } from "clips.slint";
 import { MontageDialog } from "montage.slint";
 import { LiveDeck } from "deck.slint";
+import { SoundboardPanel, SoundboardEditor } from "soundboard.slint";
 import { Sidebar } from "sidebar.slint";
 import { SceneStrip } from "stage.slint";
 import { ChatPanel, ChatTabRow, ChatLive, ChatLine, ChatStateRow, SignInDialog } from "chat.slint";
@@ -311,6 +312,15 @@ export component AppWindow inherits Window {
     callback automation-edit(string, int, float);
     callback automation-text(string, int, string);
     callback automation-key(string, bool, bool, bool, bool);
+    // The soundboard: the current page's pads, the pages, the studio panel and the editor.
+    in property <[PadRow]> board-pads;
+    in property <[string]> board-pages;
+    in property <int> board-page;
+    in-out property <bool> board-open;
+    in property <BoardForm> board-form;
+    callback board-act(string, string);
+    callback pad-set(string, string, float);
+    callback board-key(string, bool, bool, bool, bool);
     in property <SettingsForm> settings-form;
     in property <string> toast-text;
     in property <bool> toast-error;
@@ -492,6 +502,8 @@ export component AppWindow inherits Window {
                 vcam-tooltip: root.vcam-tooltip;
                 toggle-vcam => { root.action("vcam.toggle"); }
                 open-automation => { root.action("automation"); }
+                open-soundboard => { root.action("soundboard.toggle"); }
+                soundboard-open: root.board-open;
                 open-clips => { root.action("clips.open"); }
                 stream-state: root.stream-state;
                 stream-time: root.stream-time;
@@ -677,6 +689,23 @@ export component AppWindow inherits Window {
                             close => { root.action("selection.clear"); main-keys.focus(); }
                         }
                     }
+                    // The soundboard, on demand (bottom left, over the layers).
+                    if root.board-open: SoundboardPanel {
+                        x: 12px;
+                        y: parent.height - self.height - 12px;
+                        width: min(parent.width - 24px, 470px);
+                        height: min(parent.height - 24px, self.fit-height);
+                        drop-shadow-blur: 18px;
+                        drop-shadow-color: #00000050;
+                        pads: root.board-pads;
+                        pages: root.board-pages;
+                        page: root.board-page;
+                        closable: true;
+                        act(k, v) => {
+                            root.board-act(k, v);
+                            if (k == "hide") { root.board-open = false; main-keys.focus(); }
+                        }
+                    }
                     // The full mixer, on demand (bottom right).
                     if root.mixer-open: Rectangle {
                         x: parent.width - self.width - 12px;
@@ -755,6 +784,10 @@ export component AppWindow inherits Window {
         if root.deck-visible: LiveDeck {
             width: 100%;
             height: 100%;
+            board-pads: root.board-pads;
+            board-pages: root.board-pages;
+            board-page: root.board-page;
+            board-act(k, v) => { root.board-act(k, v); }
             frame: root.studio-mode ? root.program-frame : root.preview-frame;
             canvas-w: root.canvas-w;
             canvas-h: root.canvas-h;
@@ -1038,6 +1071,16 @@ export component AppWindow inherits Window {
             root.details-closed();
             main-keys.focus();
         }
+    }
+
+    if root.board-form.open: SoundboardEditor {
+        form: root.board-form;
+        act(k, v) => {
+            root.board-act(k, v);
+            if (k == "close") { main-keys.focus(); }
+        }
+        pad-set(k, t, v) => { root.pad-set(k, t, v); }
+        key(t, c, a, s, m) => { root.board-key(t, c, a, s, m); }
     }
 
     if root.automation-open: AutomationDialog {

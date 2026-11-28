@@ -6,6 +6,7 @@ pub mod automation;
 pub mod mask;
 pub mod model;
 pub mod persist;
+pub mod soundboard;
 pub mod transition;
 
 pub use animation::{AnimationKind, Ease, ItemAnimation, ItemAnimations, MoveSettings};
@@ -19,4 +20,7 @@ pub use model::{
     ProjectAudio, Scene, SceneItem, SourceDef,
 };
 pub use persist::{CURRENT_SCHEMA, LoadWarning, Loaded, PersistError};
+pub use soundboard::{
+    Again, Hear, Pad, PadAnimation, PadPage, PadSound, PadVisual, Place, Soundboard,
+};
 pub use transition::{Direction, Transition, TransitionKind};
