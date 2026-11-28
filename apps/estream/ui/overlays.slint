@@ -1,6 +1,6 @@
 import { Theme, Platform } from "theme.slint";
 import { Icons } from "icons.slint";
-import { PaletteEntry, Preset, SetupLine, SourceType, SettingsForm, DestinationRow, LiveRow, CanvasForm, CanvasSize, ShareForm } from "types.slint";
+import { PaletteEntry, Preset, SetupLine, SourceType, SettingsForm, DestinationRow, LiveRow, CanvasForm, CanvasSize, ShareForm, ObsImportForm } from "types.slint";
 import { Button, IconButton, Icon, Badge, TextField, TextArea, NumberField, Select, Slider, ValueSlider, Toggle, SectionTitle } from "widgets.slint";
 import { KindIcon } from "panels.slint";
 import { PropEditor } from "inspector.slint";
@@ -344,6 +344,7 @@ export component SetupWizard inherits Modal {
     callback toggled(string);
     callback create();
     callback cancel();
+    callback import-obs();
 
     card-width: 640px;
     dismissable: false;
@@ -382,6 +383,16 @@ export component SetupWizard inherits Modal {
                 purpose <=> root.purpose;
                 picked(i) => { root.purpose-changed(i); }
                 chosen => { root.create(); }
+            }
+        }
+        HorizontalLayout {
+            alignment: start;
+            Button {
+                text: "Coming from OBS? Import your scenes and settings";
+                kind: "ghost";
+                has-icon: true;
+                icon: Icons.folder-open;
+                clicked => { root.import-obs(); }
             }
         }
 
@@ -538,6 +549,164 @@ export component SetupDialog inherits Modal {
                 text: root.mode == "new" ? "Next" : root.mode == "rename" ? "Rename" : "Delete";
                 kind: root.mode == "delete" ? "danger" : "primary";
                 clicked => { root.confirm(root.name); }
+            }
+        }
+    }
+}
+
+/// Import from OBS: pick a scene collection (and optionally a profile), then see what came
+/// over.
+export component ObsImportDialog inherits Modal {
+    in property <ObsImportForm> form;
+    /// "collection" | "profile" | "key" | "file" | "import" | "close", with a value.
+    callback act(string, int);
+
+    card-width: 520px;
+    // Wrapped text needs a set width to report its height (else the card cuts off the buttons).
+    property <length> text-width: root.inner-width - 44px;
+    dismiss => { root.act("close", 0); }
+    VerticalLayout {
+        padding: 22px;
+        spacing: 12px;
+        Text {
+            text: root.form.stage == "report" ? root.form.title : "Import from OBS";
+            color: Theme.text;
+            font-size: Theme.font-l;
+            font-weight: 700;
+            wrap: word-wrap;
+            width: root.text-width;
+        }
+        if root.form.stage != "report": VerticalLayout {
+            spacing: 12px;
+            Text {
+                text: "Your OBS scenes come over as a new setup. Nothing you already have in Clutch is changed.";
+                color: Theme.text-muted;
+                font-size: Theme.font-m;
+                wrap: word-wrap;
+                width: root.text-width;
+            }
+            Text {
+                text: root.form.found;
+                color: Theme.text-faint;
+                font-size: Theme.font-s;
+                wrap: word-wrap;
+                width: root.text-width;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                VerticalLayout {
+                    spacing: 4px;
+                    horizontal-stretch: 1;
+                    Text { text: "Scene collection"; color: Theme.text; font-size: Theme.font-m; }
+                    Select {
+                        label: "Scene collection";
+                        options: root.form.collections;
+                        current-index: root.form.collection;
+                        selected(i) => { root.act("collection", i); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: end;
+                    Button {
+                        text: "Choose file…";
+                        tooltip: "An exported scene collection (.json)";
+                        clicked => { root.act("file", 0); }
+                    }
+                }
+            }
+            VerticalLayout {
+                spacing: 4px;
+                Text { text: "Settings"; color: Theme.text; font-size: Theme.font-m; }
+                Select {
+                    label: "Settings";
+                    options: root.form.profiles;
+                    current-index: root.form.profile;
+                    selected(i) => { root.act("profile", i); }
+                }
+                Text {
+                    text: "A profile's canvas size, recording folder and format, encoder and stream service. Recording and stream settings apply to all your setups.";
+                    color: Theme.text-faint;
+                    font-size: Theme.font-s;
+                    wrap: word-wrap;
+                    width: root.text-width;
+                }
+            }
+            if root.form.profile > 0 && root.form.has-key: HorizontalLayout {
+                spacing: 10px;
+                VerticalLayout {
+                    alignment: center;
+                    Toggle {
+                        checked: root.form.key;
+                        toggled(v) => { root.act("key", v ? 1 : 0); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 2px;
+                    Text { text: "Import my stream key"; color: Theme.text; font-size: Theme.font-m; }
+                    Text {
+                        text: "Saved encrypted, like a key you type in. Off: Clutch asks for it when you first go live.";
+                        color: Theme.text-faint;
+                        font-size: Theme.font-s;
+                        wrap: word-wrap;
+                        width: root.text-width - 60px;
+                    }
+                }
+            }
+            if root.form.error != "": Text {
+                text: root.form.error;
+                color: Theme.live;
+                font-size: Theme.font-s;
+                wrap: word-wrap;
+                width: root.text-width;
+            }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                Button { text: "Cancel"; kind: "ghost"; clicked => { root.act("close", 0); } }
+                Button {
+                    text: "Import";
+                    kind: "primary";
+                    enabled: root.form.collections.length > 0;
+                    clicked => { root.act("import", 0); }
+                }
+            }
+        }
+        if root.form.stage == "report": VerticalLayout {
+            spacing: 10px;
+            for line in root.form.imported: Text {
+                text: "✓  " + line;
+                color: Theme.text;
+                font-size: Theme.font-m;
+                wrap: word-wrap;
+                width: root.text-width;
+            }
+            if root.form.changed.length > 0: SectionTitle { text: "CHANGED ON THE WAY"; }
+            for line in root.form.changed: Text {
+                text: "•  " + line;
+                color: Theme.text-muted;
+                font-size: Theme.font-s;
+                wrap: word-wrap;
+                width: root.text-width;
+            }
+            if root.form.skipped.length > 0: SectionTitle { text: "NOT IMPORTED"; }
+            if root.form.skipped.length > 0: Text {
+                text: "Sources that couldn't come over keep their place in your scenes as placeholders. Replace or delete them.";
+                color: Theme.text-faint;
+                font-size: Theme.font-s;
+                wrap: word-wrap;
+                width: root.text-width;
+            }
+            for line in root.form.skipped: Text {
+                text: "•  " + line;
+                color: Theme.text-muted;
+                font-size: Theme.font-s;
+                wrap: word-wrap;
+                width: root.text-width;
+            }
+            HorizontalLayout {
+                alignment: end;
+                Button { text: "Done"; kind: "primary"; clicked => { root.act("close", 0); } }
             }
         }
     }

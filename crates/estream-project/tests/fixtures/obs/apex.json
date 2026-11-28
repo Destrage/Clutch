@@ -1,0 +1,108 @@
+{
+  "name": "Apex",
+  "DesktopAudioDevice1": {
+    "name": "Desktop Audio", "uuid": "d0000000-0000-0000-0000-000000000001", "id": "wasapi_output_capture",
+    "versioned_id": "wasapi_output_capture", "settings": {"device_id": "default"},
+    "mixers": 255, "sync": 0, "flags": 0, "volume": 0.5, "balance": 0.5, "enabled": true, "muted": false,
+    "monitoring_type": 0, "hotkeys": {"libobs.mute": [], "libobs.unmute": []}, "filters": []
+  },
+  "AuxAudioDevice1": {
+    "name": "Mic/Aux", "uuid": "d0000000-0000-0000-0000-000000000002", "id": "wasapi_input_capture",
+    "versioned_id": "wasapi_input_capture",
+    "settings": {"device_id": "{0.0.1.00000000}.{6b3e7c1a-1111-2222-3333-444455556666}"},
+    "mixers": 1, "sync": 120000000, "flags": 2, "volume": 1.0, "balance": 0.5, "enabled": true, "muted": false,
+    "monitoring_type": 0,
+    "hotkeys": {"libobs.mute": [{"key": "OBS_KEY_F13"}], "libobs.push-to-talk": []},
+    "filters": [
+      {"name": "Noise Suppression", "id": "noise_suppress_filter_v2", "versioned_id": "noise_suppress_filter_v2",
+       "enabled": true, "settings": {"method": "rnnoise"}},
+      {"name": "Noise Gate", "id": "noise_gate_filter", "versioned_id": "noise_gate_filter",
+       "enabled": true, "settings": {"open_threshold": -30.0, "close_threshold": -38.0}},
+      {"name": "VST 2.x Plug-in", "id": "vst_filter", "versioned_id": "vst_filter", "enabled": true, "settings": {}}
+    ]
+  },
+  "sources": [
+    {"name": "Game", "uuid": "a0000000-0000-0000-0000-000000000001", "id": "game_capture", "versioned_id": "game_capture",
+     "settings": {"capture_mode": "window", "window": "Apex Legends:Respawn001:r5apex_dx12.exe", "capture_cursor": false},
+     "mixers": 255, "volume": 1.0, "balance": 0.5, "muted": false, "monitoring_type": 0, "hotkeys": {}, "filters": []},
+    {"name": "Webcam", "uuid": "a0000000-0000-0000-0000-000000000002", "id": "dshow_input", "versioned_id": "dshow_input",
+     "settings": {"video_device_id": "Logitech BRIO:\\\\?\\usb#vid_046d&pid_085e&mi_00#7&1a2b3c&0&0000#{65e8773d-8f56-11d0-a3b9-00a0c9223196}\\global"},
+     "mixers": 255, "volume": 1.0, "balance": 0.5, "muted": false, "monitoring_type": 0, "hotkeys": {},
+     "filters": [
+       {"name": "Chroma Key", "id": "chroma_key_filter_v2", "versioned_id": "chroma_key_filter_v2", "enabled": true,
+        "settings": {"key_color_type": "green", "similarity": 420, "smoothness": 60}},
+       {"name": "Color Correction", "id": "color_filter_v2", "versioned_id": "color_filter_v2", "enabled": false,
+        "settings": {"saturation": 0.25}},
+       {"name": "Blur", "id": "streamfx-filter-blur", "versioned_id": "streamfx-filter-blur", "enabled": true, "settings": {}}
+     ]},
+    {"name": "Frame", "uuid": "a0000000-0000-0000-0000-000000000003", "id": "image_source", "versioned_id": "image_source",
+     "settings": {"file": "Z:/missing/frame.png"}, "mixers": 0, "hotkeys": {}, "filters": []},
+    {"name": "Alerts", "uuid": "a0000000-0000-0000-0000-000000000004", "id": "browser_source", "versioned_id": "browser_source",
+     "settings": {"url": "https://example.com/alerts", "width": 600, "height": 300, "css": "body { margin: 0 }"},
+     "mixers": 255, "volume": 1.0, "monitoring_type": 2, "hotkeys": {}, "filters": []},
+    {"name": "Title", "uuid": "a0000000-0000-0000-0000-000000000005", "id": "text_gdiplus", "versioned_id": "text_gdiplus_v3",
+     "settings": {"text": "Ranked grind", "font": {"face": "Arial", "size": 64, "style": "Bold", "flags": 1},
+                  "color": 255, "opacity": 50, "outline": true, "outline_size": 3, "outline_color": 0, "align": "center"},
+     "mixers": 0, "hotkeys": {}, "filters": []},
+    {"name": "Backdrop", "uuid": "a0000000-0000-0000-0000-000000000006", "id": "color_source", "versioned_id": "color_source_v3",
+     "settings": {"color": 4278190335, "width": 400, "height": 200}, "mixers": 0, "hotkeys": {}, "filters": []},
+    {"name": "Spectrum", "uuid": "a0000000-0000-0000-0000-000000000007", "id": "spectralizer", "versioned_id": "spectralizer",
+     "settings": {"secret_token": "do-not-copy"}, "mixers": 0, "hotkeys": {}, "filters": []},
+    {"name": "Slides", "uuid": "a0000000-0000-0000-0000-000000000008", "id": "slideshow", "versioned_id": "slideshow_v2",
+     "settings": {"slide_time": 4000, "files": [{"value": "Z:/a.png", "hidden": false}, {"value": "Z:/b.png", "hidden": false}]},
+     "mixers": 0, "hotkeys": {}, "filters": []},
+    {"name": "BRB", "uuid": "b0000000-0000-0000-0000-000000000002", "id": "scene", "versioned_id": "scene",
+     "settings": {"items": [
+       {"name": "Backdrop", "source_uuid": "a0000000-0000-0000-0000-000000000006", "visible": true, "locked": false,
+        "rot": 0.0, "pos": {"x": 0.0, "y": 0.0}, "scale": {"x": 1.0, "y": 1.0}, "align": 5, "bounds_type": 0,
+        "bounds_align": 0, "bounds": {"x": 0.0, "y": 0.0}, "crop_left": 0, "crop_top": 0, "crop_right": 0, "crop_bottom": 0},
+       {"name": "Frame", "source_uuid": "a0000000-0000-0000-0000-000000000003", "visible": true, "locked": false,
+        "rot": 0.0, "pos": {"x": 0.0, "y": 0.0}, "scale": {"x": 1.0, "y": 1.0}, "align": 5, "bounds_type": 0,
+        "bounds_align": 0, "bounds": {"x": 0.0, "y": 0.0}, "crop_left": 0, "crop_top": 0, "crop_right": 0, "crop_bottom": 0},
+       {"name": "Slides", "source_uuid": "a0000000-0000-0000-0000-000000000008", "visible": true, "locked": false,
+        "rot": 0.0, "pos": {"x": 660.0, "y": 340.0}, "scale": {"x": 0.5, "y": 0.5}, "align": 5, "bounds_type": 0,
+        "bounds_align": 0, "bounds": {"x": 0.0, "y": 0.0}, "crop_left": 0, "crop_top": 0, "crop_right": 0, "crop_bottom": 0}
+     ]}, "mixers": 0, "hotkeys": {"OBSBasic.SelectScene": []}, "filters": []},
+    {"name": "Gaming", "uuid": "b0000000-0000-0000-0000-000000000001", "id": "scene", "versioned_id": "scene",
+     "settings": {"items": [
+       {"name": "Game", "source_uuid": "a0000000-0000-0000-0000-000000000001", "visible": true, "locked": true,
+        "rot": 0.0, "pos": {"x": 0.0, "y": 0.0}, "scale": {"x": 1.0, "y": 1.0}, "align": 5, "bounds_type": 2,
+        "bounds_align": 0, "bounds": {"x": 1920.0, "y": 1080.0}, "crop_left": 0, "crop_top": 0, "crop_right": 0, "crop_bottom": 0},
+       {"name": "Cam group", "source_uuid": "c0000000-0000-0000-0000-000000000001", "visible": true, "locked": false,
+        "rot": 0.0, "pos": {"x": 1500.0, "y": 760.0}, "scale": {"x": 1.0, "y": 1.0}, "align": 5, "bounds_type": 0,
+        "bounds_align": 0, "bounds": {"x": 0.0, "y": 0.0}, "crop_left": 0, "crop_top": 0, "crop_right": 0, "crop_bottom": 0},
+       {"name": "Alerts", "source_uuid": "a0000000-0000-0000-0000-000000000004", "visible": true, "locked": false,
+        "rot": 0.0, "pos": {"x": 960.0, "y": 150.0}, "scale": {"x": 1.0, "y": 1.0}, "align": 0, "bounds_type": 0,
+        "bounds_align": 0, "bounds": {"x": 0.0, "y": 0.0}, "crop_left": 0, "crop_top": 0, "crop_right": 0, "crop_bottom": 0,
+        "blend_type": "subtract"},
+       {"name": "Title", "source_uuid": "a0000000-0000-0000-0000-000000000005", "visible": false, "locked": false,
+        "rot": 0.0, "pos": {"x": 40.0, "y": 40.0}, "scale": {"x": 1.0, "y": 1.0}, "align": 5, "bounds_type": 0,
+        "bounds_align": 0, "bounds": {"x": 0.0, "y": 0.0}, "crop_left": 0, "crop_top": 0, "crop_right": 0, "crop_bottom": 0,
+        "show_transition": {"id": "fade_transition", "duration": 300}},
+       {"name": "Spectrum", "source_uuid": "a0000000-0000-0000-0000-000000000007", "visible": true, "locked": false,
+        "rot": 0.0, "pos": {"x": 0.0, "y": 980.0}, "scale": {"x": 1.0, "y": 1.0}, "align": 5, "bounds_type": 0,
+        "bounds_align": 0, "bounds": {"x": 0.0, "y": 0.0}, "crop_left": 0, "crop_top": 0, "crop_right": 0, "crop_bottom": 0},
+       {"name": "BRB", "source_uuid": "b0000000-0000-0000-0000-000000000002", "visible": false, "locked": false,
+        "rot": 0.0, "pos": {"x": 100.0, "y": 100.0}, "scale": {"x": 1.0, "y": 1.0}, "align": 5, "bounds_type": 1,
+        "bounds_align": 0, "bounds": {"x": 960.0, "y": 540.0}, "crop_left": 0, "crop_top": 0, "crop_right": 0, "crop_bottom": 0}
+     ]}, "mixers": 0, "hotkeys": {"OBSBasic.SelectScene": []}, "filters": []}
+  ],
+  "groups": [
+    {"name": "Cam group", "uuid": "c0000000-0000-0000-0000-000000000001", "id": "group", "versioned_id": "group",
+     "settings": {"cx": 400, "cy": 300, "items": [
+       {"name": "Webcam", "source_uuid": "a0000000-0000-0000-0000-000000000002", "visible": true, "locked": false,
+        "rot": 0.0, "pos": {"x": 0.0, "y": 0.0}, "scale": {"x": 0.3125, "y": 0.3125}, "align": 5, "bounds_type": 0,
+        "bounds_align": 0, "bounds": {"x": 0.0, "y": 0.0}, "crop_left": 10, "crop_top": 0, "crop_right": 10, "crop_bottom": 0}
+     ]}, "mixers": 0, "hotkeys": {}, "filters": []}
+  ],
+  "scene_order": [{"name": "Gaming"}, {"name": "BRB"}],
+  "current_scene": "Gaming",
+  "current_program_scene": "Gaming",
+  "current_transition": "Stinger",
+  "transition_duration": 300,
+  "transitions": [
+    {"name": "Stinger", "id": "obs_stinger_transition", "settings": {"path": "Z:/stinger.webm", "transition_point": 600, "tp_type": 0}},
+    {"name": "Luma", "id": "luma_wipe_transition", "settings": {}}
+  ],
+  "version": 2
+}

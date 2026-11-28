@@ -904,3 +904,26 @@ export struct CanvasForm {
     /// A stream, recording, replay buffer or virtual camera uses the canvas.
     locked: bool,
 }
+
+/// Import from OBS: the form (what was found, the chosen collection and profile, whether to
+/// take the stream key) and, after importing, the report.
+export struct ObsImportForm {
+    /// "form" or "report".
+    stage: string,
+    /// Where the OBS settings were found, or that none were.
+    found: string,
+    collections: [string],
+    collection: int,
+    /// "Don't import settings" first, then each profile.
+    profiles: [string],
+    profile: int,
+    /// The chosen profile has a stream key.
+    has-key: bool,
+    key: bool,
+    error: string,
+    /// The report: its title, what came over, and what changed or was left out.
+    title: string,
+    imported: [string],
+    changed: [string],
+    skipped: [string],
+}

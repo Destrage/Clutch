@@ -16,6 +16,7 @@ mod livechat;
 mod mask_edit;
 mod montage;
 mod oauth;
+mod obs_import;
 mod overlay;
 mod performance;
 mod presets;

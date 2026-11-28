@@ -62,6 +62,7 @@ pub enum Action {
     OpenClips,
     ToggleClipMode,
     OpenMontages,
+    ImportObs,
 }
 
 /// Keyboard shortcut. `key` is the lowercase character, or a named key.
@@ -213,6 +214,7 @@ actions! {
     OpenClips, "clips.open", "Clips…", "General", None, true;
     ToggleClipMode, "clips.mode", "Clip mode on / off", "Output", None, true;
     OpenMontages, "montage.open", "Montages: make a highlight video…", "General", None, true;
+    ImportObs, "setup.import.obs", "Import scenes and settings from OBS…", "File", None, true;
     Deselect, "selection.clear", "Clear selection", "Edit", Some(Shortcut::key(Key::Escape)), false;
 }
 
