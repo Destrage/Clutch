@@ -332,3 +332,58 @@ fn nv12_to_rgb_matches_reference_colors() {
         &px[..4]
     );
 }
+
+#[test]
+fn nv12_scaled_averages_in_linear_light() {
+    let h = Harness::new();
+    let red = h.solid([255, 0, 0, 255]);
+    let white = h.solid([255, 255, 255, 255]);
+    let one = Size::new(1.0, 1.0);
+    // A 6x6 canvas: two white columns, then red; scaled to 4x4 (ratio 1.5).
+    let left = ItemTransform {
+        scale: Vec2::new(2.0, 6.0),
+        ..Default::default()
+    };
+    let right = ItemTransform {
+        position: Vec2::new(2.0, 0.0),
+        scale: Vec2::new(4.0, 6.0),
+        ..Default::default()
+    };
+    let canvas = h.render_canvas(
+        6,
+        6,
+        &[
+            item(&white, left, Crop::NONE, one, 1.0, BlendMode::Normal),
+            item(&red, right, Crop::NONE, one, 1.0, BlendMode::Normal),
+        ],
+    );
+    let target = Nv12Target::new(&h.gpu, 4, 4);
+    let input = h
+        .converter
+        .create_input(&h.gpu, &canvas.create_view(&Default::default()));
+    let scale = h.converter.create_scale(&h.gpu, (6, 6), (4, 4));
+    let mut enc = h.gpu.device.create_command_encoder(&Default::default());
+    h.converter
+        .to_nv12_scaled(&mut enc, &input, &scale, &target);
+    h.gpu.queue.submit([enc.finish()]);
+
+    let y = readback::read_texture(&h.gpu, &target.y).unwrap();
+    let uv = readback::read_texture(&h.gpu, &target.uv).unwrap();
+    let close = |a: u8, b: i32| (a as i32 - b).abs() <= 1;
+    // Column 0 is all white; column 1 covers half a white and one red column: one third
+    // white in linear light (averaging sRGB values would give a darker 120).
+    assert!(close(y[0], 235), "white Y = {}", y[0]);
+    assert!(close(y[1], 168), "mixed Y = {}", y[1]);
+    assert!(close(y[2], 63) && close(y[3], 63), "red Y = {:?}", &y[..4]);
+    // Chroma pixel 0 covers two white columns and one red.
+    assert!(
+        close(uv[0], 124) && close(uv[1], 145),
+        "mixed CbCr {:?}",
+        &uv[..2]
+    );
+    assert!(
+        close(uv[2], 102) && close(uv[3], 240),
+        "red CbCr {:?}",
+        &uv[2..4]
+    );
+}

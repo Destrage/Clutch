@@ -887,6 +887,57 @@ fn encoder_feed_delivers_nv12_frames_in_order() {
 }
 
 #[test]
+fn encoder_feed_scales_and_halves_the_rate_per_consumer() {
+    let _turn = gpu_turn();
+    let engine =
+        Engine::start(Project::new_default(640, 360, Rational::fps(30)), config()).unwrap();
+    add_fullscreen(
+        &engine,
+        "test_pattern",
+        serde_json::json!({ "width": 640, "height": 360 }),
+    );
+    let canvas = engine.snapshot().canvases[0].id;
+    let (full_tx, full_rx) = crossbeam_channel::bounded(64);
+    let (small_tx, small_rx) = crossbeam_channel::bounded(64);
+    let tap = engine.video_tap();
+    let full = tap.add(canvas, full_tx);
+    let format = estream_engine::FrameFormat {
+        short_side: Some(180),
+        step: 2,
+    };
+    let (small, _) = tap.add_consumer(canvas, small_tx, false, format);
+    std::thread::sleep(Duration::from_millis(1100));
+    tap.remove(full);
+    tap.remove(small);
+    let full: Vec<_> = full_rx.try_iter().collect();
+    let small: Vec<_> = small_rx.try_iter().collect();
+    let min = if shared_runner() { 5 } else { 26 };
+    assert!(full.len() >= min, "full rate: {} frames", full.len());
+    assert!(
+        small.len() * 2 <= full.len() + 2 && small.len() * 2 + 4 >= full.len(),
+        "half rate: {} of {} frames",
+        small.len(),
+        full.len()
+    );
+    let f = &small[small.len() - 1];
+    assert_eq!(
+        (f.width, f.height, f.data.len()),
+        (320, 180, 320 * 180 * 3 / 2)
+    );
+    // Every other canvas frame: 2/30 s apart.
+    let step = small[1].timestamp.0 - small[0].timestamp.0;
+    assert!(
+        (step as i64 - 66_666_667).abs() < 1_000_000,
+        "step {step} ns"
+    );
+    // The scaled frame shows the same pattern: the 75% white bar at the top left.
+    let y = f.y()[5 * 320 + 5];
+    assert!((y as i32 - 180).abs() <= 3, "Y = {y}");
+    let ff = &full[full.len() - 1];
+    assert_eq!((ff.width, ff.height), (640, 360));
+}
+
+#[test]
 fn ui_on_its_own_device_shows_the_engine_frames() {
     let (ui, engine_gpu) = GpuContext::new_pair(&GpuOptions::default()).expect("GPU adapter");
     let mut project = Project::new_default(64, 36, Rational::fps(60));

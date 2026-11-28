@@ -62,9 +62,11 @@ pub fn available(codec: VideoCodec) -> Vec<EncoderInfo> {
     };
     // Missing drivers (e.g. AMF without an AMD GPU) are expected here; keep the log quiet.
     ffmpeg::util::log::set_level(ffmpeg::util::log::Level::Quiet);
+    let hide_hardware = hardware_hidden();
     let found: Vec<EncoderInfo> = CANDIDATES
         .iter()
         .filter(|(_, _, c, _)| *c == codec)
+        .filter(|(.., hardware)| !(hide_hardware && *hardware))
         .filter(|(name, ..)| VideoEncoder::open(name, 1280, 720, Rational::fps(30), &probe).is_ok())
         .map(|&(name, label, codec, hardware)| EncoderInfo {
             name,
@@ -94,6 +96,20 @@ pub fn choose(settings: &RecordingSettings) -> Result<EncoderInfo, MediaError> {
             "no {} encoder could be opened",
             settings.codec.label()
         ))
+    })
+}
+
+/// `CLUTCH_SIMULATE_HW` with `no-hw-encoders` (testing a PC without hardware encoders):
+/// only software encoders are offered.
+pub fn hardware_hidden() -> bool {
+    static HIDDEN: OnceLock<bool> = OnceLock::new();
+    *HIDDEN.get_or_init(|| {
+        let hidden = std::env::var("CLUTCH_SIMULATE_HW")
+            .is_ok_and(|v| v.split(',').any(|p| p.trim() == "no-hw-encoders"));
+        if hidden {
+            tracing::warn!("hardware encoders hidden (CLUTCH_SIMULATE_HW)");
+        }
+        hidden
     })
 }
 

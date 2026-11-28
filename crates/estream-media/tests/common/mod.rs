@@ -52,8 +52,13 @@ pub fn temp_dir(name: &str) -> PathBuf {
 
 /// Engine with a 640x360@30 canvas showing a test pattern and a 1 kHz tone on tracks 1 and 2.
 pub fn engine() -> Engine {
+    engine_with(640, 360, 30)
+}
+
+/// [`engine`] with a canvas of another size and frame rate.
+pub fn engine_with(width: u32, height: u32, fps: u32) -> Engine {
     let engine = Engine::start(
-        Project::new_default(640, 360, Rational::fps(30)),
+        Project::new_default(width, height, Rational::fps(fps)),
         EngineConfig {
             gpu: Some(gpu()),
             ..Default::default()
@@ -64,12 +69,12 @@ pub fn engine() -> Engine {
     let pattern = SourceDef::new(
         "Bars",
         "test_pattern",
-        serde_json::json!({ "width": 640, "height": 360 }),
+        serde_json::json!({ "width": width, "height": height }),
     );
     let mut item = SceneItem::source(pattern.id);
     item.transform = ItemTransform {
         bounds_mode: BoundsMode::Stretch,
-        bounds: [640.0, 360.0].into(),
+        bounds: [width as f32, height as f32].into(),
         bounds_alignment: Alignment::TopLeft,
         ..Default::default()
     };
@@ -180,4 +185,16 @@ pub fn probe(path: &Path) -> Probe {
         stream_durations,
         starts_with_key: starts_with_key.unwrap_or(false),
     }
+}
+
+/// The video stream's packet count and its average frame rate as the file states it.
+pub fn video_frames(path: &Path) -> (usize, f64) {
+    estream_media::init();
+    let mut ictx = ffmpeg::format::input(path).unwrap();
+    let stream = ictx.streams().best(ffmpeg::media::Type::Video).unwrap();
+    let index = stream.index();
+    let rate = stream.avg_frame_rate();
+    let fps = rate.numerator() as f64 / rate.denominator().max(1) as f64;
+    let count = ictx.packets().filter(|(s, _)| s.index() == index).count();
+    (count, fps)
 }
