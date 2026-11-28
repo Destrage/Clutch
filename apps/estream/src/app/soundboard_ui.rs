@@ -11,6 +11,7 @@ use estream_project::soundboard::{COLORS, SOUND_FILES, VISUAL_FILES, archive};
 use estream_project::{
     Again, Chord, Hear, Pad, PadAnimation, PadPage, PadSound, PadVisual, Place, Soundboard,
 };
+use std::sync::mpsc::{Receiver, Sender, channel};
 
 /// The soundboard's state in the UI.
 #[derive(Default)]
@@ -25,12 +26,20 @@ pub(super) struct BoardUi {
     note: String,
     /// Pad pictures by file (`None`: not a picture Clutch can show).
     pictures: HashMap<String, Option<slint::Image>>,
+    /// Editor previews of pad visuals by file (a video's first frame), `None` while one is
+    /// being made or when there is none.
+    previews: HashMap<String, Option<slint::Image>>,
+    /// Video frames made in the background: (file, the JPEG made).
+    frames: Option<(Sender<Frame>, Receiver<Frame>)>,
     /// The project the board was last shown from.
     seen: Option<Arc<Project>>,
     /// Effects for layers whose page hasn't connected yet (a layer just added): (layer,
     /// message, since).
     pending: Vec<(String, String, Instant)>,
 }
+
+/// A preview frame made in the background: the visual's file and the JPEG made, if any.
+type Frame = (String, Option<PathBuf>);
 
 /// Which hotkey is being recorded.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -54,6 +63,18 @@ const PICTURES: &[&str] = &["png", "jpg", "jpeg", "gif"];
 
 fn color(c: Rgba8) -> slint::Color {
     slint::Color::from_argb_u8(c.a, c.r, c.g, c.b)
+}
+
+/// A frame half a second into `file` (or its last, if shorter) as a JPEG in the temp folder.
+fn preview_frame(file: &str) -> Option<PathBuf> {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    file.hash(&mut h);
+    let dir = std::env::temp_dir().join("clutch-pad-previews");
+    std::fs::create_dir_all(&dir).ok()?;
+    let out = dir.join(format!("{:016x}.jpg", h.finish()));
+    estream_media::thumbnail::thumbnail(std::path::Path::new(file), 0.5, 480, &out).ok()?;
+    Some(out)
 }
 
 fn ext(path: &str) -> String {
@@ -331,7 +352,8 @@ impl App {
         if changed {
             self.board.preload(&snapshot.soundboard);
         }
-        if changed || ended {
+        let previews = self.take_previews();
+        if changed || ended || previews {
             self.refresh_board();
         }
     }
@@ -346,6 +368,50 @@ impl App {
             .entry(file.clone())
             .or_insert_with(|| slint::Image::load_from_path(std::path::Path::new(&file)).ok())
             .clone()
+    }
+
+    /// What `file` looks like in the editor: the picture, or a frame of a video (or of a
+    /// picture Slint can't open, such as WebP), made in the background the first time.
+    fn preview(&mut self, file: &str) -> Option<slint::Image> {
+        if let Some(p) = self.board_ui.previews.get(file) {
+            return p.clone();
+        }
+        if PICTURES.contains(&ext(file).as_str())
+            && let Ok(image) = slint::Image::load_from_path(std::path::Path::new(file))
+        {
+            self.board_ui
+                .previews
+                .insert(file.to_owned(), Some(image.clone()));
+            return Some(image);
+        }
+        self.board_ui.previews.insert(file.to_owned(), None);
+        let tx = self.board_ui.frames.get_or_insert_with(channel).0.clone();
+        let file = file.to_owned();
+        let _ = std::thread::Builder::new()
+            .name("pad-preview".into())
+            .spawn(move || {
+                let made = preview_frame(&file);
+                let _ = tx.send((file, made));
+            });
+        None
+    }
+
+    /// Takes the video frames made since the last tick. True when there were any.
+    fn take_previews(&mut self) -> bool {
+        let Some((_, rx)) = &self.board_ui.frames else {
+            return false;
+        };
+        let made: Vec<_> = rx.try_iter().collect();
+        for (file, jpeg) in &made {
+            let image = jpeg
+                .as_ref()
+                .and_then(|p| slint::Image::load_from_path(p).ok());
+            if let Some(p) = jpeg {
+                let _ = std::fs::remove_file(p);
+            }
+            self.board_ui.previews.insert(file.clone(), image);
+        }
+        !made.is_empty()
     }
 
     fn pad_row(&mut self, pad: &Pad) -> PadRow {
@@ -398,6 +464,7 @@ impl App {
             .filter_map(|p| p.visual.as_ref().map(|v| v.file.clone()))
             .collect();
         self.board_ui.pictures.retain(|f, _| files.contains(f));
+        self.board_ui.previews.retain(|f, _| files.contains(f));
 
         if !self.board_ui.editing {
             if w.get_board_form().open {
@@ -411,11 +478,17 @@ impl App {
                 self.board_ui.recording = None;
             }
         }
+        let visual = self
+            .board_ui
+            .pad
+            .and_then(|id| board.find(id))
+            .and_then(|p| p.visual.as_ref().map(|v| v.file.clone()));
+        let preview = visual.and_then(|f| self.preview(&f));
         let pad = self
             .board_ui
             .pad
             .and_then(|id| board.find(id))
-            .map(|pad| self.pad_form(&board, pad))
+            .map(|pad| self.pad_form(&board, pad, preview))
             .unwrap_or_default();
         w.set_board_form(BoardForm {
             open: true,
@@ -437,13 +510,21 @@ impl App {
         });
     }
 
-    fn pad_form(&self, board: &Soundboard, pad: &Pad) -> PadForm {
-        let canvases: Vec<PadCanvas> = self
-            .engine
+    fn pad_form(&self, board: &Soundboard, pad: &Pad, preview: Option<slint::Image>) -> PadForm {
+        let snapshot = self.engine.as_ref().map(|e| e.snapshot());
+        // The first canvas that shows the visual (the preview's shape).
+        let canvas_aspect = snapshot
             .as_ref()
-            .map(|e| {
-                e.snapshot()
-                    .canvases
+            .and_then(|s| {
+                s.canvases
+                    .iter()
+                    .find(|c| pad.visual.as_ref().is_none_or(|v| v.shows_on(c.id)))
+            })
+            .map_or(0.5625, |c| c.height as f32 / c.width.max(1) as f32);
+        let canvases: Vec<PadCanvas> = snapshot
+            .as_ref()
+            .map(|s| {
+                s.canvases
                     .iter()
                     .map(|c| PadCanvas {
                         name: c.name.clone().into(),
@@ -473,6 +554,9 @@ impl App {
                 .map(|v| file_name(&v.file))
                 .unwrap_or_default()
                 .into(),
+            has_preview: preview.is_some(),
+            preview: preview.unwrap_or_default(),
+            canvas_aspect,
             place: visual
                 .and_then(|v| Place::ALL.iter().position(|p| *p == v.place))
                 .unwrap_or(4) as i32,

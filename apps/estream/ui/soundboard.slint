@@ -272,6 +272,62 @@ component Field inherits VerticalLayout {
     @children
 }
 
+/// The canvas in small: the pad's visual (its picture, or a video's first frame) at its place
+/// and size. Clicking a ninth of it places the visual there.
+component PlacePreview inherits Rectangle {
+    in property <PadForm> pad;
+    callback place(int);
+
+    property <float> aspect: root.pad.canvas-aspect > 0 ? root.pad.canvas-aspect : 0.5625;
+    property <float> ax: mod(root.pad.place, 3) / 2;
+    property <float> ay: floor(root.pad.place / 3) / 2;
+    property <length> vw: root.width * root.pad.size / 100;
+    property <length> vh: root.pad.has-preview && root.pad.preview.width > 0
+        ? root.vw * root.pad.preview.height / root.pad.preview.width
+        : root.vw * 0.5625;
+    // Corners and edges keep the same small margin the effects page uses.
+    property <length> mx: root.width * 0.03;
+    property <length> my: root.height * 0.03;
+
+    width: root.aspect <= 1 ? 208px : 150px / root.aspect;
+    height: root.aspect <= 1 ? 208px * root.aspect : 150px;
+    border-radius: 6px;
+    background: #0b0d12;
+    border-width: 1px;
+    border-color: Theme.border;
+    clip: true;
+
+    for p in 9: Rectangle {
+        x: mod(p, 3) * root.width / 3;
+        y: floor(p / 3) * root.height / 3;
+        width: root.width / 3;
+        height: root.height / 3;
+        background: zone.has-hover ? #ffffff14 : transparent;
+        accessible-role: button;
+        accessible-label: ["Top left", "Top", "Top right", "Left", "Centre", "Right", "Bottom left", "Bottom", "Bottom right"][p];
+        accessible-action-default => { root.place(p); }
+        zone := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.place(p); }
+        }
+    }
+    Rectangle {
+        x: root.ax * (root.width - root.vw) + (root.ax == 0 ? root.mx : root.ax == 1 ? -root.mx : 0px);
+        y: root.ay * (root.height - root.vh) + (root.ay == 0 ? root.my : root.ay == 1 ? -root.my : 0px);
+        width: root.vw;
+        height: root.vh;
+        border-width: 1px;
+        border-color: Theme.accent;
+        background: root.pad.has-preview ? transparent : Theme.accent.with-alpha(0.25);
+        if root.pad.has-preview: Image {
+            width: parent.width;
+            height: parent.height;
+            source: root.pad.preview;
+            image-fit: fill;
+        }
+    }
+}
+
 /// A file choice: its name, Choose… and Remove.
 component FileRow inherits HorizontalLayout {
     in property <string> file;
@@ -540,31 +596,18 @@ export component SoundboardEditor inherits Modal {
                 }
                 if root.pad.visual != "": HorizontalLayout {
                     spacing: 14px;
-                    // Where: a 3 × 3 grid of the canvas.
+                    // Where: the canvas in small, with the visual at its place and size.
                     Field {
-                        label: "Where";
-                        Rectangle {
-                            width: 96px;
-                            height: 60px;
-                            border-radius: 6px;
-                            background: Theme.surface-2;
-                            for p in 9: Rectangle {
-                                x: 4px + mod(p, 3) * 30px;
-                                y: 4px + floor(p / 3) * 18px;
-                                width: 28px;
-                                height: 16px;
-                                border-radius: 4px;
-                                background: p == root.pad.place ? Theme.accent : place-ta.has-hover ? Theme.hover : Theme.surface-3;
-                                accessible-role: button;
-                                accessible-label: ["Top left", "Top", "Top right", "Left", "Centre", "Right", "Bottom left", "Bottom", "Bottom right"][p];
-                                accessible-action-default => { root.pad-set("place", "", p); }
-                                place-ta := TouchArea { mouse-cursor: pointer; clicked => { root.pad-set("place", "", p); } }
-                            }
+                        label: "Where (click a spot)";
+                        PlacePreview {
+                            pad: root.pad;
+                            place(p) => { root.pad-set("place", "", p); }
                         }
                     }
                     VerticalLayout {
                         horizontal-stretch: 1;
                         spacing: 10px;
+                        alignment: start;
                         ValueSlider {
                             label: "Size";
                             value: root.pad.size;
