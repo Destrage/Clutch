@@ -1,0 +1,226 @@
+// The guided tour: dims the studio, cuts out the part a step is about, and explains it in a
+// card beside it. The steps and their texts come from the app (`tour.rs`).
+
+import { Theme } from "theme.slint";
+import { Button } from "widgets.slint";
+
+/// A part of the studio in window coordinates. `w == 0` means "nothing to highlight".
+export struct TourRect {
+    x: length,
+    y: length,
+    w: length,
+    h: length,
+}
+
+export struct TourStep {
+    /// "offer" for the start prompt; otherwise the highlighted part ("setups", "canvases"…).
+    target: string,
+    title: string,
+    text: string,
+    /// 1-based position and the number of steps shown (0 for the offer).
+    index: int,
+    count: int,
+}
+
+/// Shows which card button the keyboard is on.
+component FocusRing inherits Rectangle {
+    in property <bool> on;
+    width: self.preferred-width;
+    border-radius: Theme.radius-s + 2px;
+    border-width: root.on ? 2px : 0px;
+    border-color: Theme.accent;
+    HorizontalLayout {
+        padding: 2px;
+        @children
+    }
+}
+
+export component TourOverlay inherits Rectangle {
+    in property <TourStep> step;
+    in property <TourRect> target;
+    /// "next", "back", "skip", "start" (offer: show me around) or "decline" (offer: skip).
+    callback nav(string);
+
+    property <bool> offer: root.step.target == "offer";
+    property <length> pad: 6px;
+    property <bool> has-target: !root.offer && root.target.w > 0;
+    // The cut-out, a little larger than the part it shows.
+    property <length> cx: max(0px, root.target.x - root.pad);
+    property <length> cy: max(0px, root.target.y - root.pad);
+    property <length> cw: min(root.width - root.cx, root.target.w + 2 * root.pad);
+    property <length> ch: min(root.height - root.cy, root.target.h + 2 * root.pad);
+    property <length> gap: 14px;
+    property <length> margin: 12px;
+    /// The button keyboard focus is on: 0 the main button (Next / Show me around), 1 Back, 2 Skip.
+    property <int> focused: 0;
+    property <bool> first: root.step.index <= 1;
+    property <bool> last: root.step.index >= root.step.count;
+
+    // Card placement: below the part if it fits, else above, else beside it, else centred.
+    property <length> card-w: min(400px * Theme.grow, root.width - 2 * root.margin);
+    property <length> card-h: card.preferred-height;
+    property <bool> fits-below: root.cy + root.ch + root.gap + root.card-h + root.margin <= root.height;
+    property <bool> fits-above: root.cy - root.gap - root.card-h >= root.margin;
+    property <bool> fits-right: root.cx + root.cw + root.gap + root.card-w + root.margin <= root.width;
+    property <bool> fits-left: root.cx - root.gap - root.card-w >= root.margin;
+    property <length> card-x: !root.has-target ? (root.width - root.card-w) / 2
+        : root.fits-below || root.fits-above ? clamp(root.cx + root.cw / 2 - root.card-w / 2, root.margin, root.width - root.card-w - root.margin)
+        : root.fits-right ? root.cx + root.cw + root.gap
+        : root.fits-left ? root.cx - root.gap - root.card-w
+        : (root.width - root.card-w) / 2;
+    property <length> card-y: !root.has-target ? (root.height - root.card-h) / 2
+        : root.fits-below ? root.cy + root.ch + root.gap
+        : root.fits-above ? root.cy - root.gap - root.card-h
+        : root.fits-right || root.fits-left ? clamp(root.cy + root.ch / 2 - root.card-h / 2, root.margin, root.height - root.card-h - root.margin)
+        : (root.height - root.card-h) / 2;
+
+    function activate(i: int) {
+        if (root.offer) {
+            root.nav(i == 0 ? "start" : "decline");
+        } else if (i == 0) {
+            root.nav("next");
+        } else if (i == 1) {
+            root.nav("back");
+        } else {
+            root.nav("skip");
+        }
+    }
+    // Buttons that are on screen, in Tab order.
+    pure function next-focus(i: int, forward: bool) -> int {
+        // Offer: 0 and 2. Steps: 1 (Back, not on the first step), 0, 2.
+        if (root.offer) { return i == 0 ? 2 : 0; }
+        if (forward) {
+            if (i == 1) { return 0; }
+            if (i == 0) { return 2; }
+            return root.first ? 0 : 1;
+        }
+        if (i == 0) { return root.first ? 2 : 1; }
+        if (i == 1) { return 2; }
+        return 0;
+    }
+
+    changed step => { root.focused = 0; keys.focus(); }
+
+    // The studio stays as it is underneath; clicks and the wheel don't reach it.
+    TouchArea {
+        scroll-event(e) => { EventResult.accept }
+    }
+    if !root.has-target: Rectangle { background: Theme.scrim; }
+    if root.has-target: Rectangle { x: 0; y: 0; width: root.width; height: root.cy; background: Theme.scrim; }
+    if root.has-target: Rectangle { x: 0; y: root.cy + root.ch; width: root.width; height: max(0px, root.height - root.cy - root.ch); background: Theme.scrim; }
+    if root.has-target: Rectangle { x: 0; y: root.cy; width: root.cx; height: root.ch; background: Theme.scrim; }
+    if root.has-target: Rectangle { x: root.cx + root.cw; y: root.cy; width: max(0px, root.width - root.cx - root.cw); height: root.ch; background: Theme.scrim; }
+    if root.has-target: Rectangle {
+        x: root.cx;
+        y: root.cy;
+        width: root.cw;
+        height: root.ch;
+        border-radius: Theme.radius-m;
+        border-width: 2px;
+        border-color: Theme.accent;
+    }
+
+    keys := FocusScope {
+        init => { self.focus(); }
+        key-pressed(e) => {
+            if (e.text == Key.Escape) {
+                root.nav(root.offer ? "decline" : "skip");
+                return EventResult.accept;
+            }
+            if (e.text == Key.Tab) {
+                root.focused = root.next-focus(root.focused, true);
+                return EventResult.accept;
+            }
+            if (e.text == Key.Backtab) {
+                root.focused = root.next-focus(root.focused, false);
+                return EventResult.accept;
+            }
+            if (e.text == Key.Return || e.text == " ") {
+                root.activate(root.focused);
+                return EventResult.accept;
+            }
+            if (!root.offer && e.text == Key.RightArrow) {
+                root.nav("next");
+                return EventResult.accept;
+            }
+            if (!root.offer && e.text == Key.LeftArrow && !root.first) {
+                root.nav("back");
+                return EventResult.accept;
+            }
+            // Shortcuts don't run under the tour.
+            return EventResult.accept;
+        }
+    }
+
+    Rectangle {
+        x: root.card-x;
+        y: root.card-y;
+        width: root.card-w;
+        height: root.card-h;
+        border-radius: Theme.radius-l;
+        background: Theme.surface;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        drop-shadow-blur: 24px;
+        drop-shadow-color: #00000070;
+        accessible-role: groupbox;
+        accessible-label: (root.offer ? "" : "Tour, step " + root.step.index + " of " + root.step.count + ": ") + root.step.title;
+        accessible-description: root.step.text;
+        // Clicks on the card don't fall through to the backdrop.
+        TouchArea { }
+        card := VerticalLayout {
+            width: parent.width;
+            padding: 18px;
+            spacing: 10px;
+            if !root.offer: Text {
+                text: root.step.index + " of " + root.step.count;
+                color: Theme.text-faint;
+                font-size: Theme.font-xs;
+                font-weight: 700;
+            }
+            Text {
+                text: root.step.title;
+                color: Theme.text;
+                font-family: Theme.font-display;
+                font-size: Theme.font-xl;
+                font-weight: 600;
+                wrap: word-wrap;
+            }
+            Text {
+                text: root.step.text;
+                color: Theme.text-muted;
+                font-size: Theme.font-m;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                padding-top: 6px;
+                spacing: 8px;
+                FocusRing {
+                    on: root.focused == 2;
+                    Button {
+                        text: root.offer ? "Skip, I know my way around" : "Skip tour";
+                        kind: "ghost";
+                        clicked => { root.activate(2); }
+                    }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                if !root.offer && !root.first: FocusRing {
+                    on: root.focused == 1;
+                    Button {
+                        text: "Back";
+                        clicked => { root.activate(1); }
+                    }
+                }
+                FocusRing {
+                    on: root.focused == 0;
+                    Button {
+                        text: root.offer ? "Show me around" : root.last ? "Done" : "Next";
+                        kind: "primary";
+                        clicked => { root.activate(0); }
+                    }
+                }
+            }
+        }
+    }
+}
+

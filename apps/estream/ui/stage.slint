@@ -7,6 +7,7 @@ import { SceneRow, MixerStrip, CanvasTab } from "types.slint";
 import { Icon, IconButton, TextField, Hint } from "widgets.slint";
 import { TransitionBar, MenuRow } from "panels.slint";
 import { SoundKnob } from "sound.slint";
+import { TourRect } from "tour.slint";
 
 component SceneCard inherits Rectangle {
     in property <SceneRow> scene;
@@ -192,6 +193,17 @@ export component SceneStrip inherits Rectangle {
 
     property <string> transition-name: ["Cut", "Fade", "Fade to black", "Slide", "Swipe", "Wipe", "Custom shader", "Stinger"][root.transition-kind];
 
+    /// The scene cards and the sound knobs in window coordinates, for the tour.
+    out property <TourRect> scenes-rect: {
+        x: root.absolute-position.x, y: root.absolute-position.y + 12px,
+        w: min(divider.absolute-position.x - 16px - root.absolute-position.x, cards.preferred-width),
+        h: root.height - 12px,
+    };
+    out property <TourRect> sound-rect: {
+        x: divider.absolute-position.x + 17px, y: root.absolute-position.y + 12px,
+        w: root.absolute-position.x + root.width - divider.absolute-position.x - 17px, h: root.height - 12px,
+    };
+
     height: 160px;
     HorizontalLayout {
         padding-top: 12px;
@@ -286,7 +298,7 @@ export component SceneStrip inherits Rectangle {
                 }
             }
         }
-        Rectangle { width: 1px; background: Theme.border; }
+        divider := Rectangle { width: 1px; background: Theme.border; }
         // Sound.
         HorizontalLayout {
             spacing: 2px;

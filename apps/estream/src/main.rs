@@ -28,6 +28,7 @@ mod shell;
 mod speedtest;
 #[cfg(test)]
 mod theme_contrast;
+mod tour;
 mod twitch;
 mod update;
 mod viewers;
