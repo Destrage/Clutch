@@ -545,6 +545,12 @@ export struct SettingsForm {
     perf-testing: bool,
     /// Streaming: the upload can't be tested.
     perf-live: bool,
+    /// Settings → Performance → Graphics card: Automatic, then each GPU; the chosen one; what
+    /// is in use and why (or that a restart applies the change); a warning ("" = none).
+    gpu-cards: [string],
+    gpu-card: int,
+    gpu-card-note: string,
+    gpu-card-warning: string,
     /// Settings → Updates: mode (0 install automatically, 1 tell me, 2 off), whether betas
     /// count, the installed version, what's happening, the action button ("" none), download
     /// progress (-1 none) and whether there's a release page to open.

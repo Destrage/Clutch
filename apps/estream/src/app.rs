@@ -301,6 +301,8 @@ pub struct App {
     hardware: Arc<Mutex<Option<crate::performance::Hardware>>>,
     perf_pending: Option<crate::performance::Profile>,
     perf_revert: Option<crate::performance::Covered>,
+    /// The graphics card setting Clutch started with (a change applies after a restart).
+    gpu_card_started: Option<crate::settings::GraphicsCard>,
     /// The upload speed test in progress, what started it, and the last failure.
     upload_test: Option<(crate::speedtest::Test, UploadFor)>,
     upload_error: Option<String>,
@@ -606,11 +608,36 @@ fn desktop_audio_busy_leaving_out() -> bool {
     }
 }
 
+/// A GPU's name without the trademark marks ("Intel UHD Graphics 770").
+fn gpu_name(name: &str) -> String {
+    name.replace("(R)", "")
+        .replace("(TM)", "")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// An encoder's name in a list, with the GPU that runs it when the PC has more than one
+/// ("Intel QuickSync H.264 (Intel UHD Graphics 770)").
+fn encoder_choice(
+    e: &estream_media::encode::EncoderInfo,
+    gpus: &[estream_gpu::GpuInfo],
+) -> SharedString {
+    let hardware: Vec<_> = gpus.iter().filter(|g| !g.software).collect();
+    let on =
+        estream_media::encode::vendor(e.name).and_then(|v| hardware.iter().find(|g| g.vendor == v));
+    match on {
+        Some(g) if hardware.len() > 1 => format!("{} ({})", e.label, gpu_name(&g.name)).into(),
+        _ => e.label.into(),
+    }
+}
+
 /// The Stream section of the settings form: the destination list and the selected
 /// destination's editor fields (other fields left default).
 fn stream_form(
     dests: &[crate::settings::DestinationConfig],
     selected: Option<usize>,
+    gpus: &[estream_gpu::GpuInfo],
 ) -> SettingsForm {
     use estream_media::{VideoCodec, encode};
     let rows: Vec<DestinationRow> = dests
@@ -632,7 +659,7 @@ fn stream_form(
     let s = &d.stream;
     let encoders = encode::available(s.codec);
     let mut encoder_names = vec![SharedString::from("Automatic (best available)")];
-    encoder_names.extend(encoders.iter().map(|e| SharedString::from(e.label)));
+    encoder_names.extend(encoders.iter().map(|e| encoder_choice(e, gpus)));
     let protocol = protocol_label(s, true);
     let warning = match s.validate() {
         // Nothing entered yet: no need to nag.
@@ -1056,6 +1083,7 @@ impl App {
         let twitch = crate::twitch::Session::new(settings.twitch.clone());
         let youtube = crate::youtube::Session::new(settings.youtube.clone());
         let kick = crate::kick::Session::new(settings.kick.clone());
+        let gpu_card_started = settings.graphics_card.clone();
         crate::livechat::emotes::set_third_party(settings.chat_third_party);
         let livechat = crate::livechat::LiveChat::new(crate::livechat::Accounts {
             twitch: twitch.clone(),
@@ -1213,6 +1241,7 @@ impl App {
             hardware: Arc::default(),
             perf_pending: None,
             perf_revert: None,
+            gpu_card_started,
             upload_test: None,
             upload_error: None,
             upload_shown: 0,
@@ -1260,12 +1289,25 @@ impl App {
         w.set_app_version(format!("Clutch {}", crate::update::current().label()).into());
         // Settings → Performance needs the encoders and the machine; probing opens each
         // encoder once, so it runs off the UI thread.
+        // The chosen card stays chosen, so it's used again once it's back.
+        if let (estream_gpu::Selection::Missing(_), Some(card)) =
+            (self.gpu.selection, &self.settings.graphics_card)
+        {
+            let text = format!(
+                "{} wasn't found, so Clutch is using {} (Automatic)",
+                gpu_name(&card.name),
+                gpu_name(&self.gpu.info.name)
+            );
+            self.toast(text, true);
+        }
+        let info = &self.gpu.info;
         let gpu = info.name.clone();
+        let gpus = self.gpu.gpus.clone();
         let slot = self.hardware.clone();
         let _ = std::thread::Builder::new()
             .name("hardware probe".into())
             .spawn(move || {
-                let hw = crate::performance::Hardware::probe(&gpu);
+                let hw = crate::performance::Hardware::probe(&gpu, &gpus);
                 tracing::info!(found = %hw.summary(), "hardware probed");
                 if let Ok(mut s) = slot.lock() {
                     *s = Some(hw);
@@ -7491,7 +7533,7 @@ impl App {
         let r = &self.settings.recording;
         let encoders = encode::available(r.codec);
         let mut names = vec![SharedString::from("Automatic (best available)")];
-        names.extend(encoders.iter().map(|e| SharedString::from(e.label)));
+        names.extend(encoders.iter().map(|e| encoder_choice(e, &self.gpu.gpus)));
         let encoder = encoders
             .iter()
             .position(|e| e.name == r.encoder)
@@ -7635,12 +7677,11 @@ impl App {
             account_name: account.1.into(),
             account_connecting: account.2,
             account_code: account.3.into(),
-            ..self.update_form(self.performance_form(
-                self.clip_settings_form(stream_form(
-                    &self.settings.destinations,
-                    self.dest_selected,
-                )),
-            ))
+            ..self.update_form(self.performance_form(self.clip_settings_form(stream_form(
+                &self.settings.destinations,
+                self.dest_selected,
+                &self.gpu.gpus,
+            ))))
         });
     }
 
@@ -7948,7 +7989,7 @@ impl App {
     /// The probe usually finished at startup; if not, finishes it now (encoders are cached).
     fn ensure_hardware(&mut self) {
         if !self.hardware_known() {
-            let hw = crate::performance::Hardware::probe(&self.gpu.info.name);
+            let hw = crate::performance::Hardware::probe(&self.gpu.info.name, &self.gpu.gpus);
             if let Ok(mut slot) = self.hardware.lock() {
                 *slot = Some(hw);
             }
@@ -8182,6 +8223,7 @@ impl App {
             .map(|d| d.name.clone())
             .collect();
         let notes: Vec<Option<&str>> = self.bitrate_plan().into_iter().map(|p| p.1).collect();
+        let (cards, gpu_card, note, warning) = self.gpu_card_fields();
         let changes: Vec<SharedString> = self
             .perf_pending
             .map(|p| now.changes(&self.profile_target(p), &names, &notes))
@@ -8209,8 +8251,58 @@ impl App {
             perf_upload_note: self.upload_note().into(),
             perf_testing: self.upload_test.is_some(),
             perf_live: self.stream.is_some(),
+            gpu_cards: ModelRc::new(VecModel::from(cards)),
+            gpu_card,
+            gpu_card_note: note.into(),
+            gpu_card_warning: warning.into(),
             ..form
         }
+    }
+
+    /// The GPUs that can be picked on Settings → Performance (not software rasterizers).
+    fn gpu_choices(&self) -> Vec<&estream_gpu::GpuInfo> {
+        self.gpu.gpus.iter().filter(|g| !g.software).collect()
+    }
+
+    /// Settings → Performance → Graphics card: the choices (Automatic first), the chosen one,
+    /// what's in use and why, and a warning when screen capture has to cross GPUs.
+    fn gpu_card_fields(&self) -> (Vec<SharedString>, i32, String, String) {
+        use estream_gpu::Selection;
+        let gpus = self.gpu_choices();
+        let card = self.settings.graphics_card.as_ref();
+        let mut cards = vec![SharedString::from("Automatic (recommended)")];
+        cards.extend(gpus.iter().map(|g| SharedString::from(gpu_name(&g.name))));
+        let chosen = card.and_then(|c| gpus.iter().position(|g| c.pick().matches(g)));
+        let index = chosen.map_or(0, |i| i as i32 + 1);
+        let using = gpu_name(&self.gpu.info.name);
+        let note = if card != self.gpu_card_started.as_ref() {
+            "Applies when you restart Clutch.".to_owned()
+        } else {
+            match self.gpu.selection {
+                Selection::Automatic(reason) => format!("Using {using}: {}.", reason.text()),
+                Selection::Chosen => format!("Using {using}."),
+                Selection::Missing(_) => format!(
+                    "{} wasn't found, so Clutch is using {using} (Automatic).",
+                    card.map_or_else(String::new, |c| gpu_name(&c.name))
+                ),
+            }
+        };
+        // The GPU that composites after the next start: the chosen one, else today's.
+        let next = chosen.map(|i| gpus[i]).or_else(|| {
+            gpus.iter()
+                .copied()
+                .find(|g| g.name == self.gpu.info.name && g.vendor == self.gpu.info.vendor)
+        });
+        let screen_elsewhere =
+            next.is_some_and(|g| !g.main_display) && gpus.iter().any(|g| g.main_display);
+        let warning = if screen_elsewhere {
+            "This card doesn't drive your main screen, so screen capture copies each frame \
+             over from the card that does."
+                .to_owned()
+        } else {
+            String::new()
+        };
+        (cards, index, note, warning)
     }
 
     /// Settings → Updates fields, on top of `form`.
@@ -8404,6 +8496,20 @@ impl App {
             }
             "perf-retest" => {
                 self.start_upload_test(UploadFor::Retest);
+            }
+            "gpu-card" => {
+                let card = match i {
+                    0 => None,
+                    i => self
+                        .gpu_choices()
+                        .get(i - 1)
+                        .map(|g| crate::settings::GraphicsCard::of(g)),
+                };
+                if card != self.settings.graphics_card {
+                    tracing::info!(card = ?card.as_ref().map(|c| &c.name), "graphics card chosen");
+                    self.settings.graphics_card = card;
+                    self.settings.save(&self.paths.settings());
+                }
             }
             "perf-cancel" => self.perf_pending = None,
             "perf-apply" => {

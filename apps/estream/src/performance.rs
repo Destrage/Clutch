@@ -47,12 +47,24 @@ pub struct Hardware {
     pub hw_h264: Option<String>,
     pub hw_hevc: bool,
     pub hw_av1: bool,
+    /// On a hybrid laptop (the integrated GPU drives the screen and a discrete GPU is there):
+    /// the integrated GPU's H.264 and HEVC encoders, which leave the discrete GPU to the game.
+    pub igpu_h264: Option<&'static str>,
+    pub igpu_hevc: Option<&'static str>,
 }
 
 impl Hardware {
     /// Probes the encoders (opening each once; cached afterwards) and the machine.
-    pub fn probe(gpu: &str) -> Self {
+    pub fn probe(gpu: &str, gpus: &[estream_gpu::GpuInfo]) -> Self {
         let hardware = |codec| encode::available(codec).into_iter().find(|e| e.hardware);
+        let igpu = hybrid_igpu(gpus);
+        let on_igpu = |codec| {
+            let vendor = igpu?;
+            encode::available(codec)
+                .into_iter()
+                .find(|e| e.hardware && encode::vendor(e.name) == Some(vendor))
+                .map(|e| e.name)
+        };
         Self {
             gpu: gpu.to_owned(),
             cores: std::thread::available_parallelism().map_or(1, |n| n.get()),
@@ -60,6 +72,8 @@ impl Hardware {
             hw_h264: hardware(VideoCodec::H264).map(|e| e.label.to_owned()),
             hw_hevc: hardware(VideoCodec::Hevc).is_some(),
             hw_av1: hardware(VideoCodec::Av1).is_some(),
+            igpu_h264: on_igpu(VideoCodec::H264),
+            igpu_hevc: on_igpu(VideoCodec::Hevc),
         }
     }
 
@@ -110,6 +124,16 @@ impl Hardware {
         }
         None
     }
+}
+
+/// On a hybrid laptop, the vendor id of the integrated GPU that drives the main screen.
+fn hybrid_igpu(gpus: &[estream_gpu::GpuInfo]) -> Option<u32> {
+    let igpu = gpus
+        .iter()
+        .find(|g| g.integrated && g.main_display && !g.software)?;
+    gpus.iter()
+        .any(|g| !g.integrated && !g.software)
+        .then_some(igpu.vendor)
 }
 
 /// The profile Optimize picks. Quality is never picked automatically: it trades encoder
@@ -267,9 +291,16 @@ impl Covered {
             VideoCodec::H264
         };
         let small_memory = hw.memory_gb().is_some_and(|gb| gb < 8.0);
+        // On a hybrid laptop the integrated GPU encodes, so the game keeps the discrete one.
+        let igpu = match codec {
+            VideoCodec::Hevc => hw.igpu_hevc,
+            _ => hw.igpu_h264,
+        };
+        let rec_encoder = igpu.unwrap_or("auto").to_owned();
+        let stream_encoder = hw.igpu_h264.unwrap_or("auto");
         Self {
             rec_codec: codec,
-            rec_encoder: "auto".to_owned(),
+            rec_encoder,
             rec_rate: RateControl::ConstantQuality,
             rec_quality: quality,
             rec_preset: preset,
@@ -280,7 +311,7 @@ impl Covered {
                 .enumerate()
                 .map(|(i, (_, _, kbps))| {
                     let kbps = bitrates.get(i).copied().flatten().unwrap_or(*kbps);
-                    ("auto".to_owned(), preset, kbps)
+                    (stream_encoder.to_owned(), preset, kbps)
                 })
                 .collect(),
         }
@@ -380,7 +411,7 @@ fn encoder_label(name: &str) -> String {
     if name == "auto" {
         "Automatic".to_owned()
     } else {
-        name.to_owned()
+        encode::label(name).unwrap_or(name).to_owned()
     }
 }
 
@@ -414,6 +445,8 @@ mod tests {
             hw_h264: hw_encoder.then(|| "NVIDIA NVENC H.264".to_owned()),
             hw_hevc: hw_encoder,
             hw_av1: hw_encoder,
+            igpu_h264: None,
+            igpu_hevc: None,
         }
     }
 
@@ -593,5 +626,54 @@ mod tests {
     fn little_memory_keeps_the_buffer_short() {
         let t = covered(0).with_profile(Profile::Balanced, &pc(true, 8, 4), &[]);
         assert_eq!(t.clip_buffer, 60);
+    }
+
+    fn gpu(name: &str, vendor: u32, integrated: bool, display: bool) -> estream_gpu::GpuInfo {
+        estream_gpu::GpuInfo {
+            name: name.into(),
+            vendor,
+            device: 1,
+            integrated,
+            software: false,
+            main_display: display,
+        }
+    }
+
+    #[test]
+    fn only_hybrid_laptops_encode_on_the_integrated_gpu() {
+        use estream_gpu::adapters::{INTEL, NVIDIA};
+        let laptop = [
+            gpu("NVIDIA GeForce GTX 1650 Ti", NVIDIA, false, false),
+            gpu("Intel(R) UHD Graphics", INTEL, true, true),
+        ];
+        assert_eq!(hybrid_igpu(&laptop), Some(INTEL));
+        // A desktop whose screen is on the discrete GPU, and an iGPU-only PC.
+        let desktop = [
+            gpu("Intel(R) UHD Graphics 770", INTEL, true, false),
+            gpu("NVIDIA GeForce RTX 4070 Ti SUPER", NVIDIA, false, true),
+        ];
+        assert_eq!(hybrid_igpu(&desktop), None);
+        assert_eq!(hybrid_igpu(&laptop[1..]), None);
+
+        let hw = Hardware {
+            igpu_h264: Some("h264_qsv"),
+            igpu_hevc: Some("hevc_qsv"),
+            ..pc(true, 8, 16)
+        };
+        let t = covered(1).with_profile(Profile::Gaming, &hw, &[]);
+        assert_eq!(t.rec_encoder, "h264_qsv");
+        assert_eq!(t.streams[0].0, "h264_qsv");
+        let q = covered(1).with_profile(Profile::Quality, &hw, &[]);
+        assert_eq!(q.rec_encoder, "hevc_qsv");
+        let lines = covered(1).changes(&t, &["Twitch".into()], &[None]);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l == "Recording encoder: NVIDIA NVENC H.264 → Intel QuickSync H.264"),
+            "{lines:?}"
+        );
+        // Elsewhere the encoder stays Automatic.
+        let t = covered(1).with_profile(Profile::Gaming, &pc(true, 8, 16), &[]);
+        assert_eq!(t.rec_encoder, "auto");
     }
 }

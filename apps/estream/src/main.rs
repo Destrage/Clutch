@@ -183,7 +183,11 @@ fn main() -> anyhow::Result<()> {
     }
     // The UI and the engine get a device each where possible, so UI presents and window
     // resizes never wait behind the compositor.
-    let (gpu, engine_gpu) = GpuContext::new_pair(&GpuOptions::default())?;
+    let options = GpuOptions {
+        adapter: settings.graphics_card.as_ref().map(|c| c.pick()),
+        ..Default::default()
+    };
+    let (gpu, engine_gpu) = GpuContext::new_pair(&options)?;
     engine_gpu.raise_scheduling_priority();
     // Slint keeps the device and queue in a thread-local that is dropped during process
     // exit, after wgpu's own thread-locals are gone (which panics in wgpu's lock tracing).

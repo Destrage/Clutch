@@ -20,11 +20,34 @@ fn gpu() -> GpuContext {
 /// Captures the primary monitor end-to-end (WGC → shared texture → compositor).
 #[test]
 fn display_capture_delivers_native_resolution_frames() {
+    capture_primary(gpu());
+}
+
+/// Compositing on a GPU that doesn't drive the screen (an integrated GPU next to the one the
+/// monitor is plugged into): capture copies the frames across and still works.
+#[test]
+fn display_capture_works_on_a_gpu_without_the_screen() {
+    let Some(other) = estream_gpu::adapters::list()
+        .into_iter()
+        .find(|g| !g.software && !g.main_display)
+    else {
+        eprintln!("skipping: one GPU");
+        return;
+    };
+    let gpu = GpuContext::new_headless(&GpuOptions {
+        adapter: Some(estream_gpu::AdapterPick::of(&other)),
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(gpu.info.name, other.name);
+    capture_primary(gpu);
+}
+
+fn capture_primary(gpu: GpuContext) {
     let Some(primary) = enumerate::monitors().into_iter().find(|m| m.primary) else {
         eprintln!("skipping: no monitor");
         return;
     };
-    let gpu = gpu();
     let mut registry = SourceRegistry::with_builtins();
     estream_capture::register_all(&mut registry);
 

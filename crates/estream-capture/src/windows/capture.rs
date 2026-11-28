@@ -11,13 +11,13 @@ use estream_engine::{
     Property, PropertySchema, SelectOption, SourceContext, SourceError, SourceFrame, SourceStatus,
     SourceType, VideoSource,
 };
-use estream_gpu::{GpuContext, HdrToSdr, wgpu};
+use estream_gpu::{DeviceKey, GpuContext, HdrToSdr, wgpu};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-type InteropCache = Mutex<Vec<(wgpu::Device, Result<D3D11Interop, String>)>>;
+type InteropCache = Mutex<Vec<(DeviceKey, Result<D3D11Interop, String>)>>;
 static INTEROP: OnceLock<InteropCache> = OnceLock::new();
 
 /// The D3D11 interop device for gpu (created once per wgpu device).
@@ -26,13 +26,11 @@ pub fn interop(gpu: &GpuContext) -> Result<D3D11Interop, String> {
     let mut cache = cache
         .lock()
         .map_err(|_| "interop cache poisoned".to_owned())?;
-    let entry = match cache.iter().position(|(d, _)| *d == gpu.device) {
+    let key = gpu.device_key();
+    let entry = match cache.iter().position(|(d, _)| *d == key) {
         Some(i) => &cache[i].1,
         None => {
-            cache.push((
-                gpu.device.clone(),
-                D3D11Interop::new(gpu).map_err(|e| e.to_string()),
-            ));
+            cache.push((key, D3D11Interop::new(gpu).map_err(|e| e.to_string())));
             &cache[cache.len() - 1].1
         }
     };
@@ -41,7 +39,7 @@ pub fn interop(gpu: &GpuContext) -> Result<D3D11Interop, String> {
         .map_err(|e| format!("Screen capture needs the DirectX 12 renderer ({e})"))
 }
 
-type MapperCache = Mutex<Vec<(wgpu::Device, Arc<HdrToSdr>)>>;
+type MapperCache = Mutex<Vec<(DeviceKey, Arc<HdrToSdr>)>>;
 static MAPPERS: OnceLock<MapperCache> = OnceLock::new();
 
 /// The HDR → SDR pipeline for `gpu` (built once per device, on a capture start thread so the
@@ -52,11 +50,12 @@ fn hdr_mapper(gpu: &GpuContext) -> Arc<HdrToSdr> {
         Ok(c) => c,
         Err(poisoned) => poisoned.into_inner(),
     };
-    if let Some((_, m)) = cache.iter().find(|(d, _)| *d == gpu.device) {
+    let key = gpu.device_key();
+    if let Some((_, m)) = cache.iter().find(|(d, _)| *d == key) {
         return m.clone();
     }
     let mapper = Arc::new(HdrToSdr::new(gpu));
-    cache.push((gpu.device.clone(), mapper.clone()));
+    cache.push((key, mapper.clone()));
     mapper
 }
 

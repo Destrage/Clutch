@@ -180,8 +180,18 @@ impl Session {
         let (control_tx, control_rx) = bounded::<Control>(4);
         let stop = Arc::new(AtomicBool::new(false));
         let sink_closed = Arc::new(AtomicBool::new(false));
-        // Hardware encoders ask for frames on the GPU (the engine sends CPU frames if it can't).
-        let (consumer, gpu_frames) = if encode::takes_gpu_frames(encoder.name) {
+        // Hardware encoders on the compositing GPU ask for frames on the GPU (the engine sends
+        // CPU frames if it can't). One on another GPU gets CPU frames at output size.
+        let on_gpu = engine
+            .gpu()
+            .is_some_and(|g| encode::takes_gpu_frames_from(encoder.name, g.info.vendor));
+        if encode::takes_gpu_frames(encoder.name) && !on_gpu {
+            tracing::info!(
+                encoder = encoder.name,
+                "the encoder is on another GPU: frames go through system memory"
+            );
+        }
+        let (consumer, gpu_frames) = if on_gpu {
             engine.video_tap().add_gpu(canvas.id, video_tx)
         } else {
             (
