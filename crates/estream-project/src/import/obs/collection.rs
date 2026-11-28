@@ -155,9 +155,8 @@ pub fn import_collection(
         canvases: vec![main],
         scenes,
         sources: im.sources,
-        audio: Default::default(),
         transition,
-        automation: Default::default(),
+        ..Default::default()
     };
     Ok((project, report))
 }
