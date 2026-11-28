@@ -427,8 +427,26 @@ impl WgcCapture {
     /// leaves the caller's own apartment as it was (a helper thread that initialized and
     /// exited tore the MTA down under the cached WinRT factories, which then crashed).
     pub fn is_supported() -> bool {
-        keep_mta();
-        GraphicsCaptureSession::IsSupported().unwrap_or(false)
+        // Asked once, on a thread of its own: on the UI thread (a COM STA) the call fails with
+        // RPC_E_CANTCALLOUT_ININPUTSYNCCALL while a click is being handled, which used to
+        // drop every capture source for the session.
+        static SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *SUPPORTED.get_or_init(|| {
+            keep_mta();
+            let asked = std::thread::Builder::new()
+                .name("wgc-supported".into())
+                .spawn(GraphicsCaptureSession::IsSupported)
+                .ok()
+                .and_then(|t| t.join().ok());
+            match asked {
+                Some(Ok(v)) => v,
+                Some(Err(e)) => {
+                    tracing::warn!(error = %e, "couldn't ask whether screen capture is supported");
+                    false
+                }
+                None => false,
+            }
+        })
     }
 
     /// Starts capturing `target`. With `map_hdr`, an HDR monitor is captured in 16-bit float
