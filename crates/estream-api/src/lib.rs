@@ -6,13 +6,15 @@
 
 pub mod events;
 pub mod handlers;
+pub mod mcp;
 pub mod protocol;
 pub mod server;
 pub mod studio;
 pub mod views;
 
+pub use mcp::Mcp;
 pub use server::{RequestError, Server, ServerError};
-pub use studio::{MediaAction, MediaState, MediaStatus, Output, OutputStatus, Studio};
+pub use studio::{HealthAlert, MediaAction, MediaState, MediaStatus, Output, OutputStatus, Studio};
 
 use protocol::intent;
 use std::time::{Duration, Instant};

@@ -168,6 +168,12 @@ pub struct App {
     api_error: String,
     /// Restart the server at this time (debounces typing in the port and password fields).
     remote_restart_at: Option<Instant>,
+    /// The AI assistant (MCP) endpoint while it is on.
+    mcp: Option<estream_api::Mcp>,
+    /// Why the MCP endpoint didn't start ("" = it did, or it's off).
+    mcp_error: String,
+    /// Restart the MCP endpoint at this time (after a port change settles).
+    mcp_restart_at: Option<Instant>,
     /// The virtual camera, while on.
     vcam: Option<estream_media::vcam::VirtualCamOutput>,
     /// A running install of the camera component: its result, and whether to start after.
@@ -1141,6 +1147,9 @@ impl App {
             api: None,
             api_error: String::new(),
             remote_restart_at: None,
+            mcp: None,
+            mcp_error: String::new(),
+            mcp_restart_at: None,
             vcam: None,
             vcam_install: None,
             vcam_error_shown: false,
@@ -1250,6 +1259,9 @@ impl App {
         let Some(w) = self.window() else { return };
         if self.api.is_none() && self.api_error.is_empty() {
             self.apply_remote();
+        }
+        if self.mcp.is_none() && self.mcp_error.is_empty() {
+            self.apply_mcp();
         }
         self.apply_theme();
         self.apply_layout(self.settings.layout);
@@ -3129,6 +3141,14 @@ impl App {
         if self.stats_at.elapsed() >= Duration::from_millis(500) {
             self.update_stats();
             w.set_remote_status(self.remote_status().into());
+            w.set_mcp_status(self.mcp_status().into());
+            w.set_mcp_clients(
+                self.mcp
+                    .as_ref()
+                    .map(|m| m.clients().join(", "))
+                    .unwrap_or_default()
+                    .into(),
+            );
             self.update_vcam();
             self.update_outputs();
             if w.get_automation_open() {
@@ -7628,6 +7648,9 @@ impl App {
             remote_port: self.settings.remote.port as f32,
             remote_auth: self.settings.remote.auth,
             remote_password: self.settings.remote.password.clone().into(),
+            mcp_enabled: self.settings.mcp.enabled,
+            mcp_port: self.settings.mcp.port as f32,
+            mcp_allow_outputs: self.settings.mcp.allow_outputs,
             vcam_canvas: index_of(self.vcam_canvas()),
             vcam_status: self.vcam_status().1.into(),
             vcam_installed: self.vcam_status().0,
@@ -8649,6 +8672,43 @@ impl App {
             }
             "remote-apply" if self.remote_restart_at.is_some() => {
                 self.remote_restart_at = Some(Instant::now());
+            }
+            "mcp-enable" => {
+                self.settings.mcp.enabled = value > 0.5;
+                self.mcp_restart_at = Some(Instant::now());
+            }
+            "mcp-port" => {
+                self.settings.mcp.port = value.clamp(1024.0, 65535.0) as u16;
+                self.mcp_restart_at = Some(Instant::now() + Duration::from_millis(800));
+            }
+            "mcp-apply" if self.mcp_restart_at.is_some() => {
+                self.mcp_restart_at = Some(Instant::now());
+            }
+            "mcp-allow" => self.settings.mcp.allow_outputs = value > 0.5,
+            "mcp-regenerate" => {
+                self.settings.mcp.generate_token();
+                self.mcp_restart_at = Some(Instant::now());
+                self.toast(
+                    "New token made. Copy the connection again into your assistants.".into(),
+                    false,
+                );
+            }
+            "mcp-copy-http" | "mcp-copy-command" if self.settings.mcp.token.is_empty() => {
+                self.toast("Turn on AI assistants first".into(), false);
+            }
+            "mcp-copy-http" => {
+                let text = self.mcp_connection(true);
+                self.copy(
+                    &text,
+                    "Copied. Paste it into your assistant's MCP settings.".into(),
+                );
+            }
+            "mcp-copy-command" => {
+                let text = self.mcp_connection(false);
+                self.copy(
+                    &text,
+                    "Copied. Paste it into your assistant's MCP settings.".into(),
+                );
             }
             "vcam-canvas" => {
                 self.settings.vcam_canvas = canvas_ids.get(i).copied();
@@ -10293,6 +10353,82 @@ impl App {
             api.tick(self);
             self.api = Some(api);
         }
+        if self.mcp_restart_at.is_some_and(|t| Instant::now() >= t) {
+            self.mcp_restart_at = None;
+            self.apply_mcp();
+            self.refresh_settings_form();
+        }
+        if let Some(mut mcp) = self.mcp.take() {
+            let allow = self.settings.mcp.allow_outputs;
+            mcp.tick(self, allow);
+            self.mcp = Some(mcp);
+        }
+    }
+
+    /// Starts, restarts or stops the AI assistant endpoint to match the settings.
+    fn apply_mcp(&mut self) {
+        self.mcp = None;
+        self.mcp_error.clear();
+        if !self.settings.mcp.enabled {
+            return;
+        }
+        if self.settings.mcp.token.is_empty() {
+            self.settings.mcp.generate_token();
+            self.settings.save(&self.paths.settings());
+        }
+        let mcp = &self.settings.mcp;
+        match estream_api::Mcp::start(mcp.port, mcp.token.clone()) {
+            Ok(m) => self.mcp = Some(m),
+            Err(e) => {
+                tracing::warn!(error = %e, port = mcp.port, "AI assistant endpoint didn't start");
+                self.mcp_error = if e.kind() == std::io::ErrorKind::AddrInUse {
+                    format!("port {} is in use by another app", mcp.port)
+                } else {
+                    e.to_string()
+                };
+            }
+        }
+    }
+
+    /// One line for Settings: the endpoint and which assistants are connected.
+    fn mcp_status(&self) -> String {
+        if !self.settings.mcp.enabled {
+            return "Off".into();
+        }
+        if !self.mcp_error.is_empty() {
+            return format!("Not running: {}", self.mcp_error);
+        }
+        let Some(mcp) = &self.mcp else {
+            return "Starting…".into();
+        };
+        let clients = mcp.clients();
+        let who = if clients.is_empty() {
+            "no assistant connected".to_owned()
+        } else {
+            format!("connected: {}", clients.join(", "))
+        };
+        format!("http://127.0.0.1:{}/mcp · {who}", mcp.port())
+    }
+
+    /// The connection for an assistant: `http` for clients that take a URL, otherwise the
+    /// command that starts the stdio bridge.
+    fn mcp_connection(&self, http: bool) -> String {
+        let mcp = &self.settings.mcp;
+        let url = format!("http://127.0.0.1:{}/mcp", mcp.port);
+        let server = if http {
+            serde_json::json!({
+                "type": "http",
+                "url": url,
+                "headers": { "Authorization": format!("Bearer {}", mcp.token) },
+            })
+        } else {
+            let exe = std::env::current_exe()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|_| "clutch".into());
+            serde_json::json!({ "command": exe, "args": ["--mcp-stdio"] })
+        };
+        let config = serde_json::json!({ "mcpServers": { "clutch": server } });
+        serde_json::to_string_pretty(&config).unwrap_or_default()
     }
 
     /// One line for Settings: where clients connect and how many are connected.
@@ -12630,6 +12766,41 @@ impl estream_api::Studio for App {
         let result = runner.run_by_name(self, name, Instant::now());
         self.runner = Some(runner);
         result
+    }
+
+    fn setups(&self) -> Vec<String> {
+        self.setup_list()
+    }
+
+    fn health_alerts(&self) -> Vec<estream_api::HealthAlert> {
+        self.monitor
+            .alerts()
+            .into_iter()
+            .map(|a| estream_api::HealthAlert {
+                severity: match a.severity {
+                    estream_health::Severity::Problem => "problem",
+                    _ => "warning",
+                }
+                .into(),
+                title: a.title,
+                detail: a.detail,
+                advice: a.advice,
+            })
+            .collect()
+    }
+
+    fn add_marker(&mut self) -> Result<(), String> {
+        let Some((path, started, markers)) = &mut self.markers else {
+            return Err("Clutch isn't recording, so there's nothing to mark. \
+                        Start a recording first."
+                .into());
+        };
+        markers.push(estream_clips::markers::Marker {
+            kind: estream_clips::EventKind::Manual,
+            game: None,
+            at: started.elapsed().as_secs_f64(),
+        });
+        markers.save(path).map_err(|e| e.to_string())
     }
 
     fn press_input_button(&mut self, source: SourceId, property: &str) -> Result<(), String> {

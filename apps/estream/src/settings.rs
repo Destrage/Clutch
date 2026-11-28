@@ -308,6 +308,8 @@ pub struct Settings {
     pub destinations: Vec<DestinationConfig>,
     /// The obs-websocket compatible remote control server.
     pub remote: RemoteSettings,
+    /// AI assistants (Model Context Protocol), on this PC only.
+    pub mcp: McpSettings,
     /// Canvas shown by the virtual camera (`None` = the first canvas).
     pub vcam_canvas: Option<estream_core::CanvasId>,
     /// Clip mode, the clip hotkey, auto-clip and the clip library.
@@ -700,16 +702,54 @@ impl RemoteSettings {
 
     /// A random 16-character password (letters and digits, no look-alikes).
     pub fn generate_password(&mut self) {
-        const CHARS: &[u8] = b"abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-        let mut bytes = [0u8; 16];
-        if getrandom::fill(&mut bytes).is_err() {
-            bytes = std::array::from_fn(|_| fastrand::u8(..));
+        self.set_password(&random_secret(16));
+    }
+}
+
+/// Letters and digits that can't be mistaken for each other, from the OS's random source.
+fn random_secret(len: usize) -> String {
+    const CHARS: &[u8] = b"abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let mut bytes = vec![0u8; len];
+    if getrandom::fill(&mut bytes).is_err() {
+        bytes.iter_mut().for_each(|b| *b = fastrand::u8(..));
+    }
+    bytes
+        .iter()
+        .map(|b| CHARS[*b as usize % CHARS.len()] as char)
+        .collect()
+}
+
+/// The AI assistant endpoint (`http://127.0.0.1:<port>/mcp`), off by default.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct McpSettings {
+    pub enabled: bool,
+    pub port: u16,
+    /// Lets assistants go live, end the stream and stop a recording.
+    pub allow_outputs: bool,
+    /// In memory only; saved encrypted in `token_protected`.
+    #[serde(skip)]
+    pub token: String,
+    pub token_protected: String,
+}
+
+impl Default for McpSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            port: estream_api::mcp::DEFAULT_PORT,
+            allow_outputs: false,
+            token: String::new(),
+            token_protected: String::new(),
         }
-        let password: String = bytes
-            .iter()
-            .map(|b| CHARS[*b as usize % CHARS.len()] as char)
-            .collect();
-        self.set_password(&password);
+    }
+}
+
+impl McpSettings {
+    /// A new token (assistants set up with the old one stop working).
+    pub fn generate_token(&mut self) {
+        self.token = random_secret(32);
+        self.token_protected = crate::secret::protect(&self.token);
     }
 }
 
@@ -759,6 +799,7 @@ impl Default for Settings {
             recording: estream_media::RecordingSettings::default(),
             destinations: Vec::new(),
             remote: RemoteSettings::default(),
+            mcp: McpSettings::default(),
             vcam_canvas: None,
             clips: ClipSettings::default(),
             updates: UpdateSettings::default(),
@@ -832,6 +873,7 @@ impl Settings {
             }
         }
         settings.remote.password = crate::secret::unprotect(&settings.remote.password_protected);
+        settings.mcp.token = crate::secret::unprotect(&settings.mcp.token_protected);
         if let Some(t) = &mut settings.twitch {
             t.unprotect();
         }

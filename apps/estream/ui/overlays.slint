@@ -964,6 +964,7 @@ component ProfileCard inherits Rectangle {
 export component SettingsDialog inherits Modal {
     in property <SettingsForm> form;
     in property <string> remote-status;
+    in property <string> mcp-status;
     /// The page shown: 0 Performance, 1 Stream, 2 Recording, 3 Clips, 4 Virtual camera,
     /// 5 Remote control, 6 Appearance, 7 Updates, 8 About, 9 Audio. The list below sets the order.
     in-out property <int> page;
@@ -1708,6 +1709,60 @@ export component SettingsDialog inherits Modal {
                                 clicked => { root.reveal-password = !root.reveal-password; }
                             }
                             Button { text: "Generate"; kind: "ghost"; tooltip: "Make a new random password"; clicked => { root.set("remote-generate", 0); } }
+                        }
+                    }
+
+                    Rectangle { height: 8px; }
+                    SectionTitle { text: "AI ASSISTANTS (MCP)"; }
+                    Text {
+                        text: "Lets AI assistants on this PC, such as Claude or Cursor, read what Clutch is doing and switch scenes, mute sounds, change text, save clips and start recordings for you. Only apps on this PC with the token can connect.";
+                        color: Theme.text-faint;
+                        font-size: Theme.font-s;
+                        wrap: word-wrap;
+                        width: scroller.page-width - 36px;
+                    }
+                    SettingRow {
+                        label: "AI assistants";
+                        hint: root.mcp-status;
+                        HorizontalLayout {
+                            alignment: start;
+                            VerticalLayout {
+                                alignment: center;
+                                Toggle { checked: root.form.mcp-enabled; toggled(v) => { root.set("mcp-enable", v ? 1 : 0); } }
+                            }
+                        }
+                    }
+                    if root.form.mcp-enabled: SettingRow {
+                        label: "Connection";
+                        hint: "Paste it into your assistant's MCP settings. Use the command version for assistants that can only start a program.";
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: start;
+                            Button { text: "Copy connection"; has-icon: true; icon: Icons.copy; clicked => { root.set("mcp-copy-http", 0); } }
+                            Button { text: "Copy as command"; kind: "ghost"; clicked => { root.set("mcp-copy-command", 0); } }
+                        }
+                    }
+                    if root.form.mcp-enabled: SettingRow {
+                        label: "Token";
+                        hint: "Make a new one if the connection was shared by mistake. Assistants set up with the old one stop working until you copy the connection again.";
+                        HorizontalLayout {
+                            alignment: start;
+                            Button { text: "New token"; kind: "ghost"; clicked => { root.set("mcp-regenerate", 0); } }
+                        }
+                    }
+                    if root.form.mcp-enabled: SettingRow {
+                        label: "Port";
+                        NumberField { label: ""; value: root.form.mcp-port; minimum: 1024; maximum: 65535; step: 1; changed(v) => { root.set("mcp-port", v); } committed => { root.set("mcp-apply", 0); } }
+                    }
+                    if root.form.mcp-enabled: SettingRow {
+                        label: "Allow going live and stopping outputs";
+                        hint: "Off: assistants can start a recording, but can't go live, end your stream or stop a recording.";
+                        HorizontalLayout {
+                            alignment: start;
+                            VerticalLayout {
+                                alignment: center;
+                                Toggle { checked: root.form.mcp-allow-outputs; toggled(v) => { root.set("mcp-allow", v ? 1 : 0); } }
+                            }
                         }
                     }
                 }
