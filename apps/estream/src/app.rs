@@ -190,6 +190,8 @@ pub struct App {
     form_models: FormModels,
     /// Interface zoom: what was applied and the monitor it was fitted to.
     zoom: crate::zoom::ZoomState,
+    /// The guided tour while it is on screen.
+    tour: Option<crate::tour::State>,
     /// The Mask panel's shape rows (kept like [`FormModels`], for the same reason).
     mask_shapes: Rc<VecModel<crate::ui::MaskShapeRow>>,
     /// Stats history and health alerts.
@@ -1152,6 +1154,7 @@ impl App {
             auto_models: AutoModels::default(),
             form_models: FormModels::default(),
             zoom: Default::default(),
+            tour: None,
             mask_shapes: Rc::default(),
             monitor: estream_health::Monitor::new(),
             system: estream_health::SystemSampler::start(),
@@ -2772,6 +2775,11 @@ impl App {
             "You're all set. Click Go Live or Record when you're ready.".into(),
             false,
         );
+        // A new user: offer the tour (people updating never see the first-run wizard).
+        if first_run && !self.settings.tour_done {
+            self.tour = Some(crate::tour::State::Offer);
+            self.tour_show();
+        }
     }
 
     /// Cancels "New setup": back to the setup that was open.
@@ -2954,6 +2962,9 @@ impl App {
     pub fn tick(&mut self) {
         let Some(w) = self.window() else { return };
         self.sync_zoom(false);
+        if self.tour.is_some() && Self::tour_blocked(&w) {
+            self.tour_close(false);
+        }
         self.screen_pick_tick();
         let mut changed = false;
         if w.get_chat_visible() {
@@ -3530,6 +3541,111 @@ impl App {
         }
         if self.window().is_some_and(|w| w.get_settings_open()) {
             self.refresh_settings_form();
+        }
+    }
+
+    /// Starts the guided tour at its first step (command palette, Settings → About).
+    fn tour_start(&mut self) {
+        let Some(w) = self.window() else { return };
+        if w.get_startup() != "ready" {
+            return;
+        }
+        if Self::tour_blocked(&w) {
+            self.toast(
+                "Take the tour when you're not streaming or recording".into(),
+                false,
+            );
+            return;
+        }
+        w.set_settings_open(false);
+        w.set_palette_open(false);
+        w.invoke_close_pages();
+        self.tour = Some(crate::tour::State::Step(0));
+        self.tour_show();
+    }
+
+    /// The tour stays out of the way of a stream or a recording.
+    fn tour_blocked(w: &AppWindow) -> bool {
+        w.get_stream_state() != 0 || w.get_recording()
+    }
+
+    fn tour_context(&self, w: &AppWindow) -> crate::tour::Context {
+        let tabs = w.get_canvas_tabs();
+        crate::tour::Context {
+            setup: self.collection_name(),
+            canvases: tabs.iter().map(|t| t.name.to_string()).collect(),
+            canvas_info: tabs
+                .iter()
+                .find(|t| t.active)
+                .map(|t| t.info.to_string())
+                .unwrap_or_default(),
+            sounds: w.get_mixer_strips().row_count(),
+            sources_shown: w.get_layers_open(),
+            clip_hotkey: self.settings.clips.hotkey.clone(),
+        }
+    }
+
+    /// Shows the tour's current state (texts are rebuilt, so they use the current names).
+    fn tour_show(&mut self) {
+        let Some(w) = self.window() else { return };
+        let step = match self.tour {
+            None => {
+                w.set_tour_open(false);
+                return;
+            }
+            Some(crate::tour::State::Offer) => crate::ui::TourStep {
+                target: "offer".into(),
+                title: "Want a quick tour?".into(),
+                text: "A minute or two on how Clutch fits together, top level first: setups, \
+                       canvases, scenes and sources. You can take it later from Ctrl+K."
+                    .into(),
+                index: 0,
+                count: 0,
+            },
+            Some(crate::tour::State::Step(i)) => {
+                let steps = crate::tour::steps(&self.tour_context(&w));
+                let i = i.min(steps.len().saturating_sub(1));
+                let Some(s) = steps.get(i) else {
+                    self.tour_close(true);
+                    return;
+                };
+                crate::ui::TourStep {
+                    target: s.target.into(),
+                    title: s.title.clone().into(),
+                    text: s.text.clone().into(),
+                    index: i as i32 + 1,
+                    count: steps.len() as i32,
+                }
+            }
+        };
+        w.set_tour_step(step);
+        w.set_tour_open(true);
+    }
+
+    /// The tour card's buttons and keys.
+    fn tour_nav(&mut self, action: &str) {
+        let Some(state) = self.tour else { return };
+        let count = self
+            .window()
+            .map_or(0, |w| crate::tour::steps(&self.tour_context(&w)).len());
+        match crate::tour::nav(state, action, count) {
+            crate::tour::Outcome::Show(s) => {
+                self.tour = Some(s);
+                self.tour_show();
+            }
+            crate::tour::Outcome::Close { done } => self.tour_close(done),
+        }
+    }
+
+    /// Closes the tour; `done` (finished or skipped) is remembered so it isn't offered again.
+    fn tour_close(&mut self, done: bool) {
+        self.tour = None;
+        if let Some(w) = self.window() {
+            w.set_tour_open(false);
+        }
+        if done && !self.settings.tour_done {
+            self.settings.tour_done = true;
+            self.settings.save(&self.paths.settings());
         }
     }
 
@@ -8319,6 +8435,7 @@ impl App {
             "upd-action" if self.update_ready_file().is_some() => self.update_restart(),
             "upd-action" => self.update_download(),
             // Settings → About links.
+            "about-tour" => self.tour_start(),
             "about-open" => {
                 let url = match value as i32 {
                     0 => crate::services::site_url("/"),
@@ -11979,6 +12096,7 @@ impl App {
             Action::ZoomIn => self.zoom_step(Some(true)),
             Action::ZoomOut => self.zoom_step(Some(false)),
             Action::ZoomReset => self.zoom_step(None),
+            Action::TakeTour => self.tour_start(),
             Action::ResetLayout => {
                 self.apply_layout(PanelLayout::default());
                 w.invoke_zoom_fit();
@@ -13350,6 +13468,7 @@ pub fn install(app: &Shared, w: &AppWindow) -> Vec<slint::Timer> {
         .game_audio_answer(capture, remember));
     on!(on_wizard_create, |a| a.wizard_create());
     on!(on_wizard_cancel, |a| a.wizard_cancel());
+    on!(on_tour_nav, |a, action| a.tour_nav(&action));
     on!(on_chat_select, |a, i| a.chat_select(i));
     on!(on_chat_pointer, |a, kind, x, y, button, dx, dy| a
         .chat

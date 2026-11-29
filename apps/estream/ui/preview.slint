@@ -42,10 +42,10 @@ export component Preview inherits Rectangle {
     // The middle of the area the canvas is fitted into.
     property <length> mid-x: beside ? inset-left + free-w / 2 : self.width / 2;
     out property <float> scale: fit * zoom;
-    property <length> img-w: canvas-w * scale * 1px;
-    property <length> img-h: canvas-h * scale * 1px;
-    property <length> img-x: mid-x - img-w / 2 + pan-x;
-    property <length> img-y: (self.height - img-h) / 2 + pan-y;
+    out property <length> img-w: canvas-w * scale * 1px;
+    out property <length> img-h: canvas-h * scale * 1px;
+    out property <length> img-x: mid-x - img-w / 2 + pan-x;
+    out property <length> img-y: (self.height - img-h) / 2 + pan-y;
     property <bool> panning;
     property <length> pan-start-x;
     property <length> pan-start-y;

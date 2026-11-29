@@ -294,6 +294,8 @@ pub struct Settings {
     pub text_size: TextSize,
     /// Interface zoom in percent, on top of the OS display scaling.
     pub ui_zoom: UiZoom,
+    /// The guided tour was finished or skipped, so it is not offered again.
+    pub tour_done: bool,
     /// Accent color as `#rrggbb`.
     pub accent: String,
     /// The color picker's recent colors, newest first (`#rrggbb` or `#rrggbbaa`).
@@ -749,6 +751,7 @@ impl Default for Settings {
             theme: ThemeMode::Dark,
             text_size: TextSize::Default,
             ui_zoom: UiZoom::default(),
+            tour_done: false,
             accent: DEFAULT_ACCENT.into(),
             recent_colors: Vec::new(),
             window: None,

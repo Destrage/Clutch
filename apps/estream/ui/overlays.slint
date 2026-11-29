@@ -1849,6 +1849,7 @@ export component SettingsDialog inherits Modal {
                     HorizontalLayout {
                         spacing: 8px;
                         alignment: start;
+                        Button { text: "Take the tour"; kind: "ghost"; clicked => { root.set("about-tour", 0); } }
                         Button { text: "Website"; kind: "ghost"; has-icon: true; icon: Icons.globe; clicked => { root.set("about-open", 0); } }
                         Button { text: "Guide"; kind: "ghost"; clicked => { root.set("about-open", 1); } }
                         Button { text: "What's new"; kind: "ghost"; clicked => { root.set("about-open", 2); } }
