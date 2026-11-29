@@ -333,7 +333,12 @@ fn records_720p30_from_a_1080p60_canvas_while_the_buffer_keeps_the_canvas() {
     // The replay buffer has its own size setting, still the canvas.
     let (_, w, h) = probe(&clip).video.unwrap();
     assert_eq!((w, h), (1920, 1080));
-    let (_, fps) = common::video_frames(&clip);
-    // Clearly the canvas rate, not half (frames dropped under load lower the average).
-    assert!(fps > 45.0 && fps < 61.0, "replay fps {fps}");
+    if shared_runner() {
+        // A software GPU draws a 1080p canvas at a few fps, so only the spacing can be checked.
+        common::assert_frame_rate(&clip, 60.0, 0.0, "replay");
+    } else {
+        let (_, fps) = common::video_frames(&clip);
+        // Clearly the canvas rate, not half (frames dropped under load lower the average).
+        assert!(fps > 45.0 && fps < 61.0, "replay fps {fps}");
+    }
 }
