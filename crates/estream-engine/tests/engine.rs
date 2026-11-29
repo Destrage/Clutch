@@ -913,9 +913,24 @@ fn encoder_feed_scales_and_halves_the_rate_per_consumer() {
     let small: Vec<_> = small_rx.try_iter().collect();
     let min = if shared_runner() { 5 } else { 26 };
     assert!(full.len() >= min, "full rate: {} frames", full.len());
+    // One frame per two canvas ticks: the first rendered in each pair. CI's software GPU
+    // skips ticks, so the pairs are counted from the full feed's timestamps (ticks since its
+    // first frame; the clock's own start, and so the pairing, is one of two alignments).
+    let t0 = full[0].timestamp.0;
+    let tick = |f: &estream_engine::VideoFrame| {
+        ((f.timestamp.0 as i64 - t0 as i64) as f64 / (1e9 / 30.0)).round() as i64 + 2
+    };
+    let fits = (0..2).any(|align| {
+        let pair = |f: &estream_engine::VideoFrame| (tick(f) + align) / 2;
+        let mut pairs: Vec<i64> = full.iter().map(pair).collect();
+        pairs.dedup();
+        small.len() + 2 >= pairs.len()
+            && small.len() <= pairs.len() + 2
+            && small.windows(2).all(|w| pair(&w[1]) > pair(&w[0]))
+    });
     assert!(
-        small.len() * 2 <= full.len() + 2 && small.len() * 2 + 4 >= full.len(),
-        "half rate: {} of {} frames",
+        fits,
+        "half rate: {} frames from {} full frames",
         small.len(),
         full.len()
     );
@@ -924,12 +939,14 @@ fn encoder_feed_scales_and_halves_the_rate_per_consumer() {
         (f.width, f.height, f.data.len()),
         (320, 180, 320 * 180 * 3 / 2)
     );
-    // Every other canvas frame: 2/30 s apart.
-    let step = small[1].timestamp.0 - small[0].timestamp.0;
-    assert!(
-        (step as i64 - 66_666_667).abs() < 1_000_000,
-        "step {step} ns"
-    );
+    if !shared_runner() {
+        // Every other canvas frame: 2/30 s apart.
+        let step = small[1].timestamp.0 - small[0].timestamp.0;
+        assert!(
+            (step as i64 - 66_666_667).abs() < 1_000_000,
+            "step {step} ns"
+        );
+    }
     // The scaled frame shows the same pattern: the 75% white bar at the top left.
     let y = f.y()[5 * 320 + 5];
     assert!((y as i32 - 180).abs() <= 3, "Y = {y}");

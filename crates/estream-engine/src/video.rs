@@ -1357,7 +1357,7 @@ impl VideoCore {
             let size = (ring.width, ring.height);
             let due = consumers
                 .iter()
-                .any(|c| c.wants(id, source, size, false, export) && c.format.takes(tick.index));
+                .any(|c| c.wants(id, source, size, false, export) && c.format.takes(tick));
             if due && !ring.record(converter, &canvas.inputs[slot], encoder, tick) {
                 canvas
                     .output
@@ -1426,9 +1426,9 @@ impl VideoCore {
         }
         for ring in &mut canvas.gpu_rings {
             let size = (ring.width, ring.height);
-            let due = consumers.iter().any(|c| {
-                c.wants(id, source, size, true, Some(export)) && c.format.takes(tick.index)
-            });
+            let due = consumers
+                .iter()
+                .any(|c| c.wants(id, source, size, true, Some(export)) && c.format.takes(tick));
             if due && !ring.record(gpu, export, converter, &canvas.inputs[slot], encoder, tick) {
                 canvas
                     .output

@@ -598,11 +598,9 @@ fn a_destination_streams_720p30_from_a_1080p60_canvas() {
     let (out_small, out_full) = (small.out.clone(), full.out.clone());
     let p = small.received();
     assert_eq!(p.video.as_ref().map(|v| (v.1, v.2)), Some((1280, 720)));
-    let (_, fps) = common::video_frames(&out_small);
     // FLV keeps millisecond timestamps, so the stated rate is approximate.
-    assert!((fps - 30.0).abs() < 3.0, "small fps {fps}");
+    common::assert_frame_rate(&out_small, 30.0, 3.0, "small");
     let p = full.received();
     assert_eq!(p.video.as_ref().map(|v| (v.1, v.2)), Some((1920, 1080)));
-    let (_, fps) = common::video_frames(&out_full);
-    assert!((fps - 60.0).abs() < 4.0, "full fps {fps}");
+    common::assert_frame_rate(&out_full, 60.0, 4.0, "full");
 }

@@ -326,7 +326,7 @@ fn records_720p30_from_a_1080p60_canvas_while_the_buffer_keeps_the_canvas() {
     assert_eq!((w, h), (1280, 720));
     let (frames, fps) = common::video_frames(&path);
     eprintln!("720p: {frames} frames at {fps} fps over {:.2}s", p.duration);
-    assert!((fps - 30.0).abs() < 0.5, "fps {fps}");
+    common::assert_frame_rate(&path, 30.0, 0.5, "720p");
     if !shared_runner() {
         assert!((70..=95).contains(&frames), "{frames} frames in 3 s");
     }
