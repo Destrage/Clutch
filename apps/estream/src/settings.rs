@@ -200,6 +200,32 @@ impl From<UiZoom> for u16 {
     }
 }
 
+/// The graphics card the user picked on Settings → Performance, by name and PCI ids.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GraphicsCard {
+    pub name: String,
+    pub vendor: u32,
+    pub device: u32,
+}
+
+impl GraphicsCard {
+    pub fn of(gpu: &estream_gpu::GpuInfo) -> Self {
+        Self {
+            name: gpu.name.clone(),
+            vendor: gpu.vendor,
+            device: gpu.device,
+        }
+    }
+
+    pub fn pick(&self) -> estream_gpu::AdapterPick {
+        estream_gpu::AdapterPick {
+            name: self.name.clone(),
+            vendor: self.vendor,
+            device: self.device,
+        }
+    }
+}
+
 /// A finished upload speed test.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UploadTest {
@@ -354,6 +380,8 @@ pub struct Settings {
     /// The preview's frame rate while live or recording (0 = the canvas rate). Outputs are
     /// unaffected. Set by the Low-end PC profile.
     pub preview_live_fps: u32,
+    /// The graphics card Clutch composites on (`None` = Automatic). Applies after a restart.
+    pub graphics_card: Option<GraphicsCard>,
     /// The share message and the Discord webhooks that announce the stream.
     pub share: ShareSettings,
     /// Single-stream settings from before multistream; read once, migrated, never written.
@@ -826,6 +854,7 @@ impl Default for Settings {
             scroll_pan: false,
             gpu_encode: true,
             preview_live_fps: 0,
+            graphics_card: None,
             share: ShareSettings::default(),
             legacy_stream: None,
             legacy_key: None,

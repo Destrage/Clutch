@@ -342,3 +342,37 @@ fn records_720p30_from_a_1080p60_canvas_while_the_buffer_keeps_the_canvas() {
         assert!(fps > 45.0 && fps < 61.0, "replay fps {fps}");
     }
 }
+
+/// A hardware encoder on another GPU than the compositor's (QuickSync while compositing on
+/// NVIDIA, say) gets its frames through system memory and records normally.
+#[test]
+fn records_with_an_encoder_on_another_gpu() {
+    let vendor = common::gpu().info.vendor;
+    let others: Vec<_> = encode::available(VideoCodec::H264)
+        .into_iter()
+        .filter(|e| e.hardware && encode::vendor(e.name).is_some_and(|v| v != vendor))
+        .collect();
+    let engine = engine();
+    let dir = temp_dir("other-gpu");
+    for e in others {
+        let rec = Recording::start(
+            &engine,
+            &RecordingSettings {
+                encoder: e.name.into(),
+                ..settings(&dir, Container::Mkv)
+            },
+        )
+        .unwrap();
+        wait_frames(&rec, 30);
+        assert!(
+            !rec.stats()
+                .gpu_frames
+                .load(std::sync::atomic::Ordering::Relaxed)
+        );
+        let file = rec.stop(&engine).unwrap();
+        let p = probe(&file);
+        let (codec, ..) = p.video.clone().unwrap();
+        assert!(codec.contains("H264"), "{}: {codec}", e.name);
+        println!("{} recorded on another GPU: {:?}", e.label, p.video);
+    }
+}

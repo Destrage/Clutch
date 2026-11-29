@@ -1161,6 +1161,24 @@ export component SettingsDialog inherits Modal {
                             }
                         }
                     }
+                    // Only with two or more GPUs (Automatic plus each card).
+                    if root.form.gpu-cards.length > 2: SettingRow {
+                        label: "Graphics card";
+                        hint: root.form.gpu-card-note;
+                        Select {
+                            label: "Graphics card";
+                            options: root.form.gpu-cards;
+                            current-index: root.form.gpu-card;
+                            selected(i) => { root.set("gpu-card", i); }
+                        }
+                    }
+                    if root.form.gpu-cards.length > 2 && root.form.gpu-card-warning != "": Text {
+                        text: root.form.gpu-card-warning;
+                        color: Theme.warn;
+                        font-size: Theme.font-s;
+                        wrap: word-wrap;
+                        width: scroller.page-width - 36px;
+                    }
                     HorizontalLayout {
                         spacing: 12px;
                         VerticalLayout {

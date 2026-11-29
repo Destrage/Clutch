@@ -12,6 +12,7 @@ fn gpu() -> GpuContext {
         .or_else(|_| {
             GpuContext::new_headless(&GpuOptions {
                 force_software: true,
+                ..Default::default()
             })
         })
         .expect("a GPU adapter (hardware or software)")
