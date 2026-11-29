@@ -50,3 +50,48 @@ fn fs_uv(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let cr = (rgb.r - y) / (2.0 * (1.0 - KR));
     return vec4<f32>((128.0 + 224.0 * cb) / 255.0, (128.0 + 224.0 * cr) / 255.0, 0.0, 1.0);
 }
+
+// Scaled NV12 (outputs smaller than the canvas): each output pixel is the area average, in
+// linear light, of the canvas pixels it covers. `ratio` is canvas size / output Y size.
+struct Scale {
+    ratio: vec2<f32>,
+};
+@group(1) @binding(0) var<uniform> scale: Scale;
+
+fn area(lo: vec2<f32>, hi: vec2<f32>) -> vec3<f32> {
+    let size = vec2<i32>(textureDimensions(canvas));
+    let x0 = max(i32(floor(lo.x)), 0);
+    let y0 = max(i32(floor(lo.y)), 0);
+    // At most 16 taps per axis (a 4K canvas into 480p needs 10 for chroma).
+    let x1 = min(min(i32(ceil(hi.x)), size.x), x0 + 16);
+    let y1 = min(min(i32(ceil(hi.y)), size.y), y0 + 16);
+    var sum = vec3<f32>(0.0);
+    var total = 0.0;
+    for (var y = y0; y < y1; y++) {
+        let wy = min(hi.y, f32(y + 1)) - max(lo.y, f32(y));
+        for (var x = x0; x < x1; x++) {
+            let wx = min(hi.x, f32(x + 1)) - max(lo.x, f32(x));
+            let c = textureLoad(canvas, vec2<i32>(x, y), 0).rgb;
+            sum += clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)) * (wx * wy);
+            total += wx * wy;
+        }
+    }
+    return linear_to_srgb(sum / max(total, 1e-6));
+}
+
+@fragment
+fn fs_y_scaled(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let p = floor(pos.xy);
+    let y = luma(area(p * scale.ratio, (p + 1.0) * scale.ratio));
+    return vec4<f32>((16.0 + 219.0 * y) / 255.0, 0.0, 0.0, 1.0);
+}
+
+@fragment
+fn fs_uv_scaled(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let p = floor(pos.xy) * 2.0;
+    let rgb = area(p * scale.ratio, (p + 2.0) * scale.ratio);
+    let y = luma(rgb);
+    let cb = (rgb.b - y) / (2.0 * (1.0 - KB));
+    let cr = (rgb.r - y) / (2.0 * (1.0 - KR));
+    return vec4<f32>((128.0 + 224.0 * cb) / 255.0, (128.0 + 224.0 * cr) / 255.0, 0.0, 1.0);
+}

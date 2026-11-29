@@ -90,6 +90,63 @@ pub enum Preset {
     Quality,
 }
 
+/// The size an output encodes at. Smaller sizes are scaled on the GPU; the canvas, its
+/// scenes and the preview keep their size.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutputSize {
+    #[default]
+    Canvas,
+    #[serde(rename = "720p")]
+    P720,
+    #[serde(rename = "480p")]
+    P480,
+}
+
+impl OutputSize {
+    pub const ALL: [OutputSize; 3] = [OutputSize::Canvas, OutputSize::P720, OutputSize::P480];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            OutputSize::Canvas => "Same as canvas",
+            OutputSize::P720 => "720p",
+            OutputSize::P480 => "480p",
+        }
+    }
+
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|s| *s == self).unwrap_or(0)
+    }
+
+    pub fn from_index(i: usize) -> Self {
+        Self::ALL.get(i).copied().unwrap_or_default()
+    }
+
+    /// The shorter side in pixels (`None` = the canvas size).
+    pub fn short_side(self) -> Option<u32> {
+        match self {
+            OutputSize::Canvas => None,
+            OutputSize::P720 => Some(720),
+            OutputSize::P480 => Some(480),
+        }
+    }
+
+    /// The engine frame format for this size on a `canvas_fps` canvas, at half its rate
+    /// when `half_fps` (see [`halves`]).
+    pub fn format(self, half_fps: bool, canvas_fps: f64) -> estream_engine::FrameFormat {
+        estream_engine::FrameFormat {
+            short_side: self.short_side(),
+            step: if halves(half_fps, canvas_fps) { 2 } else { 1 },
+        }
+    }
+}
+
+/// Whether "half the frame rate" halves a `canvas_fps` canvas: only from 48 fps up (60 → 30,
+/// 50 → 25), so a 30 fps canvas never drops to 15.
+pub fn halves(half_fps: bool, canvas_fps: f64) -> bool {
+    half_fps && canvas_fps >= 47.5
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AudioCodec {
@@ -127,6 +184,12 @@ pub struct RecordingSettings {
     pub canvas: Option<CanvasId>,
     /// Record every canvas at once (one file each).
     pub all_canvases: bool,
+    /// Recording size and frame rate (half = every other canvas frame).
+    pub size: OutputSize,
+    pub half_fps: bool,
+    /// The replay buffer's size and frame rate.
+    pub replay_size: OutputSize,
+    pub replay_half_fps: bool,
 }
 
 impl Default for RecordingSettings {
@@ -151,6 +214,10 @@ impl Default for RecordingSettings {
             auto_remux: false,
             canvas: None,
             all_canvases: false,
+            size: OutputSize::Canvas,
+            half_fps: false,
+            replay_size: OutputSize::Canvas,
+            replay_half_fps: false,
         }
     }
 }
@@ -163,6 +230,16 @@ fn dirs_video() -> PathBuf {
 }
 
 impl RecordingSettings {
+    /// These settings with the replay buffer's size and frame rate in place of the
+    /// recording's.
+    pub fn for_replay(&self) -> Self {
+        Self {
+            size: self.replay_size,
+            half_fps: self.replay_half_fps,
+            ..self.clone()
+        }
+    }
+
     /// A new, unused file path for a recording started now.
     pub fn next_path(&self, suffix: &str, container: Container) -> PathBuf {
         let stem = chrono::Local::now().format(&self.filename).to_string();
@@ -467,6 +544,9 @@ pub struct StreamSettings {
     pub drop_threshold_ms: u32,
     /// Canvas to stream (`None` = the first canvas).
     pub canvas: Option<CanvasId>,
+    /// Stream size and frame rate (half = every other canvas frame).
+    pub size: OutputSize,
+    pub half_fps: bool,
 }
 
 impl Default for StreamSettings {
@@ -487,6 +567,8 @@ impl Default for StreamSettings {
             max_retries: 25,
             drop_threshold_ms: 700,
             canvas: None,
+            size: OutputSize::Canvas,
+            half_fps: false,
         }
     }
 }
@@ -546,6 +628,8 @@ impl StreamSettings {
             tracks: 1 << self.audio_track.min(5),
             source_tracks: false,
             canvas: self.canvas,
+            size: self.size,
+            half_fps: self.half_fps,
             ..Default::default()
         }
     }
@@ -590,6 +674,37 @@ fn percent_encode(s: &str) -> String {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn half_fps_never_drops_below_24() {
+        assert!(halves(true, 60.0) && halves(true, 50.0) && halves(true, 48.0));
+        assert!(!halves(true, 30.0) && !halves(true, 24.0));
+        assert!(!halves(false, 60.0));
+        assert_eq!(OutputSize::P720.format(true, 30.0).step, 1);
+        assert_eq!(OutputSize::P720.format(true, 59.94).step, 2);
+    }
+
+    #[test]
+    fn output_sizes_round_trip_in_settings() {
+        let s = RecordingSettings {
+            size: OutputSize::P720,
+            half_fps: true,
+            replay_size: OutputSize::P480,
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(
+            json.contains("\"size\":\"720p\"") && json.contains("\"replay_size\":\"480p\""),
+            "{json}"
+        );
+        let back: RecordingSettings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, s);
+        let replay = s.for_replay();
+        assert_eq!((replay.size, replay.half_fps), (OutputSize::P480, false));
+        // Settings saved before these fields existed read as the canvas size.
+        let old: RecordingSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!((old.size, old.half_fps), (OutputSize::Canvas, false));
+    }
 
     fn stream(server: &str, key: &str) -> StreamSettings {
         StreamSettings {

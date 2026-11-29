@@ -351,6 +351,9 @@ pub struct Settings {
     /// Hardware encoders take frames on the GPU (default: on). Not in the UI: set it to
     /// `false` in settings.json to force CPU frames when troubleshooting.
     pub gpu_encode: bool,
+    /// The preview's frame rate while live or recording (0 = the canvas rate). Outputs are
+    /// unaffected. Set by the Low-end PC profile.
+    pub preview_live_fps: u32,
     /// The share message and the Discord webhooks that announce the stream.
     pub share: ShareSettings,
     /// Single-stream settings from before multistream; read once, migrated, never written.
@@ -822,6 +825,7 @@ impl Default for Settings {
             game_audio: GameAudio::Ask,
             scroll_pan: false,
             gpu_encode: true,
+            preview_live_fps: 0,
             share: ShareSettings::default(),
             legacy_stream: None,
             legacy_key: None,

@@ -6,10 +6,11 @@
 //! encoders, when a [`crate::GpuExport`] is configured) get the NV12 planes on the GPU
 //! instead; see [`GpuRing`].
 
+use crate::frame_clock::FrameTick;
 use crate::gpu_export::{ExportPlanes, GpuExport, GpuFrame};
 use crossbeam_channel::{Receiver, Sender, TrySendError};
 use estream_core::{CanvasId, Timestamp};
-use estream_gpu::{ConvertInput, GpuContext, Nv12Target, OutputConverter, wgpu};
+use estream_gpu::{ConvertInput, ConvertScale, GpuContext, Nv12Target, OutputConverter, wgpu};
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
@@ -81,6 +82,57 @@ impl std::fmt::Debug for VideoFrame {
     }
 }
 
+/// The size and rate an encoder takes a canvas at. Scaling happens in the GPU conversion
+/// pass and skipped frames are never converted, so neither costs CPU time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FrameFormat {
+    /// Fit the canvas's shorter side to this many pixels (never larger than the canvas);
+    /// `None` keeps the canvas size.
+    pub short_side: Option<u32>,
+    /// Take one frame per `step` ticks of the canvas clock (1 = every frame, 2 = half the
+    /// fps).
+    pub step: u32,
+}
+
+impl Default for FrameFormat {
+    fn default() -> Self {
+        Self {
+            short_side: None,
+            step: 1,
+        }
+    }
+}
+
+impl FrameFormat {
+    /// The frame size for a `width` × `height` canvas: the aspect ratio kept, both sides
+    /// even, e.g. 1920 × 1080 at 720 → 1280 × 720 and at 480 → 854 × 480.
+    pub fn size(&self, width: u32, height: u32) -> (u32, u32) {
+        let short = width.min(height);
+        match self.short_side {
+            Some(s) if s > 0 && s < short => {
+                let k = s as f64 / short as f64;
+                let even = |v: u32| (((v as f64 * k) / 2.0).round() as u32 * 2).max(2);
+                (even(width), even(height))
+            }
+            _ => (width, height),
+        }
+    }
+
+    /// Whether the canvas frame of `tick` goes to this consumer: the first frame rendered in
+    /// each run of `step` clock ticks. A canvas that falls behind skips ticks, so taking
+    /// only ticks that are multiples of `step` could starve the encoder (a canvas managing
+    /// every other tick may only ever land on odd ones).
+    pub fn takes(&self, tick: FrameTick) -> bool {
+        let step = self.step.max(1) as u64;
+        let index = tick.index;
+        // The frame rendered before this one.
+        match index.checked_sub(tick.skipped + 1) {
+            Some(previous) => index / step != previous / step,
+            None => true,
+        }
+    }
+}
+
 /// A registered encoder input for one canvas.
 #[derive(Clone)]
 pub struct VideoConsumer {
@@ -89,12 +141,28 @@ pub struct VideoConsumer {
     pub tx: Sender<VideoFrame>,
     /// Wants GPU frames. The consumer clears it to fall back to CPU frames.
     pub gpu: Arc<AtomicBool>,
+    pub format: FrameFormat,
 }
 
 impl VideoConsumer {
     /// Whether this consumer gets GPU frames from `export`.
     pub(crate) fn takes_gpu(&self, export: Option<&dyn GpuExport>) -> bool {
         export.is_some() && self.gpu.load(Ordering::Relaxed)
+    }
+
+    /// Whether this consumer takes frames of `size` from a canvas of `source` size, from
+    /// the GPU ring (`gpu`) or the readback ring.
+    pub(crate) fn wants(
+        &self,
+        canvas: CanvasId,
+        source: (u32, u32),
+        size: (u32, u32),
+        gpu: bool,
+        export: Option<&dyn GpuExport>,
+    ) -> bool {
+        self.canvas == canvas
+            && self.takes_gpu(export) == gpu
+            && self.format.size(source.0, source.1) == size
     }
 }
 
@@ -113,9 +181,13 @@ struct Slot {
 pub(crate) struct ReadbackRing {
     pub width: u32,
     pub height: u32,
+    pub source: (u32, u32),
+    scale: Scale,
     slots: Vec<Slot>,
-    /// Slots awaiting delivery, oldest first.
-    pending: VecDeque<(usize, Timestamp)>,
+    /// Slots awaiting delivery, oldest first, with the frame's clock tick.
+    pending: VecDeque<(usize, FrameTick)>,
+    /// The slot recorded this tick, mapped after the submit.
+    recorded: Option<(usize, FrameTick)>,
     y_row: u32,
     uv_row: u32,
     pool_tx: Sender<Vec<u8>>,
@@ -129,8 +201,14 @@ fn align(v: u32) -> u32 {
 impl ReadbackRing {
     pub const SLOTS: usize = 4;
 
-    /// `None` for odd sizes (NV12 needs even dimensions).
-    pub fn new(gpu: &GpuContext, width: u32, height: u32) -> Option<Self> {
+    /// Frames of `size` from a `source`-sized canvas. `None` for odd sizes (NV12 needs even
+    /// dimensions).
+    pub fn new(
+        gpu: &GpuContext,
+        converter: &OutputConverter,
+        source: (u32, u32),
+        (width, height): (u32, u32),
+    ) -> Option<Self> {
         if !width.is_multiple_of(2) || !height.is_multiple_of(2) {
             tracing::warn!(
                 width,
@@ -157,8 +235,11 @@ impl ReadbackRing {
         Some(Self {
             width,
             height,
+            source,
+            scale: Scale::new(gpu, converter, source, (width, height)),
             slots,
             pending: VecDeque::with_capacity(Self::SLOTS),
+            recorded: None,
             y_row,
             uv_row,
             pool_tx,
@@ -166,20 +247,24 @@ impl ReadbackRing {
         })
     }
 
-    /// Records NV12 conversion + readback of `input` into a free slot.
-    /// Returns `None` (frame dropped) if every slot is still busy.
+    /// Records NV12 conversion + readback of `input` (the canvas frame of `tick`) into a free
+    /// slot. Returns `false` (frame dropped) if every slot is still busy.
     pub fn record(
         &mut self,
         converter: &OutputConverter,
         input: &ConvertInput,
         encoder: &mut wgpu::CommandEncoder,
-    ) -> Option<usize> {
-        let index = self
+        tick: FrameTick,
+    ) -> bool {
+        let Some(index) = self
             .slots
             .iter()
-            .position(|s| s.state.load(Ordering::Acquire) == IDLE)?;
+            .position(|s| s.state.load(Ordering::Acquire) == IDLE)
+        else {
+            return false;
+        };
         let slot = &self.slots[index];
-        converter.to_nv12(encoder, input, &slot.target);
+        self.scale.convert(converter, encoder, input, &slot.target);
         copy_plane(
             encoder,
             &slot.target.y,
@@ -197,11 +282,15 @@ impl ReadbackRing {
             self.height / 2,
         );
         slot.state.store(IN_FLIGHT, Ordering::Release);
-        Some(index)
+        self.recorded = Some((index, tick));
+        true
     }
 
-    /// Requests the mapping after the frame's commands were submitted.
-    pub fn request_map(&mut self, index: usize, timestamp: Timestamp) {
+    /// Requests the mapping of this tick's frame after its commands were submitted.
+    pub fn request_map(&mut self) {
+        let Some((index, tick)) = self.recorded.take() else {
+            return;
+        };
         let state = self.slots[index].state.clone();
         self.slots[index]
             .buffer
@@ -211,7 +300,7 @@ impl ReadbackRing {
                     Ordering::Release,
                 );
             });
-        self.pending.push_back((index, timestamp));
+        self.pending.push_back((index, tick));
     }
 
     /// Hands every mapped frame (in order) to the canvas's CPU consumers.
@@ -222,8 +311,12 @@ impl ReadbackRing {
         export: Option<&dyn GpuExport>,
         dropped: &AtomicU64,
     ) {
-        let mine = |c: &&VideoConsumer| c.canvas == canvas && !c.takes_gpu(export);
-        while let Some(&(index, timestamp)) = self.pending.front() {
+        let size = (self.width, self.height);
+        let source = self.source;
+        while let Some(&(index, tick)) = self.pending.front() {
+            let mine = |c: &&VideoConsumer| {
+                c.wants(canvas, source, size, false, export) && c.format.takes(tick)
+            };
             let slot = &self.slots[index];
             match slot.state.load(Ordering::Acquire) {
                 MAPPED => {}
@@ -262,7 +355,7 @@ impl ReadbackRing {
                     data.clone()
                 };
                 let frame = VideoFrame {
-                    timestamp,
+                    timestamp: tick.timestamp,
                     width: self.width,
                     height: self.height,
                     data: frame_data,
@@ -287,9 +380,11 @@ impl ReadbackRing {
 pub(crate) struct GpuRing {
     pub width: u32,
     pub height: u32,
+    pub source: (u32, u32),
+    scale: Scale,
     slots: Vec<ExportPlanes>,
     /// Slots rendered this frame, waiting for the post-submit fence value.
-    pending: Option<(usize, Timestamp)>,
+    pending: Option<(usize, FrameTick)>,
 }
 
 impl GpuRing {
@@ -297,8 +392,15 @@ impl GpuRing {
     /// 50 ms, three frames at 60 fps); with four, those frames were dropped at every start.
     pub const SLOTS: usize = 8;
 
-    /// `None` for odd sizes or when the export can't create planes.
-    pub fn new(gpu: &GpuContext, export: &dyn GpuExport, width: u32, height: u32) -> Option<Self> {
+    /// Frames of `size` from a `source`-sized canvas. `None` for odd sizes or when the
+    /// export can't create planes.
+    pub fn new(
+        gpu: &GpuContext,
+        export: &dyn GpuExport,
+        converter: &OutputConverter,
+        source: (u32, u32),
+        (width, height): (u32, u32),
+    ) -> Option<Self> {
         if !width.is_multiple_of(2) || !height.is_multiple_of(2) {
             return None;
         }
@@ -308,6 +410,8 @@ impl GpuRing {
         Some(Self {
             width,
             height,
+            source,
+            scale: Scale::new(gpu, converter, source, (width, height)),
             slots,
             pending: None,
         })
@@ -322,7 +426,7 @@ impl GpuRing {
         converter: &OutputConverter,
         input: &ConvertInput,
         encoder: &mut wgpu::CommandEncoder,
-        timestamp: Timestamp,
+        tick: FrameTick,
     ) -> bool {
         let Some(index) = self
             .slots
@@ -333,8 +437,8 @@ impl GpuRing {
         };
         let slot = &self.slots[index];
         export.wait_released(gpu, &slot.handle);
-        converter.to_nv12(encoder, input, &slot.target);
-        self.pending = Some((index, timestamp));
+        self.scale.convert(converter, encoder, input, &slot.target);
+        self.pending = Some((index, tick));
         true
     }
 
@@ -347,16 +451,16 @@ impl GpuRing {
         ready: u64,
         dropped: &AtomicU64,
     ) {
-        let Some((index, timestamp)) = self.pending.take() else {
+        let Some((index, tick)) = self.pending.take() else {
             return;
         };
         let handle = &self.slots[index].handle;
-        for consumer in consumers
-            .iter()
-            .filter(|c| c.canvas == canvas && c.takes_gpu(Some(export)))
-        {
+        let size = (self.width, self.height);
+        for consumer in consumers.iter().filter(|c| {
+            c.wants(canvas, self.source, size, true, Some(export)) && c.format.takes(tick)
+        }) {
             let frame = VideoFrame::from_gpu(
-                timestamp,
+                tick.timestamp,
                 self.width,
                 self.height,
                 GpuFrame {
@@ -376,6 +480,33 @@ impl GpuRing {
 
     pub fn has_pending(&self) -> bool {
         self.pending.is_some()
+    }
+}
+
+/// Converts at the canvas size, or scaled when the ring's frames are smaller.
+struct Scale(Option<ConvertScale>);
+
+impl Scale {
+    fn new(
+        gpu: &GpuContext,
+        converter: &OutputConverter,
+        source: (u32, u32),
+        size: (u32, u32),
+    ) -> Self {
+        Self((source != size).then(|| converter.create_scale(gpu, source, size)))
+    }
+
+    fn convert(
+        &self,
+        converter: &OutputConverter,
+        encoder: &mut wgpu::CommandEncoder,
+        input: &ConvertInput,
+        target: &Nv12Target,
+    ) {
+        match &self.0 {
+            Some(scale) => converter.to_nv12_scaled(encoder, input, scale, target),
+            None => converter.to_nv12(encoder, input, target),
+        }
     }
 }
 
@@ -399,4 +530,76 @@ fn copy_plane(
         },
         texture.size(),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FrameFormat, FrameTick};
+    use estream_core::Timestamp;
+
+    fn fit(short_side: u32, w: u32, h: u32) -> (u32, u32) {
+        FrameFormat {
+            short_side: Some(short_side),
+            step: 1,
+        }
+        .size(w, h)
+    }
+
+    #[test]
+    fn sizes_keep_the_aspect_and_stay_even() {
+        assert_eq!(fit(720, 1920, 1080), (1280, 720));
+        assert_eq!(fit(480, 1920, 1080), (854, 480));
+        assert_eq!(fit(720, 2560, 1440), (1280, 720));
+        // Portrait canvases fit the short side too.
+        assert_eq!(fit(720, 1080, 1920), (720, 1280));
+        assert_eq!(fit(720, 2560, 1080), (1706, 720));
+    }
+
+    #[test]
+    fn never_upscales() {
+        assert_eq!(fit(720, 1280, 720), (1280, 720));
+        assert_eq!(fit(720, 854, 480), (854, 480));
+        assert_eq!(FrameFormat::default().size(1920, 1080), (1920, 1080));
+    }
+
+    /// The ticks of `rendered` clock indices (skipped counts filled in) that `format` takes.
+    fn taken(format: FrameFormat, rendered: &[u64]) -> Vec<u64> {
+        let mut previous: Option<u64> = None;
+        rendered
+            .iter()
+            .filter(|&&index| {
+                let skipped = previous.map_or(index, |p| index - p - 1);
+                previous = Some(index);
+                format.takes(FrameTick {
+                    index,
+                    timestamp: Timestamp(0),
+                    skipped,
+                })
+            })
+            .copied()
+            .collect()
+    }
+
+    const HALF: FrameFormat = FrameFormat {
+        short_side: None,
+        step: 2,
+    };
+
+    #[test]
+    fn half_rate_takes_every_other_frame() {
+        assert_eq!(taken(HALF, &[0, 1, 2, 3, 4, 5]), [0, 2, 4]);
+        assert_eq!(taken(FrameFormat::default(), &[0, 1, 2, 3]), [0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn half_rate_keeps_a_canvas_that_falls_behind() {
+        // A canvas managing every other tick, on odd ones: every frame is needed.
+        assert_eq!(taken(HALF, &[1, 3, 5, 7]), [1, 3, 5, 7]);
+        // Uneven lag: one frame per two-tick run, the first rendered in it.
+        assert_eq!(taken(HALF, &[0, 1, 3, 4, 5, 8, 9]), [0, 3, 4, 8]);
+        // Slower than half the rate: every frame.
+        assert_eq!(taken(HALF, &[2, 5, 9, 12]), [2, 5, 9, 12]);
+        // A first frame late after start.
+        assert_eq!(taken(HALF, &[3, 4, 5]), [3, 4]);
+    }
 }

@@ -3,7 +3,7 @@
 
 use crate::audio::{self, AudioHost};
 use crate::command::{Change, Command, CommandError};
-use crate::feed::{VideoConsumer, VideoFrame};
+use crate::feed::{FrameFormat, VideoConsumer, VideoFrame};
 use crate::gpu_export::GpuExport;
 use crate::graph::{ActiveTransition, RenderGraph, ViewState, scene_switch_targets};
 use crate::history::History;
@@ -272,7 +272,8 @@ pub struct VideoTap {
 impl VideoTap {
     /// Delivers NV12 frames of `canvas` to `tx` until [`VideoTap::remove`] is called.
     pub fn add(&self, canvas: CanvasId, tx: crossbeam_channel::Sender<VideoFrame>) -> u64 {
-        self.add_consumer(canvas, tx, false).0
+        self.add_consumer(canvas, tx, false, FrameFormat::default())
+            .0
     }
 
     /// Like [`VideoTap::add`], but asks for frames on the GPU when the engine has a
@@ -282,14 +283,17 @@ impl VideoTap {
         canvas: CanvasId,
         tx: crossbeam_channel::Sender<VideoFrame>,
     ) -> (u64, Arc<AtomicBool>) {
-        self.add_consumer(canvas, tx, true)
+        self.add_consumer(canvas, tx, true, FrameFormat::default())
     }
 
-    fn add_consumer(
+    /// Delivers `canvas`'s frames at `format`'s size and rate, on the GPU when `gpu` is set
+    /// and the engine has a [`GpuExport`] (clearing the returned flag switches to CPU frames).
+    pub fn add_consumer(
         &self,
         canvas: CanvasId,
         tx: crossbeam_channel::Sender<VideoFrame>,
         gpu: bool,
+        format: FrameFormat,
     ) -> (u64, Arc<AtomicBool>) {
         let id = self.shared.next_consumer.fetch_add(1, Ordering::Relaxed);
         let gpu = Arc::new(AtomicBool::new(gpu));
@@ -300,6 +304,7 @@ impl VideoTap {
                 canvas,
                 tx: tx.clone(),
                 gpu: gpu.clone(),
+                format,
             });
             list
         });

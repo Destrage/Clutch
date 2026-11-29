@@ -309,6 +309,8 @@ pub struct App {
     hardware: Arc<Mutex<Option<crate::performance::Hardware>>>,
     perf_pending: Option<crate::performance::Profile>,
     perf_revert: Option<crate::performance::Covered>,
+    /// Low-end PC's optional changes the user ticked, by position in the list.
+    perf_ticked: Vec<bool>,
     /// The upload speed test in progress, what started it, and the last failure.
     upload_test: Option<(crate::speedtest::Test, UploadFor)>,
     upload_error: Option<String>,
@@ -686,6 +688,8 @@ fn stream_form(
         stream_audio_bitrate: s.audio_bitrate_kbps as f32,
         stream_track: s.audio_track as i32,
         stream_reconnect: s.reconnect,
+        stream_size: s.size.index() as i32,
+        stream_rate: s.half_fps as i32,
         ..Default::default()
     }
 }
@@ -1224,6 +1228,7 @@ impl App {
             montage_ui: crate::montage::MontageUi::default(),
             hardware: Arc::default(),
             perf_pending: None,
+            perf_ticked: Vec::new(),
             perf_revert: None,
             upload_test: None,
             upload_error: None,
@@ -1276,11 +1281,12 @@ impl App {
         // Settings → Performance needs the encoders and the machine; probing opens each
         // encoder once, so it runs off the UI thread.
         let gpu = info.name.clone();
+        let integrated = info.device_type == estream_gpu::wgpu::DeviceType::IntegratedGpu;
         let slot = self.hardware.clone();
         let _ = std::thread::Builder::new()
             .name("hardware probe".into())
             .spawn(move || {
-                let hw = crate::performance::Hardware::probe(&gpu);
+                let hw = crate::performance::Hardware::probe(&gpu, integrated);
                 tracing::info!(found = %hw.summary(), "hardware probed");
                 if let Ok(mut s) = slot.lock() {
                     *s = Some(hw);
@@ -3013,6 +3019,14 @@ impl App {
             Visibility::Focused => (Duration::ZERO, Duration::from_millis(33)),
             _ => (Duration::from_millis(33), Duration::from_millis(66)),
         };
+        // A lighter preview while live or recording (the Low-end PC profile); outputs keep
+        // the canvas rate.
+        let cap = self.settings.preview_live_fps;
+        let picture_every = if cap > 0 && (self.stream.is_some() || self.recording.is_some()) {
+            picture_every.max(Duration::from_secs(1) / cap)
+        } else {
+            picture_every
+        };
         let picture_due = self.picture_at.elapsed() >= picture_every;
         if self.pictures_studio != self.studio {
             // The views swap images when studio mode toggles: hand them over afresh.
@@ -3246,7 +3260,16 @@ impl App {
     /// The toast's button was clicked.
     pub fn toast_act(&mut self) {
         match self.toast_action.take() {
-            Some(ToastAction::Profile(p)) => self.apply_profile(p),
+            // The lighter profile is confirmed on the Performance page, with what it changes.
+            Some(ToastAction::Profile(p)) => {
+                self.perf_pending = Some(p);
+                self.perf_ticked.clear();
+                self.refresh_settings_form();
+                if let Some(w) = self.window() {
+                    w.set_settings_page(0);
+                    w.set_settings_open(true);
+                }
+            }
             Some(ToastAction::SetBitrate(i, kbps)) => {
                 if let Some(d) = self.settings.destinations.get_mut(i) {
                     d.stream.bitrate_kbps = kbps;
@@ -4316,7 +4339,7 @@ impl App {
             return table;
         };
         let mut needs: Vec<_> = self
-            .stream_needs()
+            .stream_needs(None)
             .into_iter()
             .filter(|n| n.enabled && n.service != service)
             .collect();
@@ -7672,6 +7695,10 @@ impl App {
             tracks: r.tracks as i32,
             source_tracks: r.source_tracks,
             replay_seconds: r.replay_seconds as f32,
+            rec_size: r.size.index() as i32,
+            rec_rate: r.half_fps as i32,
+            replay_size: r.replay_size.index() as i32,
+            replay_rate: r.replay_half_fps as i32,
             auto_remux: r.auto_remux,
             theme: match self.settings.theme {
                 ThemeMode::Dark => 0,
@@ -8087,7 +8114,10 @@ impl App {
     /// The probe usually finished at startup; if not, finishes it now (encoders are cached).
     fn ensure_hardware(&mut self) {
         if !self.hardware_known() {
-            let hw = crate::performance::Hardware::probe(&self.gpu.info.name);
+            let hw = crate::performance::Hardware::probe(
+                &self.gpu.info.name,
+                self.gpu.info.device_type == estream_gpu::wgpu::DeviceType::IntegratedGpu,
+            );
             if let Ok(mut slot) = self.hardware.lock() {
                 *slot = Some(hw);
             }
@@ -8109,13 +8139,21 @@ impl App {
             .unwrap_or((1920, 1080, 60.0))
     }
 
-    /// What each destination needs, for the upload budget.
-    fn stream_needs(&self) -> Vec<crate::performance::StreamNeed> {
+    /// What each destination needs, for the upload budget: at its own output size and
+    /// frame rate, or at `output` (a profile's) when given.
+    fn stream_needs(
+        &self,
+        output: Option<(estream_media::OutputSize, bool)>,
+    ) -> Vec<crate::performance::StreamNeed> {
         self.settings
             .destinations
             .iter()
             .map(|d| {
-                let (width, height, fps) = self.stream_canvas(&d.stream);
+                let (w, h, fps) = self.stream_canvas(&d.stream);
+                let (size, half) = output.unwrap_or((d.stream.size, d.stream.half_fps));
+                let format = size.format(half, fps);
+                let (width, height) = format.size(w, h);
+                let fps = if format.step == 2 { fps / 2.0 } else { fps };
                 crate::performance::StreamNeed {
                     service: d.stream.service,
                     enabled: d.enabled,
@@ -8133,9 +8171,12 @@ impl App {
     /// destinations share the measured upload (up to the platform's ceiling); otherwise, and
     /// for disabled ones, the platform's table value. `None` keeps the bitrate (a custom
     /// server without a test).
-    fn bitrate_plan(&self) -> Vec<(Option<u32>, Option<&'static str>)> {
+    fn bitrate_plan(
+        &self,
+        output: Option<(estream_media::OutputSize, bool)>,
+    ) -> Vec<(Option<u32>, Option<&'static str>)> {
         use crate::performance::Limit;
-        let needs = self.stream_needs();
+        let needs = self.stream_needs(output);
         let fits = match self.settings.upload {
             Some(test) => crate::performance::budget(test.kbps, &needs),
             None => vec![None; needs.len()],
@@ -8167,7 +8208,7 @@ impl App {
         let Some(test) = self.settings.upload else {
             return String::new();
         };
-        let needs = self.stream_needs();
+        let needs = self.stream_needs(None);
         let fits = crate::performance::budget(test.kbps, &needs);
         let short: Vec<String> = self
             .settings
@@ -8192,15 +8233,19 @@ impl App {
             return String::new();
         }
         format!(
-            "Your upload is tight: {}. Streaming at 720p or 30 fps would look sharper (Canvas \
-             settings).",
+            "Your upload is tight: {}. Streaming at 720p or half the frame rate would look \
+             sharper (the destination's Size and frame rate, or the Low-end PC profile).",
             short.join("; ")
         )
     }
 
     /// The settings `profile` would set, from the current ones.
     fn profile_target(&self, profile: crate::performance::Profile) -> crate::performance::Covered {
-        let bitrates: Vec<Option<u32>> = self.bitrate_plan().into_iter().map(|p| p.0).collect();
+        let bitrates: Vec<Option<u32>> = self
+            .bitrate_plan(Some(profile.output()))
+            .into_iter()
+            .map(|p| p.0)
+            .collect();
         crate::performance::Covered::read(&self.settings).with_profile(
             profile,
             &self.hardware(),
@@ -8308,6 +8353,39 @@ impl App {
         }
     }
 
+    /// Heavier features in this setup that the pending Low-end PC profile offers to
+    /// lighten (empty for the other profiles).
+    fn perf_suggestions(&self) -> Vec<crate::performance::Suggestion> {
+        match (&self.engine, self.perf_pending) {
+            (Some(engine), Some(crate::performance::Profile::LowEnd)) => {
+                crate::performance::suggestions(&engine.snapshot().sources)
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Makes the suggested changes the user ticked, through the command bus.
+    fn apply_perf_suggestions(&mut self) {
+        let ticked = std::mem::take(&mut self.perf_ticked);
+        let Some(engine) = &self.engine else { return };
+        let snapshot = engine.snapshot();
+        let commands: Vec<estream_engine::Command> =
+            crate::performance::suggestions(&snapshot.sources)
+                .iter()
+                .zip(ticked.iter().chain(std::iter::repeat(&false)))
+                .filter(|(_, on)| **on)
+                .flat_map(|(s, _)| {
+                    tracing::info!(change = %s.text(), "low-end suggestion applied");
+                    s.commands(&snapshot.sources)
+                })
+                .collect();
+        if !commands.is_empty()
+            && let Err(e) = engine.execute(estream_engine::Command::Batch { commands })
+        {
+            tracing::warn!(error = %e, "couldn't apply the low-end suggestions");
+        }
+    }
+
     /// Settings → Performance fields, on top of `form`.
     fn performance_form(&self, form: SettingsForm) -> SettingsForm {
         use crate::performance::{Covered, recommend};
@@ -8320,7 +8398,11 @@ impl App {
             .iter()
             .map(|d| d.name.clone())
             .collect();
-        let notes: Vec<Option<&str>> = self.bitrate_plan().into_iter().map(|p| p.1).collect();
+        let notes: Vec<Option<&str>> = self
+            .bitrate_plan(self.perf_pending.map(|p| p.output()))
+            .into_iter()
+            .map(|p| p.1)
+            .collect();
         let changes: Vec<SharedString> = self
             .perf_pending
             .map(|p| now.changes(&self.profile_target(p), &names, &notes))
@@ -8328,7 +8410,14 @@ impl App {
             .into_iter()
             .map(SharedString::from)
             .collect();
+        let suggestions = self.perf_suggestions();
+        let suggest: Vec<SharedString> = suggestions.iter().map(|s| s.text().into()).collect();
+        let ticked: Vec<bool> = (0..suggestions.len())
+            .map(|i| self.perf_ticked.get(i).copied().unwrap_or(false))
+            .collect();
         SettingsForm {
+            perf_suggest: ModelRc::new(VecModel::from(suggest)),
+            perf_suggest_on: ModelRc::new(VecModel::from(ticked)),
             perf_current: now.profile(&hw).map_or(-1, |p| p.index() as i32),
             perf_recommended: if known {
                 recommend(&hw).index() as i32
@@ -8534,7 +8623,16 @@ impl App {
         use crate::performance::{Profile, recommend};
         let i = value.round().max(0.0) as usize;
         match field {
-            "perf-pick" => self.perf_pending = Profile::ALL.get(i).copied(),
+            "perf-pick" => {
+                self.perf_pending = Profile::ALL.get(i).copied();
+                self.perf_ticked.clear();
+            }
+            "perf-suggest" => {
+                if self.perf_ticked.len() <= i {
+                    self.perf_ticked.resize(i + 1, false);
+                }
+                self.perf_ticked[i] = !self.perf_ticked[i];
+            }
             "perf-optimize" => {
                 // The upload is tested first (not while live: the stream uses it).
                 if !self.start_upload_test(UploadFor::Optimize) {
@@ -8545,8 +8643,14 @@ impl App {
             "perf-retest" => {
                 self.start_upload_test(UploadFor::Retest);
             }
-            "perf-cancel" => self.perf_pending = None,
+            "perf-cancel" => {
+                self.perf_pending = None;
+                self.perf_ticked.clear();
+            }
             "perf-apply" => {
+                if self.perf_pending == Some(Profile::LowEnd) {
+                    self.apply_perf_suggestions();
+                }
                 if let Some(p) = self.perf_pending.take() {
                     self.apply_profile(p);
                 }
@@ -8700,6 +8804,10 @@ impl App {
             "audio-bitrate" => r.audio_bitrate_kbps = value.clamp(64.0, 512.0) as u32,
             "tracks" => r.tracks = (value.round() as i32).clamp(1, 63) as u8,
             "replay-seconds" => r.replay_seconds = value.clamp(5.0, 300.0) as u32,
+            "rec-size" => r.size = estream_media::OutputSize::from_index(i),
+            "rec-rate" => r.half_fps = i == 1,
+            "replay-size" => r.replay_size = estream_media::OutputSize::from_index(i),
+            "replay-rate" => r.replay_half_fps = i == 1,
             "auto-remux" => r.auto_remux = value > 0.5,
             "source-tracks" => r.source_tracks = value > 0.5,
             "rec-canvas" => {
@@ -8889,6 +8997,8 @@ impl App {
             "stream-audio-bitrate" => s.audio_bitrate_kbps = value.clamp(64.0, 320.0) as u32,
             "stream-track" => s.audio_track = i.min(5) as u8,
             "stream-reconnect" => s.reconnect = value > 0.5,
+            "stream-size" => s.size = estream_media::OutputSize::from_index(i),
+            "stream-rate" => s.half_fps = i == 1,
             _ => {}
         }
     }

@@ -94,7 +94,15 @@ pub struct OutputConverter {
     srgb: wgpu::RenderPipeline,
     y: wgpu::RenderPipeline,
     uv: wgpu::RenderPipeline,
+    scale_layout: wgpu::BindGroupLayout,
+    y_scaled: wgpu::RenderPipeline,
+    uv_scaled: wgpu::RenderPipeline,
 }
+
+/// The size ratio for converting a canvas into smaller NV12 planes; create once per
+/// (canvas size, output size) and reuse.
+#[derive(Debug)]
+pub struct ConvertScale(wgpu::BindGroup);
 
 impl OutputConverter {
     pub fn new(gpu: &GpuContext) -> Arc<Self> {
@@ -118,10 +126,28 @@ impl OutputConverter {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let make = |entry: &str, format: wgpu::TextureFormat| {
+        let scale_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("convert scale"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let scaled_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("convert scaled"),
+            bind_group_layouts: &[Some(&layout), Some(&scale_layout)],
+            immediate_size: 0,
+        });
+        let make_with = |entry: &str, format, layout: &wgpu::PipelineLayout| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(entry),
-                layout: Some(&pipeline_layout),
+                layout: Some(layout),
                 vertex: wgpu::VertexState {
                     module: &shader,
                     entry_point: Some("vs_fullscreen"),
@@ -145,7 +171,15 @@ impl OutputConverter {
                 cache: None,
             })
         };
+        let make = |entry: &str, format| make_with(entry, format, &pipeline_layout);
         Arc::new(Self {
+            y_scaled: make_with("fs_y_scaled", wgpu::TextureFormat::R8Unorm, &scaled_layout),
+            uv_scaled: make_with(
+                "fs_uv_scaled",
+                wgpu::TextureFormat::Rg8Unorm,
+                &scaled_layout,
+            ),
+            scale_layout,
             srgb: make("fs_srgb", PREVIEW_VIEW_FORMAT),
             y: make("fs_y", wgpu::TextureFormat::R8Unorm),
             uv: make("fs_uv", wgpu::TextureFormat::Rg8Unorm),
@@ -186,10 +220,66 @@ impl OutputConverter {
         Self::pass(encoder, &self.uv, input, &target.uv_view);
     }
 
+    /// The ratio for converting a `from`-sized canvas into `to`-sized NV12 planes.
+    pub fn create_scale(&self, gpu: &GpuContext, from: (u32, u32), to: (u32, u32)) -> ConvertScale {
+        let ratio = [
+            from.0 as f32 / to.0.max(1) as f32,
+            from.1 as f32 / to.1.max(1) as f32,
+            0.0,
+            0.0,
+        ];
+        let bytes: Vec<u8> = ratio.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("convert scale"),
+            size: bytes.len() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        gpu.queue.write_buffer(&buffer, 0, &bytes);
+        ConvertScale(gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("convert scale"),
+            layout: &self.scale_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: buffer.as_entire_binding(),
+            }],
+        }))
+    }
+
+    /// Writes the canvas into NV12 planes of another size (each pixel the area average, in
+    /// linear light, of the canvas pixels it covers), with a ratio from
+    /// [`OutputConverter::create_scale`].
+    pub fn to_nv12_scaled(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        input: &ConvertInput,
+        scale: &ConvertScale,
+        target: &Nv12Target,
+    ) {
+        Self::pass_with(encoder, &self.y_scaled, input, Some(scale), &target.y_view);
+        Self::pass_with(
+            encoder,
+            &self.uv_scaled,
+            input,
+            Some(scale),
+            &target.uv_view,
+        );
+    }
+
     fn pass(
         encoder: &mut wgpu::CommandEncoder,
         pipeline: &wgpu::RenderPipeline,
         input: &ConvertInput,
+        target: &wgpu::TextureView,
+    ) {
+        Self::pass_with(encoder, pipeline, input, None, target);
+    }
+
+    fn pass_with(
+        encoder: &mut wgpu::CommandEncoder,
+        pipeline: &wgpu::RenderPipeline,
+        input: &ConvertInput,
+        scale: Option<&ConvertScale>,
         target: &wgpu::TextureView,
     ) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -210,6 +300,9 @@ impl OutputConverter {
         });
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &input.0, &[]);
+        if let Some(scale) = scale {
+            pass.set_bind_group(1, &scale.0, &[]);
+        }
         pass.draw(0..3, 0..1);
     }
 }

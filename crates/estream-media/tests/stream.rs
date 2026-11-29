@@ -4,7 +4,9 @@
 mod common;
 
 use common::{Probe, engine, probe, temp_dir};
-use estream_media::{Destination, MultiStream, StreamSettings, StreamState, VideoCodec, encode};
+use estream_media::{
+    Destination, MultiStream, OutputSize, StreamSettings, StreamState, VideoCodec, encode,
+};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::Ordering::Relaxed;
@@ -554,4 +556,51 @@ fn invalid_destinations_do_not_block_valid_ones() {
     std::thread::sleep(Duration::from_secs(1));
     stream.stop(&engine).unwrap();
     assert!(a.received().video.is_some());
+}
+
+#[test]
+fn a_destination_streams_720p30_from_a_1080p60_canvas() {
+    let Some(exe) = ffmpeg_cli() else {
+        eprintln!("ffmpeg CLI not bundled; skipping");
+        return;
+    };
+    let engine = common::engine_with(1920, 1080, 60);
+    let dir = temp_dir("rtmp-scaled");
+    let small = RtmpServer::start(&exe, &dir, "small");
+    let full = RtmpServer::start(&exe, &dir, "full");
+    settle();
+    let stream = MultiStream::start(
+        &engine,
+        &[
+            dest(
+                "Small",
+                StreamSettings {
+                    size: OutputSize::P720,
+                    half_fps: true,
+                    ..rtmp(small.port)
+                },
+            ),
+            dest("Full", rtmp(full.port)),
+        ],
+    )
+    .unwrap();
+    for i in 0..2 {
+        assert!(
+            wait_for(&stream, i, StreamState::Live, Duration::from_secs(10)),
+            "destination {i}: {:?}",
+            stream.destinations()[i].state()
+        );
+    }
+    std::thread::sleep(Duration::from_secs(3));
+    stream.stop(&engine).unwrap();
+
+    // Different sizes never share an encoder: each server gets its own.
+    let (out_small, out_full) = (small.out.clone(), full.out.clone());
+    let p = small.received();
+    assert_eq!(p.video.as_ref().map(|v| (v.1, v.2)), Some((1280, 720)));
+    // FLV keeps millisecond timestamps, so the stated rate is approximate.
+    common::assert_frame_rate(&out_small, 30.0, 3.0, "small");
+    let p = full.received();
+    assert_eq!(p.video.as_ref().map(|v| (v.1, v.2)), Some((1920, 1080)));
+    common::assert_frame_rate(&out_full, 60.0, 4.0, "full");
 }
