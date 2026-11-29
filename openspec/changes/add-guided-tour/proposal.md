@@ -25,16 +25,18 @@ skip.
   6. **Inspector**: "Settings for whatever is selected: what it captures, its look, filters."
   7. **Sound** (mixer): "Click a knob to mute, drag to set the volume, click the name for its
      settings."
-  8. **Record and clip** (deck): "Record, keep a replay buffer and save the last moments as a
-     clip with one key."
+  8. **Record and clip** (record and replay buttons in the top bar): "Record, keep a replay
+     buffer and save the last moments as a clip with one key."
   9. **Go Live**: "Pick where to stream and go live. Settings → Performance tunes Clutch for this
      PC, and Ctrl+K finds any action."
 - **When it runs:** after a new user finishes (or skips) the first-run wizard, a card asks
   **Show me around** / **Skip, I know my way around**. Finishing or skipping is remembered, so it
   never starts on its own again. Users updating from an older version are not interrupted.
-  **Take the tour** in the command palette and the help menu starts it any time.
-- **Follows the real layout:** a step whose area is hidden (for example a collapsed panel) opens
-  it first; a step whose area doesn't exist (single canvas, no deck) is skipped. Steps on the
+  **Take the tour** in the command palette and on Settings → About starts it any time.
+- **Follows the real layout:** a step whose area isn't on screen is skipped, and the step count
+  only counts the steps shown. The inspector step frames the area where settings open, since it
+  only appears once something is selected. With one canvas, the canvas step explains how to add
+  a second one. Steps on the
   setup or canvas use the user's own names ("You're in *My setup*").
 - **Never in the way:** the tour doesn't start, and closes, when streaming or recording starts.
   Nothing in the studio changes because of the tour.
@@ -46,7 +48,8 @@ skip.
 - Tours for individual dialogs (Settings, Go Live).
 
 ## Impact
-- Affected specs: `onboarding` (ADDED: Guided Tour, Skipping and Restarting the Tour).
+- Affected specs: `onboarding` (ADDED: Guided Tour, Tour Keyboard and Screen Readers, Skipping and
+  Restarting the Tour).
 - Affected code: `apps/estream/ui/tour.slint` (overlay with spotlight and card),
   `apps/estream/ui/app.slint` (targets report their absolute position and size to the overlay),
   `apps/estream/src/app.rs` (steps, state, open hidden panels), `apps/estream/src/settings.rs`

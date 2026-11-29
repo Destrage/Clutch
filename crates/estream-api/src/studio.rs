@@ -99,6 +99,21 @@ pub trait Studio {
         Err(format!("no macro named “{name}”"))
     }
 
+    /// The names of all setups (scene collections), the open one included.
+    fn setups(&self) -> Vec<String> {
+        vec![self.collection_name()]
+    }
+
+    /// Current health alerts (dropped frames, an overloaded encoder…), worst first.
+    fn health_alerts(&self) -> Vec<HealthAlert> {
+        Vec::new()
+    }
+
+    /// Marks this moment in the current recording (it shows in Clips and the montage scan).
+    fn add_marker(&mut self) -> Result<(), String> {
+        Err("markers aren't available".into())
+    }
+
     /// Soundboard pad names.
     fn pad_names(&self) -> Vec<String> {
         Vec::new()
@@ -111,4 +126,16 @@ pub trait Studio {
 
     /// Stops every soundboard sound and visual.
     fn stop_pads(&mut self) {}
+}
+
+/// One health alert, as the Stats window shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HealthAlert {
+    /// "warning" or "problem".
+    pub severity: String,
+    pub title: String,
+    /// The numbers behind it.
+    pub detail: String,
+    /// What to do about it.
+    pub advice: String,
 }

@@ -5,12 +5,12 @@ import "fonts/Figtree.ttf";
 import "fonts/Jost.ttf";
 import { Theme, Platform } from "theme.slint";
 import { Icons } from "icons.slint";
-import { CanvasTab, SceneRow, LayerRow, PadRow, BoardForm, CanvasBox, Guide, Inspect, PaletteEntry, Preset, SetupLine, SourceType, PropRow, MixerStrip, AudioInspect, SettingsForm, LiveRow, DestinationRow, VideoFilterRow, MediaInspect, AutomationForm, MacroRow, TriggerRow, StepRow, ClipsForm, ClipRow, ClipPlayerState, MontageForm, StatsForm, StatTile, StatRow, AlertRow, InspectorFolds, CanvasForm, CanvasSize, ShareForm, MaskEditView, MaskInspect } from "types.slint";
+import { CanvasTab, SceneRow, LayerRow, CanvasBox, Guide, Inspect, PaletteEntry, Preset, SetupLine, SourceType, PropRow, MixerStrip, AudioInspect, SettingsForm, LiveRow, DestinationRow, VideoFilterRow, MediaInspect, AutomationForm, MacroRow, TriggerRow, StepRow, ClipsForm, ClipRow, ClipPlayerState, MontageForm, StatsForm, StatTile, StatRow, AlertRow, InspectorFolds, CanvasForm, CanvasSize, ShareForm, MaskEditView, MaskInspect, ObsImportForm, PadRow, BoardForm } from "types.slint";
 import { VSplitter, HSplitter, TooltipLayer, Hint } from "widgets.slint";
 import { Preview } from "preview.slint";
 import { InspectorPanel } from "inspector.slint";
 import { TopBar, ScenesPanel, SourcesPanel, MixerPanel, StatusBar, TransitionColumn, ProgramView, CanvasTabs } from "panels.slint";
-import { CommandPalette, AddSourceDialog, SetupWizard, SetupDialog, RecoveryPrompt, GameAudioPrompt, Toast, SettingsDialog, LivePanel, ShaderDialog, CanvasSettingsDialog, ShareDialog } from "overlays.slint";
+import { CommandPalette, AddSourceDialog, SetupWizard, SetupDialog, RecoveryPrompt, GameAudioPrompt, Toast, SettingsDialog, LivePanel, ShaderDialog, CanvasSettingsDialog, ShareDialog, ObsImportDialog } from "overlays.slint";
 import { AutomationDialog } from "automation.slint";
 import { StatsDialog } from "stats.slint";
 import { ClipsDialog } from "clips.slint";
@@ -22,6 +22,7 @@ import { SceneStrip } from "stage.slint";
 import { ChatPanel, ChatTabRow, ChatLive, ChatLine, ChatStateRow, SignInDialog } from "chat.slint";
 import { GoLiveDialog, StreamDetailsDialog, DetailsSection, DestCanvas } from "golive.slint";
 import { ColorPicking, ColorPickerPanel } from "color.slint";
+import { TourOverlay, TourStep, TourRect } from "tour.slint";
 
 export { Theme, Platform, ColorPicking }
 
@@ -103,6 +104,8 @@ export component AppWindow inherits Window {
     in property <bool> browser-selected;
     in property <string> browser-status;
     in property <string> remote-status;
+    in property <string> mcp-status;
+    in property <string> mcp-clients;
     callback browser-reload();
     in property <[string]> video-filter-kinds;
     callback vfilter-add(int);
@@ -147,6 +150,9 @@ export component AppWindow inherits Window {
     callback setup-action(string);
     callback setup-confirm(string);
     callback setup-cancel();
+    /// Import from OBS (the dialog shows while `obs-import.stage` isn't empty).
+    in property <ObsImportForm> obs-import;
+    callback obs-import-act(string, int);
     callback wizard-cancel();
     in property <string> gpu-info;
     /// This build, shown at the bottom right ("Clutch 0.4.0 beta 1").
@@ -229,9 +235,9 @@ export component AppWindow inherits Window {
     in-out property <bool> deck-edit;
     /// The section shown beside the sidebar.
     property <string> page: root.chat-open ? "chat" : root.clips-open ? "clips" : root.montage-open ? "montages" : "studio";
-    property <length> sidebar-width: 76px;
+    property <length> sidebar-width: 76px * Theme.grow;
     /// Leaves Clips or Montages (whichever is open) for the studio.
-    function close-pages() {
+    public function close-pages() {
         root.chat-open = false;
         if (root.clips-open) {
             root.clips-action("close", 0, 0);
@@ -331,6 +337,49 @@ export component AppWindow inherits Window {
     // Layout (persisted)
     in-out property <length> scenes-width: 220px;
     in-out property <length> inspector-width: 300px;
+    /// The guided tour (steps and texts from tour.rs).
+    in property <bool> tour-open;
+    in property <TourStep> tour-step;
+    callback tour-nav(string);
+    /// Where the part a tour step is about is on screen (w = 0: nothing to highlight).
+    pure function tour-rect(t: string) -> TourRect {
+        if (t == "setups") { return top-bar.setup-rect; }
+        if (t == "canvases") {
+            return {
+                x: stage.absolute-position.x, y: stage.absolute-position.y - 8px - canvas-tab-row.height,
+                w: canvas-tab-row.end-x - stage.absolute-position.x, h: canvas-tab-row.height,
+            };
+        }
+        if (t == "scenes") { return scene-strip.scenes-rect; }
+        if (t == "sources" && root.layers-open) {
+            return {
+                x: stage.absolute-position.x + 12px, y: stage.absolute-position.y + 12px,
+                w: min(300px * Theme.grow, stage.width - 24px),
+                h: min(stage.height - 24px, (120px + root.layers.length * 34px) * Theme.grow),
+            };
+        }
+        if (t == "preview") {
+            // The canvas as drawn, within the preview.
+            return {
+                x: preview.absolute-position.x + max(0px, preview.img-x),
+                y: preview.absolute-position.y + max(0px, preview.img-y),
+                w: min(preview.width, preview.img-x + preview.img-w) - max(0px, preview.img-x),
+                h: min(preview.height, preview.img-y + preview.img-h) - max(0px, preview.img-y),
+            };
+        }
+        if (t == "inspector") {
+            return {
+                x: stage.absolute-position.x + stage.width - root.inspector-width - 12px,
+                y: stage.absolute-position.y + (root.studio-mode ? 40px : 12px),
+                w: root.inspector-width,
+                h: stage.height - (root.studio-mode ? 52px : 24px),
+            };
+        }
+        if (t == "sound") { return scene-strip.sound-rect; }
+        if (t == "record") { return top-bar.record-rect; }
+        if (t == "golive") { return top-bar.golive-rect; }
+        return { x: 0, y: 0, w: 0, h: 0 };
+    }
     in-out property <length> bottom-height: 230px;
     in-out property <length> sources-width: 420px;
     /// Stage: the floating layers list and the mixer.
@@ -480,7 +529,7 @@ export component AppWindow inherits Window {
         }
         VerticalLayout {
             horizontal-stretch: 1;
-            TopBar {
+            top-bar := TopBar {
                 collection-name: root.collection-name;
                 canvas-info: root.canvas-info;
                 canvas-tag: root.canvas-tag;
@@ -529,7 +578,7 @@ export component AppWindow inherits Window {
                 padding-left: 12px;
                 padding-right: 12px;
                 spacing: 8px;
-                CanvasTabs {
+                canvas-tab-row := CanvasTabs {
                     tabs: root.canvas-tabs;
                     presets: root.canvas-presets;
                     renaming <=> root.renaming-canvas;
@@ -730,7 +779,7 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
-                SceneStrip {
+                scene-strip := SceneStrip {
                     scenes: root.scenes;
                     frame: root.card-frame;
                     studio-mode: root.studio-mode;
@@ -776,6 +825,8 @@ export component AppWindow inherits Window {
                 version: root.app-version;
                 open-stats => { root.action("stats"); }
                 open-about => { root.action("about"); }
+                mcp-clients: root.mcp-clients;
+                open-mcp => { root.settings-page = 5; root.action("settings"); }
             }
         }
         }
@@ -980,6 +1031,7 @@ export component AppWindow inherits Window {
     if root.settings-open: SettingsDialog {
         form: root.settings-form;
         remote-status: root.remote-status;
+        mcp-status: root.mcp-status;
         page <=> root.settings-page;
         set(k, v) => { root.settings-set(k, v); }
         set-text(k, v) => { root.settings-text(k, v); }
@@ -1107,6 +1159,7 @@ export component AppWindow inherits Window {
         toggled(key) => { root.wizard-toggled(key); }
         create => { root.wizard-create(); }
         cancel => { root.wizard-cancel(); main-keys.focus(); }
+        import-obs => { root.obs-import-act("open", 0); }
     }
 
     if root.setup-dialog != "": SetupDialog {
@@ -1119,6 +1172,14 @@ export component AppWindow inherits Window {
             if (root.setup-dialog == "") { main-keys.focus(); }
         }
         cancel => { root.setup-cancel(); main-keys.focus(); }
+    }
+
+    if root.obs-import.stage != "": ObsImportDialog {
+        form: root.obs-import;
+        act(what, v) => {
+            root.obs-import-act(what, v);
+            if (root.obs-import.stage == "") { main-keys.focus(); }
+        }
     }
 
     if root.canvas-form.id != "": CanvasSettingsDialog {
@@ -1144,6 +1205,17 @@ export component AppWindow inherits Window {
     if root.startup == "recovery": RecoveryPrompt {
         restore => { root.recovery-restore(); }
         discard => { root.recovery-discard(); }
+    }
+
+    if root.tour-open && root.startup == "ready": TourOverlay {
+        width: 100%;
+        height: 100%;
+        step: root.tour-step;
+        target: root.tour-rect(root.tour-step.target);
+        nav(a) => {
+            root.tour-nav(a);
+            if (!root.tour-open) { main-keys.focus(); }
+        }
     }
 
     // The color picker, over everything but toasts. A click outside closes it, except while

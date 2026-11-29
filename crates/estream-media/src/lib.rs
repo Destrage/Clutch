@@ -26,8 +26,8 @@ pub mod vcam;
 pub use multistream::{Destination, LiveDestination, MultiStream};
 pub use output::{MAX_REPLAY_SECONDS, OutputStats, Recording, ReplayBuffer, SavedClip};
 pub use settings::{
-    AudioCodec, Container, Preset, Protocol, RateControl, RecordingSettings, Service,
-    StreamSettings, VideoCodec, redact,
+    AudioCodec, Container, OutputSize, Preset, Protocol, RateControl, RecordingSettings, Service,
+    StreamSettings, VideoCodec, halves, redact,
 };
 pub use stream::{DestinationStats, StreamState};
 

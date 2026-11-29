@@ -10,8 +10,9 @@ use crate::settings::{
 use crate::ui::{
     AppWindow, AudioInspect, CanvasBox, CanvasForm, CanvasSize, CanvasTab, ColorPicking,
     DestCanvas, DestinationRow, FilterParamRow, FilterRow, GradientStopRow, Guide, Inspect,
-    InspectorFolds, LayerRow, LiveRow, MediaInspect, MixerStrip, PaletteEntry, Platform, Preset,
-    PropRow, SceneRow, SettingsForm, SetupLine, SourceType, Theme, VideoFilterRow,
+    InspectorFolds, LayerRow, LiveRow, MediaInspect, MixerStrip, ObsImportForm, PaletteEntry,
+    Platform, Preset, PropRow, SceneRow, SettingsForm, SetupLine, SourceType, Theme,
+    VideoFilterRow,
 };
 use estream_core::{BlendMode, BoundsMode, CanvasId, ItemId, Rational, Rgba8, SceneId, SourceId};
 use estream_engine::{
@@ -169,6 +170,12 @@ pub struct App {
     api_error: String,
     /// Restart the server at this time (debounces typing in the port and password fields).
     remote_restart_at: Option<Instant>,
+    /// The AI assistant (MCP) endpoint while it is on.
+    mcp: Option<estream_api::Mcp>,
+    /// Why the MCP endpoint didn't start ("" = it did, or it's off).
+    mcp_error: String,
+    /// Restart the MCP endpoint at this time (after a port change settles).
+    mcp_restart_at: Option<Instant>,
     /// The virtual camera, while on.
     vcam: Option<estream_media::vcam::VirtualCamOutput>,
     /// A running install of the camera component: its result, and whether to start after.
@@ -195,6 +202,8 @@ pub struct App {
     form_models: FormModels,
     /// Interface zoom: what was applied and the monitor it was fitted to.
     zoom: crate::zoom::ZoomState,
+    /// The guided tour while it is on screen.
+    tour: Option<crate::tour::State>,
     /// The Mask panel's shape rows (kept like [`FormModels`], for the same reason).
     mask_shapes: Rc<VecModel<crate::ui::MaskShapeRow>>,
     /// Stats history and health alerts.
@@ -306,6 +315,12 @@ pub struct App {
     hardware: Arc<Mutex<Option<crate::performance::Hardware>>>,
     perf_pending: Option<crate::performance::Profile>,
     perf_revert: Option<crate::performance::Covered>,
+    /// Low-end PC's optional changes the user ticked, by position in the list.
+    perf_ticked: Vec<bool>,
+    /// The graphics card setting Clutch started with (a change applies after a restart).
+    gpu_card_started: Option<crate::settings::GraphicsCard>,
+    /// Import from OBS, while its dialog is open.
+    obs_import: Option<ObsImportState>,
     /// The upload speed test in progress, what started it, and the last failure.
     upload_test: Option<(crate::speedtest::Test, UploadFor)>,
     upload_error: Option<String>,
@@ -356,6 +371,20 @@ enum ToastAction {
     UseYouTubeKey(usize, crate::youtube::StreamSetup),
     /// Open a page (the YouTube broadcast Clutch set up).
     OpenUrl(String),
+}
+
+/// Import from OBS: what was found, what is chosen, and the report after importing.
+struct ObsImportState {
+    data: Option<estream_project::import::obs::ObsData>,
+    /// Scene collections (name and file): the ones found, then any chosen file.
+    collections: Vec<(String, PathBuf)>,
+    collection: usize,
+    /// 0: no profile; otherwise 1 + its index in `data.profiles`.
+    profile: usize,
+    key: bool,
+    error: String,
+    /// After importing: the new setup's name and what happened.
+    report: Option<(String, estream_project::import::Report)>,
 }
 
 /// A Discord post that finished: the webhook's name, whether it was the go-live announcement,
@@ -611,11 +640,36 @@ fn desktop_audio_busy_leaving_out() -> bool {
     }
 }
 
+/// A GPU's name without the trademark marks ("Intel UHD Graphics 770").
+fn gpu_name(name: &str) -> String {
+    name.replace("(R)", "")
+        .replace("(TM)", "")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// An encoder's name in a list, with the GPU that runs it when the PC has more than one
+/// ("Intel QuickSync H.264 (Intel UHD Graphics 770)").
+fn encoder_choice(
+    e: &estream_media::encode::EncoderInfo,
+    gpus: &[estream_gpu::GpuInfo],
+) -> SharedString {
+    let hardware: Vec<_> = gpus.iter().filter(|g| !g.software).collect();
+    let on =
+        estream_media::encode::vendor(e.name).and_then(|v| hardware.iter().find(|g| g.vendor == v));
+    match on {
+        Some(g) if hardware.len() > 1 => format!("{} ({})", e.label, gpu_name(&g.name)).into(),
+        _ => e.label.into(),
+    }
+}
+
 /// The Stream section of the settings form: the destination list and the selected
 /// destination's editor fields (other fields left default).
 fn stream_form(
     dests: &[crate::settings::DestinationConfig],
     selected: Option<usize>,
+    gpus: &[estream_gpu::GpuInfo],
 ) -> SettingsForm {
     use estream_media::{VideoCodec, encode};
     let rows: Vec<DestinationRow> = dests
@@ -637,7 +691,7 @@ fn stream_form(
     let s = &d.stream;
     let encoders = encode::available(s.codec);
     let mut encoder_names = vec![SharedString::from("Automatic (best available)")];
-    encoder_names.extend(encoders.iter().map(|e| SharedString::from(e.label)));
+    encoder_names.extend(encoders.iter().map(|e| encoder_choice(e, gpus)));
     let protocol = protocol_label(s, true);
     let warning = match s.validate() {
         // Nothing entered yet: no need to nag.
@@ -683,6 +737,8 @@ fn stream_form(
         stream_audio_bitrate: s.audio_bitrate_kbps as f32,
         stream_track: s.audio_track as i32,
         stream_reconnect: s.reconnect,
+        stream_size: s.size.index() as i32,
+        stream_rate: s.half_fps as i32,
         ..Default::default()
     }
 }
@@ -1061,6 +1117,7 @@ impl App {
         let twitch = crate::twitch::Session::new(settings.twitch.clone());
         let youtube = crate::youtube::Session::new(settings.youtube.clone());
         let kick = crate::kick::Session::new(settings.kick.clone());
+        let gpu_card_started = settings.graphics_card.clone();
         crate::livechat::emotes::set_third_party(settings.chat_third_party);
         let livechat = crate::livechat::LiveChat::new(crate::livechat::Accounts {
             twitch: twitch.clone(),
@@ -1146,6 +1203,9 @@ impl App {
             api: None,
             api_error: String::new(),
             remote_restart_at: None,
+            mcp: None,
+            mcp_error: String::new(),
+            mcp_restart_at: None,
             vcam: None,
             vcam_install: None,
             vcam_error_shown: false,
@@ -1159,6 +1219,7 @@ impl App {
             auto_models: AutoModels::default(),
             form_models: FormModels::default(),
             zoom: Default::default(),
+            tour: None,
             mask_shapes: Rc::default(),
             monitor: estream_health::Monitor::new(),
             system: estream_health::SystemSampler::start(),
@@ -1219,7 +1280,10 @@ impl App {
             montage_ui: crate::montage::MontageUi::default(),
             hardware: Arc::default(),
             perf_pending: None,
+            perf_ticked: Vec::new(),
             perf_revert: None,
+            gpu_card_started,
+            obs_import: None,
             upload_test: None,
             upload_error: None,
             upload_shown: 0,
@@ -1258,6 +1322,9 @@ impl App {
         if self.api.is_none() && self.api_error.is_empty() {
             self.apply_remote();
         }
+        if self.mcp.is_none() && self.mcp_error.is_empty() {
+            self.apply_mcp();
+        }
         self.apply_theme();
         self.apply_layout(self.settings.layout);
         w.set_inspector_tab(self.settings.inspector.tab.as_str().into());
@@ -1267,12 +1334,26 @@ impl App {
         w.set_app_version(format!("Clutch {}", crate::update::current().label()).into());
         // Settings → Performance needs the encoders and the machine; probing opens each
         // encoder once, so it runs off the UI thread.
+        // The chosen card stays chosen, so it's used again once it's back.
+        if let (estream_gpu::Selection::Missing(_), Some(card)) =
+            (self.gpu.selection, &self.settings.graphics_card)
+        {
+            let text = format!(
+                "{} wasn't found, so Clutch is using {} (Automatic)",
+                gpu_name(&card.name),
+                gpu_name(&self.gpu.info.name)
+            );
+            self.toast(text, true);
+        }
+        let info = &self.gpu.info;
         let gpu = info.name.clone();
+        let integrated = info.device_type == estream_gpu::wgpu::DeviceType::IntegratedGpu;
+        let gpus = self.gpu.gpus.clone();
         let slot = self.hardware.clone();
         let _ = std::thread::Builder::new()
             .name("hardware probe".into())
             .spawn(move || {
-                let hw = crate::performance::Hardware::probe(&gpu);
+                let hw = crate::performance::Hardware::probe(&gpu, integrated, &gpus);
                 tracing::info!(found = %hw.summary(), "hardware probed");
                 if let Ok(mut s) = slot.lock() {
                     *s = Some(hw);
@@ -2514,6 +2595,7 @@ impl App {
                 w.set_setup_dialog(id.into());
             }
             "duplicate" => self.duplicate_setup(),
+            "import-obs" => self.open_obs_import(),
             _ => {}
         }
     }
@@ -2627,6 +2709,249 @@ impl App {
         }
         self.switch_setup(path, false);
         self.toast(format!("Duplicated as “{name}”"), false);
+    }
+
+    // ---- Import from OBS ----
+
+    /// Opens Import from OBS with the collections and profiles found on this PC.
+    pub fn open_obs_import(&mut self) {
+        if self.stream.is_some() || self.recording.is_some() || self.replay.is_some() {
+            self.toast(
+                "Stop streaming, recording and the replay buffer before you import".into(),
+                true,
+            );
+            return;
+        }
+        let data = estream_project::import::obs::find();
+        let collections = data
+            .as_ref()
+            .map(|d| d.collections.clone())
+            .unwrap_or_default();
+        self.obs_import = Some(ObsImportState {
+            data,
+            collections,
+            collection: 0,
+            profile: 0,
+            key: false,
+            error: String::new(),
+            report: None,
+        });
+        self.refresh_obs_import();
+    }
+
+    fn refresh_obs_import(&self) {
+        let Some(w) = self.window() else { return };
+        let Some(st) = &self.obs_import else {
+            w.set_obs_import(ObsImportForm::default());
+            return;
+        };
+        let strings = |v: Vec<String>| {
+            ModelRc::new(VecModel::from(
+                v.into_iter().map(SharedString::from).collect::<Vec<_>>(),
+            ))
+        };
+        if let Some((name, report)) = &st.report {
+            let line = |n: &estream_project::import::Note| format!("{}: {}", n.what, n.reason);
+            w.set_obs_import(ObsImportForm {
+                stage: "report".into(),
+                title: format!("Imported “{name}”").into(),
+                imported: strings(report.imported.clone()),
+                changed: strings(report.changed.iter().map(line).collect()),
+                skipped: strings(report.skipped.iter().map(line).collect()),
+                ..Default::default()
+            });
+            return;
+        }
+        let found = match &st.data {
+            Some(d) => format!("Found in {}", d.root.display()),
+            None if st.collections.is_empty() => {
+                "No OBS settings were found on this PC. Choose an exported scene collection instead."
+                    .to_owned()
+            }
+            None => String::new(),
+        };
+        let profiles: Vec<(String, PathBuf)> = st
+            .data
+            .as_ref()
+            .map(|d| d.profiles.clone())
+            .unwrap_or_default();
+        let mut profile_names = vec!["Don't import settings".to_owned()];
+        profile_names.extend(profiles.iter().map(|(n, _)| n.clone()));
+        let has_key = st
+            .profile
+            .checked_sub(1)
+            .and_then(|i| profiles.get(i))
+            .and_then(|(_, dir)| estream_project::import::obs::read_profile(dir).ok())
+            .and_then(|p| p.stream)
+            .is_some_and(|s| !s.key.is_empty());
+        w.set_obs_import(ObsImportForm {
+            stage: "form".into(),
+            found: found.into(),
+            collections: strings(st.collections.iter().map(|(n, _)| n.clone()).collect()),
+            collection: st.collection as i32,
+            profiles: strings(profile_names),
+            profile: st.profile as i32,
+            has_key,
+            key: st.key,
+            error: st.error.clone().into(),
+            ..Default::default()
+        });
+    }
+
+    /// A button or choice in Import from OBS.
+    pub fn obs_import_act(&mut self, what: &str, value: i32) {
+        let i = value.max(0) as usize;
+        match what {
+            "open" => return self.open_obs_import(),
+            "close" => self.obs_import = None,
+            "import" => self.run_obs_import(),
+            "file" => {
+                let Some(path) = rfd::FileDialog::new()
+                    .set_title("Choose an OBS scene collection")
+                    .add_filter("Scene collection", &["json"])
+                    .pick_file()
+                else {
+                    return;
+                };
+                if let Some(st) = &mut self.obs_import {
+                    let name = std::fs::read_to_string(&path)
+                        .ok()
+                        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                        .and_then(|v| v.get("name")?.as_str().map(str::to_owned))
+                        .unwrap_or_else(|| {
+                            path.file_stem()
+                                .map(|s| s.to_string_lossy().into_owned())
+                                .unwrap_or_default()
+                        });
+                    st.collections.push((name, path));
+                    st.collection = st.collections.len() - 1;
+                    st.error.clear();
+                }
+            }
+            _ => {
+                if let Some(st) = &mut self.obs_import {
+                    match what {
+                        "collection" => {
+                            st.collection = i.min(st.collections.len().saturating_sub(1))
+                        }
+                        "profile" => {
+                            st.profile = i;
+                            st.key = false;
+                        }
+                        "key" => st.key = value == 1,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        self.refresh_obs_import();
+    }
+
+    /// Imports the chosen collection as a new setup (and the profile's settings), then shows
+    /// the report.
+    fn run_obs_import(&mut self) {
+        use estream_project::import::obs;
+        let Some(st) = &self.obs_import else { return };
+        let fail = |a: &mut Self, e: String| {
+            if let Some(st) = &mut a.obs_import {
+                st.error = e;
+            }
+        };
+        if self.setup_busy().is_some() {
+            return fail(
+                self,
+                "Stop streaming, recording and the replay buffer before you import".into(),
+            );
+        }
+        let Some((name, path)) = st.collections.get(st.collection).cloned() else {
+            return;
+        };
+        let key = st.key;
+        let profile = st
+            .profile
+            .checked_sub(1)
+            .and_then(|i| st.data.as_ref()?.profiles.get(i).cloned());
+        let websocket = st.data.as_ref().and_then(|d| d.websocket);
+        let json = match std::fs::read_to_string(&path) {
+            Ok(j) => j,
+            Err(e) => return fail(self, format!("Couldn't read {}: {e}", path.display())),
+        };
+        let profile = match profile.map(|(_, dir)| obs::read_profile(&dir)).transpose() {
+            Ok(p) => p,
+            Err(e) => return fail(self, e.to_string()),
+        };
+        // The profile's canvas, else the open setup's main one.
+        let canvas = profile.as_ref().and_then(|p| p.canvas).or_else(|| {
+            let snapshot = self.engine.as_ref()?.snapshot();
+            let c = snapshot.canvases.first()?;
+            Some((c.width, c.height, c.fps))
+        });
+        let canvas = canvas.unwrap_or((1920, 1080, Rational::fps(60)));
+        let devices = crate::obs_import::devices();
+        let (project, mut report) = match obs::import_collection(&json, canvas, &devices) {
+            Ok(r) => r,
+            Err(e) => return fail(self, e.to_string()),
+        };
+        let setup = crate::obs_import::setup_name(&name, &self.setup_list());
+        if !self.save_setup() {
+            return fail(self, "Couldn't save the open setup".into());
+        }
+        let target = self.setup_path(&setup);
+        if let Err(e) = persist::save(&target, &project) {
+            return fail(self, format!("Couldn't save “{setup}”: {e}"));
+        }
+        let fps = canvas.2.as_f64();
+        report.imported.insert(
+            0,
+            format!(
+                "Canvas {} × {} at {} fps",
+                canvas.0,
+                canvas.1,
+                if fps.fract().abs() < 0.01 {
+                    format!("{fps:.0}")
+                } else {
+                    format!("{fps:.2}")
+                }
+            ),
+        );
+        if let Some(p) = &profile {
+            let available = |c| {
+                estream_media::encode::available(c)
+                    .into_iter()
+                    .map(|e| e.name)
+                    .collect::<Vec<_>>()
+            };
+            crate::obs_import::apply_profile(&mut self.settings, p, key, &available, &mut report);
+            if let Some((on, port)) = websocket
+                && !self.settings.remote.enabled
+            {
+                self.settings.remote.port = port;
+                if on {
+                    report.changed(
+                        "Remote control (obs-websocket)",
+                        format!(
+                            "port {port} is set; turn it on and set a password in Settings → Remote control"
+                        ),
+                    );
+                }
+            }
+            self.settings.save(&self.paths.settings());
+        }
+        tracing::info!(
+            setup = %setup,
+            changed = report.changed.len(),
+            skipped = report.skipped.len(),
+            "imported from OBS"
+        );
+        // Started from the first-run wizard: the import replaces the setup it was making.
+        self.previous_setup = None;
+        if let Some(w) = self.window() {
+            w.set_wizard_setup_name("".into());
+        }
+        self.switch_setup(target, false);
+        if let Some(st) = &mut self.obs_import {
+            st.report = Some((setup, report));
+        }
     }
 
     fn delete_setup(&mut self) -> Result<(), String> {
@@ -2779,6 +3104,11 @@ impl App {
             "You're all set. Click Go Live or Record when you're ready.".into(),
             false,
         );
+        // A new user: offer the tour (people updating never see the first-run wizard).
+        if first_run && !self.settings.tour_done {
+            self.tour = Some(crate::tour::State::Offer);
+            self.tour_show();
+        }
     }
 
     /// Cancels "New setup": back to the setup that was open.
@@ -2963,6 +3293,9 @@ impl App {
     pub fn tick(&mut self) {
         let Some(w) = self.window() else { return };
         self.sync_zoom(false);
+        if self.tour.is_some() && Self::tour_blocked(&w) {
+            self.tour_close(false);
+        }
         self.screen_pick_tick();
         let mut changed = false;
         if w.get_chat_visible() {
@@ -2998,6 +3331,14 @@ impl App {
         let (picture_every, meters_every) = match self.visibility {
             Visibility::Focused => (Duration::ZERO, Duration::from_millis(33)),
             _ => (Duration::from_millis(33), Duration::from_millis(66)),
+        };
+        // A lighter preview while live or recording (the Low-end PC profile); outputs keep
+        // the canvas rate.
+        let cap = self.settings.preview_live_fps;
+        let picture_every = if cap > 0 && (self.stream.is_some() || self.recording.is_some()) {
+            picture_every.max(Duration::from_secs(1) / cap)
+        } else {
+            picture_every
         };
         let picture_due = self.picture_at.elapsed() >= picture_every;
         if self.pictures_studio != self.studio {
@@ -3138,6 +3479,14 @@ impl App {
         if self.stats_at.elapsed() >= Duration::from_millis(500) {
             self.update_stats();
             w.set_remote_status(self.remote_status().into());
+            w.set_mcp_status(self.mcp_status().into());
+            w.set_mcp_clients(
+                self.mcp
+                    .as_ref()
+                    .map(|m| m.clients().join(", "))
+                    .unwrap_or_default()
+                    .into(),
+            );
             self.update_vcam();
             self.update_outputs();
             if w.get_automation_open() {
@@ -3225,7 +3574,16 @@ impl App {
     /// The toast's button was clicked.
     pub fn toast_act(&mut self) {
         match self.toast_action.take() {
-            Some(ToastAction::Profile(p)) => self.apply_profile(p),
+            // The lighter profile is confirmed on the Performance page, with what it changes.
+            Some(ToastAction::Profile(p)) => {
+                self.perf_pending = Some(p);
+                self.perf_ticked.clear();
+                self.refresh_settings_form();
+                if let Some(w) = self.window() {
+                    w.set_settings_page(0);
+                    w.set_settings_open(true);
+                }
+            }
             Some(ToastAction::SetBitrate(i, kbps)) => {
                 if let Some(d) = self.settings.destinations.get_mut(i) {
                     d.stream.bitrate_kbps = kbps;
@@ -3540,6 +3898,111 @@ impl App {
         }
         if self.window().is_some_and(|w| w.get_settings_open()) {
             self.refresh_settings_form();
+        }
+    }
+
+    /// Starts the guided tour at its first step (command palette, Settings → About).
+    fn tour_start(&mut self) {
+        let Some(w) = self.window() else { return };
+        if w.get_startup() != "ready" {
+            return;
+        }
+        if Self::tour_blocked(&w) {
+            self.toast(
+                "Take the tour when you're not streaming or recording".into(),
+                false,
+            );
+            return;
+        }
+        w.set_settings_open(false);
+        w.set_palette_open(false);
+        w.invoke_close_pages();
+        self.tour = Some(crate::tour::State::Step(0));
+        self.tour_show();
+    }
+
+    /// The tour stays out of the way of a stream or a recording.
+    fn tour_blocked(w: &AppWindow) -> bool {
+        w.get_stream_state() != 0 || w.get_recording()
+    }
+
+    fn tour_context(&self, w: &AppWindow) -> crate::tour::Context {
+        let tabs = w.get_canvas_tabs();
+        crate::tour::Context {
+            setup: self.collection_name(),
+            canvases: tabs.iter().map(|t| t.name.to_string()).collect(),
+            canvas_info: tabs
+                .iter()
+                .find(|t| t.active)
+                .map(|t| t.info.to_string())
+                .unwrap_or_default(),
+            sounds: w.get_mixer_strips().row_count(),
+            sources_shown: w.get_layers_open(),
+            clip_hotkey: self.settings.clips.hotkey.clone(),
+        }
+    }
+
+    /// Shows the tour's current state (texts are rebuilt, so they use the current names).
+    fn tour_show(&mut self) {
+        let Some(w) = self.window() else { return };
+        let step = match self.tour {
+            None => {
+                w.set_tour_open(false);
+                return;
+            }
+            Some(crate::tour::State::Offer) => crate::ui::TourStep {
+                target: "offer".into(),
+                title: "Want a quick tour?".into(),
+                text: "A minute or two on how Clutch fits together, top level first: setups, \
+                       canvases, scenes and sources. You can take it later from Ctrl+K."
+                    .into(),
+                index: 0,
+                count: 0,
+            },
+            Some(crate::tour::State::Step(i)) => {
+                let steps = crate::tour::steps(&self.tour_context(&w));
+                let i = i.min(steps.len().saturating_sub(1));
+                let Some(s) = steps.get(i) else {
+                    self.tour_close(true);
+                    return;
+                };
+                crate::ui::TourStep {
+                    target: s.target.into(),
+                    title: s.title.clone().into(),
+                    text: s.text.clone().into(),
+                    index: i as i32 + 1,
+                    count: steps.len() as i32,
+                }
+            }
+        };
+        w.set_tour_step(step);
+        w.set_tour_open(true);
+    }
+
+    /// The tour card's buttons and keys.
+    fn tour_nav(&mut self, action: &str) {
+        let Some(state) = self.tour else { return };
+        let count = self
+            .window()
+            .map_or(0, |w| crate::tour::steps(&self.tour_context(&w)).len());
+        match crate::tour::nav(state, action, count) {
+            crate::tour::Outcome::Show(s) => {
+                self.tour = Some(s);
+                self.tour_show();
+            }
+            crate::tour::Outcome::Close { done } => self.tour_close(done),
+        }
+    }
+
+    /// Closes the tour; `done` (finished or skipped) is remembered so it isn't offered again.
+    fn tour_close(&mut self, done: bool) {
+        self.tour = None;
+        if let Some(w) = self.window() {
+            w.set_tour_open(false);
+        }
+        if done && !self.settings.tour_done {
+            self.settings.tour_done = true;
+            self.settings.save(&self.paths.settings());
         }
     }
 
@@ -4190,7 +4653,7 @@ impl App {
             return table;
         };
         let mut needs: Vec<_> = self
-            .stream_needs()
+            .stream_needs(None)
             .into_iter()
             .filter(|n| n.enabled && n.service != service)
             .collect();
@@ -7501,7 +7964,7 @@ impl App {
         let r = &self.settings.recording;
         let encoders = encode::available(r.codec);
         let mut names = vec![SharedString::from("Automatic (best available)")];
-        names.extend(encoders.iter().map(|e| SharedString::from(e.label)));
+        names.extend(encoders.iter().map(|e| encoder_choice(e, &self.gpu.gpus)));
         let encoder = encoders
             .iter()
             .position(|e| e.name == r.encoder)
@@ -7546,6 +8009,10 @@ impl App {
             tracks: r.tracks as i32,
             source_tracks: r.source_tracks,
             replay_seconds: r.replay_seconds as f32,
+            rec_size: r.size.index() as i32,
+            rec_rate: r.half_fps as i32,
+            replay_size: r.replay_size.index() as i32,
+            replay_rate: r.replay_half_fps as i32,
             auto_remux: r.auto_remux,
             theme: match self.settings.theme {
                 ThemeMode::Dark => 0,
@@ -7638,6 +8105,9 @@ impl App {
             remote_port: self.settings.remote.port as f32,
             remote_auth: self.settings.remote.auth,
             remote_password: self.settings.remote.password.clone().into(),
+            mcp_enabled: self.settings.mcp.enabled,
+            mcp_port: self.settings.mcp.port as f32,
+            mcp_allow_outputs: self.settings.mcp.allow_outputs,
             vcam_canvas: index_of(self.vcam_canvas()),
             vcam_status: self.vcam_status().1.into(),
             vcam_installed: self.vcam_status().0,
@@ -7645,12 +8115,11 @@ impl App {
             account_name: account.1.into(),
             account_connecting: account.2,
             account_code: account.3.into(),
-            ..self.update_form(self.performance_form(
-                self.clip_settings_form(stream_form(
-                    &self.settings.destinations,
-                    self.dest_selected,
-                )),
-            ))
+            ..self.update_form(self.performance_form(self.clip_settings_form(stream_form(
+                &self.settings.destinations,
+                self.dest_selected,
+                &self.gpu.gpus,
+            ))))
         });
     }
 
@@ -7958,7 +8427,11 @@ impl App {
     /// The probe usually finished at startup; if not, finishes it now (encoders are cached).
     fn ensure_hardware(&mut self) {
         if !self.hardware_known() {
-            let hw = crate::performance::Hardware::probe(&self.gpu.info.name);
+            let hw = crate::performance::Hardware::probe(
+                &self.gpu.info.name,
+                self.gpu.info.device_type == estream_gpu::wgpu::DeviceType::IntegratedGpu,
+                &self.gpu.gpus,
+            );
             if let Ok(mut slot) = self.hardware.lock() {
                 *slot = Some(hw);
             }
@@ -7980,13 +8453,21 @@ impl App {
             .unwrap_or((1920, 1080, 60.0))
     }
 
-    /// What each destination needs, for the upload budget.
-    fn stream_needs(&self) -> Vec<crate::performance::StreamNeed> {
+    /// What each destination needs, for the upload budget: at its own output size and
+    /// frame rate, or at `output` (a profile's) when given.
+    fn stream_needs(
+        &self,
+        output: Option<(estream_media::OutputSize, bool)>,
+    ) -> Vec<crate::performance::StreamNeed> {
         self.settings
             .destinations
             .iter()
             .map(|d| {
-                let (width, height, fps) = self.stream_canvas(&d.stream);
+                let (w, h, fps) = self.stream_canvas(&d.stream);
+                let (size, half) = output.unwrap_or((d.stream.size, d.stream.half_fps));
+                let format = size.format(half, fps);
+                let (width, height) = format.size(w, h);
+                let fps = if format.step == 2 { fps / 2.0 } else { fps };
                 crate::performance::StreamNeed {
                     service: d.stream.service,
                     enabled: d.enabled,
@@ -8004,9 +8485,12 @@ impl App {
     /// destinations share the measured upload (up to the platform's ceiling); otherwise, and
     /// for disabled ones, the platform's table value. `None` keeps the bitrate (a custom
     /// server without a test).
-    fn bitrate_plan(&self) -> Vec<(Option<u32>, Option<&'static str>)> {
+    fn bitrate_plan(
+        &self,
+        output: Option<(estream_media::OutputSize, bool)>,
+    ) -> Vec<(Option<u32>, Option<&'static str>)> {
         use crate::performance::Limit;
-        let needs = self.stream_needs();
+        let needs = self.stream_needs(output);
         let fits = match self.settings.upload {
             Some(test) => crate::performance::budget(test.kbps, &needs),
             None => vec![None; needs.len()],
@@ -8038,7 +8522,7 @@ impl App {
         let Some(test) = self.settings.upload else {
             return String::new();
         };
-        let needs = self.stream_needs();
+        let needs = self.stream_needs(None);
         let fits = crate::performance::budget(test.kbps, &needs);
         let short: Vec<String> = self
             .settings
@@ -8063,15 +8547,19 @@ impl App {
             return String::new();
         }
         format!(
-            "Your upload is tight: {}. Streaming at 720p or 30 fps would look sharper (Canvas \
-             settings).",
+            "Your upload is tight: {}. Streaming at 720p or half the frame rate would look \
+             sharper (the destination's Size and frame rate, or the Low-end PC profile).",
             short.join("; ")
         )
     }
 
     /// The settings `profile` would set, from the current ones.
     fn profile_target(&self, profile: crate::performance::Profile) -> crate::performance::Covered {
-        let bitrates: Vec<Option<u32>> = self.bitrate_plan().into_iter().map(|p| p.0).collect();
+        let bitrates: Vec<Option<u32>> = self
+            .bitrate_plan(Some(profile.output()))
+            .into_iter()
+            .map(|p| p.0)
+            .collect();
         crate::performance::Covered::read(&self.settings).with_profile(
             profile,
             &self.hardware(),
@@ -8179,6 +8667,39 @@ impl App {
         }
     }
 
+    /// Heavier features in this setup that the pending Low-end PC profile offers to
+    /// lighten (empty for the other profiles).
+    fn perf_suggestions(&self) -> Vec<crate::performance::Suggestion> {
+        match (&self.engine, self.perf_pending) {
+            (Some(engine), Some(crate::performance::Profile::LowEnd)) => {
+                crate::performance::suggestions(&engine.snapshot().sources)
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Makes the suggested changes the user ticked, through the command bus.
+    fn apply_perf_suggestions(&mut self) {
+        let ticked = std::mem::take(&mut self.perf_ticked);
+        let Some(engine) = &self.engine else { return };
+        let snapshot = engine.snapshot();
+        let commands: Vec<estream_engine::Command> =
+            crate::performance::suggestions(&snapshot.sources)
+                .iter()
+                .zip(ticked.iter().chain(std::iter::repeat(&false)))
+                .filter(|(_, on)| **on)
+                .flat_map(|(s, _)| {
+                    tracing::info!(change = %s.text(), "low-end suggestion applied");
+                    s.commands(&snapshot.sources)
+                })
+                .collect();
+        if !commands.is_empty()
+            && let Err(e) = engine.execute(estream_engine::Command::Batch { commands })
+        {
+            tracing::warn!(error = %e, "couldn't apply the low-end suggestions");
+        }
+    }
+
     /// Settings → Performance fields, on top of `form`.
     fn performance_form(&self, form: SettingsForm) -> SettingsForm {
         use crate::performance::{Covered, recommend};
@@ -8191,7 +8712,12 @@ impl App {
             .iter()
             .map(|d| d.name.clone())
             .collect();
-        let notes: Vec<Option<&str>> = self.bitrate_plan().into_iter().map(|p| p.1).collect();
+        let notes: Vec<Option<&str>> = self
+            .bitrate_plan(self.perf_pending.map(|p| p.output()))
+            .into_iter()
+            .map(|p| p.1)
+            .collect();
+        let (cards, gpu_card, note, warning) = self.gpu_card_fields();
         let changes: Vec<SharedString> = self
             .perf_pending
             .map(|p| now.changes(&self.profile_target(p), &names, &notes))
@@ -8199,7 +8725,14 @@ impl App {
             .into_iter()
             .map(SharedString::from)
             .collect();
+        let suggestions = self.perf_suggestions();
+        let suggest: Vec<SharedString> = suggestions.iter().map(|s| s.text().into()).collect();
+        let ticked: Vec<bool> = (0..suggestions.len())
+            .map(|i| self.perf_ticked.get(i).copied().unwrap_or(false))
+            .collect();
         SettingsForm {
+            perf_suggest: ModelRc::new(VecModel::from(suggest)),
+            perf_suggest_on: ModelRc::new(VecModel::from(ticked)),
             perf_current: now.profile(&hw).map_or(-1, |p| p.index() as i32),
             perf_recommended: if known {
                 recommend(&hw).index() as i32
@@ -8219,8 +8752,58 @@ impl App {
             perf_upload_note: self.upload_note().into(),
             perf_testing: self.upload_test.is_some(),
             perf_live: self.stream.is_some(),
+            gpu_cards: ModelRc::new(VecModel::from(cards)),
+            gpu_card,
+            gpu_card_note: note.into(),
+            gpu_card_warning: warning.into(),
             ..form
         }
+    }
+
+    /// The GPUs that can be picked on Settings → Performance (not software rasterizers).
+    fn gpu_choices(&self) -> Vec<&estream_gpu::GpuInfo> {
+        self.gpu.gpus.iter().filter(|g| !g.software).collect()
+    }
+
+    /// Settings → Performance → Graphics card: the choices (Automatic first), the chosen one,
+    /// what's in use and why, and a warning when screen capture has to cross GPUs.
+    fn gpu_card_fields(&self) -> (Vec<SharedString>, i32, String, String) {
+        use estream_gpu::Selection;
+        let gpus = self.gpu_choices();
+        let card = self.settings.graphics_card.as_ref();
+        let mut cards = vec![SharedString::from("Automatic (recommended)")];
+        cards.extend(gpus.iter().map(|g| SharedString::from(gpu_name(&g.name))));
+        let chosen = card.and_then(|c| gpus.iter().position(|g| c.pick().matches(g)));
+        let index = chosen.map_or(0, |i| i as i32 + 1);
+        let using = gpu_name(&self.gpu.info.name);
+        let note = if card != self.gpu_card_started.as_ref() {
+            "Applies when you restart Clutch.".to_owned()
+        } else {
+            match self.gpu.selection {
+                Selection::Automatic(reason) => format!("Using {using}: {}.", reason.text()),
+                Selection::Chosen => format!("Using {using}."),
+                Selection::Missing(_) => format!(
+                    "{} wasn't found, so Clutch is using {using} (Automatic).",
+                    card.map_or_else(String::new, |c| gpu_name(&c.name))
+                ),
+            }
+        };
+        // The GPU that composites after the next start: the chosen one, else today's.
+        let next = chosen.map(|i| gpus[i]).or_else(|| {
+            gpus.iter()
+                .copied()
+                .find(|g| g.name == self.gpu.info.name && g.vendor == self.gpu.info.vendor)
+        });
+        let screen_elsewhere =
+            next.is_some_and(|g| !g.main_display) && gpus.iter().any(|g| g.main_display);
+        let warning = if screen_elsewhere {
+            "This card doesn't drive your main screen, so screen capture copies each frame \
+             over from the card that does."
+                .to_owned()
+        } else {
+            String::new()
+        };
+        (cards, index, note, warning)
     }
 
     /// Settings → Updates fields, on top of `form`.
@@ -8329,6 +8912,7 @@ impl App {
             "upd-action" if self.update_ready_file().is_some() => self.update_restart(),
             "upd-action" => self.update_download(),
             // Settings → About links.
+            "about-tour" => self.tour_start(),
             "about-open" => {
                 let url = match value as i32 {
                     0 => crate::services::site_url("/"),
@@ -8404,7 +8988,16 @@ impl App {
         use crate::performance::{Profile, recommend};
         let i = value.round().max(0.0) as usize;
         match field {
-            "perf-pick" => self.perf_pending = Profile::ALL.get(i).copied(),
+            "perf-pick" => {
+                self.perf_pending = Profile::ALL.get(i).copied();
+                self.perf_ticked.clear();
+            }
+            "perf-suggest" => {
+                if self.perf_ticked.len() <= i {
+                    self.perf_ticked.resize(i + 1, false);
+                }
+                self.perf_ticked[i] = !self.perf_ticked[i];
+            }
             "perf-optimize" => {
                 // The upload is tested first (not while live: the stream uses it).
                 if !self.start_upload_test(UploadFor::Optimize) {
@@ -8415,8 +9008,28 @@ impl App {
             "perf-retest" => {
                 self.start_upload_test(UploadFor::Retest);
             }
-            "perf-cancel" => self.perf_pending = None,
+            "perf-cancel" => {
+                self.perf_pending = None;
+                self.perf_ticked.clear();
+            }
+            "gpu-card" => {
+                let card = match i {
+                    0 => None,
+                    i => self
+                        .gpu_choices()
+                        .get(i - 1)
+                        .map(|g| crate::settings::GraphicsCard::of(g)),
+                };
+                if card != self.settings.graphics_card {
+                    tracing::info!(card = ?card.as_ref().map(|c| &c.name), "graphics card chosen");
+                    self.settings.graphics_card = card;
+                    self.settings.save(&self.paths.settings());
+                }
+            }
             "perf-apply" => {
+                if self.perf_pending == Some(Profile::LowEnd) {
+                    self.apply_perf_suggestions();
+                }
                 if let Some(p) = self.perf_pending.take() {
                     self.apply_profile(p);
                 }
@@ -8570,6 +9183,10 @@ impl App {
             "audio-bitrate" => r.audio_bitrate_kbps = value.clamp(64.0, 512.0) as u32,
             "tracks" => r.tracks = (value.round() as i32).clamp(1, 63) as u8,
             "replay-seconds" => r.replay_seconds = value.clamp(5.0, 300.0) as u32,
+            "rec-size" => r.size = estream_media::OutputSize::from_index(i),
+            "rec-rate" => r.half_fps = i == 1,
+            "replay-size" => r.replay_size = estream_media::OutputSize::from_index(i),
+            "replay-rate" => r.replay_half_fps = i == 1,
             "auto-remux" => r.auto_remux = value > 0.5,
             "source-tracks" => r.source_tracks = value > 0.5,
             "rec-canvas" => {
@@ -8660,6 +9277,43 @@ impl App {
             "remote-apply" if self.remote_restart_at.is_some() => {
                 self.remote_restart_at = Some(Instant::now());
             }
+            "mcp-enable" => {
+                self.settings.mcp.enabled = value > 0.5;
+                self.mcp_restart_at = Some(Instant::now());
+            }
+            "mcp-port" => {
+                self.settings.mcp.port = value.clamp(1024.0, 65535.0) as u16;
+                self.mcp_restart_at = Some(Instant::now() + Duration::from_millis(800));
+            }
+            "mcp-apply" if self.mcp_restart_at.is_some() => {
+                self.mcp_restart_at = Some(Instant::now());
+            }
+            "mcp-allow" => self.settings.mcp.allow_outputs = value > 0.5,
+            "mcp-regenerate" => {
+                self.settings.mcp.generate_token();
+                self.mcp_restart_at = Some(Instant::now());
+                self.toast(
+                    "New token made. Copy the connection again into your assistants.".into(),
+                    false,
+                );
+            }
+            "mcp-copy-http" | "mcp-copy-command" if self.settings.mcp.token.is_empty() => {
+                self.toast("Turn on AI assistants first".into(), false);
+            }
+            "mcp-copy-http" => {
+                let text = self.mcp_connection(true);
+                self.copy(
+                    &text,
+                    "Copied. Paste it into your assistant's MCP settings.".into(),
+                );
+            }
+            "mcp-copy-command" => {
+                let text = self.mcp_connection(false);
+                self.copy(
+                    &text,
+                    "Copied. Paste it into your assistant's MCP settings.".into(),
+                );
+            }
             "vcam-canvas" => {
                 self.settings.vcam_canvas = canvas_ids.get(i).copied();
                 if let (Some(cam), Some(canvas)) = (&self.vcam, self.vcam_canvas()) {
@@ -8722,6 +9376,8 @@ impl App {
             "stream-audio-bitrate" => s.audio_bitrate_kbps = value.clamp(64.0, 320.0) as u32,
             "stream-track" => s.audio_track = i.min(5) as u8,
             "stream-reconnect" => s.reconnect = value > 0.5,
+            "stream-size" => s.size = estream_media::OutputSize::from_index(i),
+            "stream-rate" => s.half_fps = i == 1,
             _ => {}
         }
     }
@@ -10352,6 +11008,82 @@ impl App {
             api.tick(self);
             self.api = Some(api);
         }
+        if self.mcp_restart_at.is_some_and(|t| Instant::now() >= t) {
+            self.mcp_restart_at = None;
+            self.apply_mcp();
+            self.refresh_settings_form();
+        }
+        if let Some(mut mcp) = self.mcp.take() {
+            let allow = self.settings.mcp.allow_outputs;
+            mcp.tick(self, allow);
+            self.mcp = Some(mcp);
+        }
+    }
+
+    /// Starts, restarts or stops the AI assistant endpoint to match the settings.
+    fn apply_mcp(&mut self) {
+        self.mcp = None;
+        self.mcp_error.clear();
+        if !self.settings.mcp.enabled {
+            return;
+        }
+        if self.settings.mcp.token.is_empty() {
+            self.settings.mcp.generate_token();
+            self.settings.save(&self.paths.settings());
+        }
+        let mcp = &self.settings.mcp;
+        match estream_api::Mcp::start(mcp.port, mcp.token.clone()) {
+            Ok(m) => self.mcp = Some(m),
+            Err(e) => {
+                tracing::warn!(error = %e, port = mcp.port, "AI assistant endpoint didn't start");
+                self.mcp_error = if e.kind() == std::io::ErrorKind::AddrInUse {
+                    format!("port {} is in use by another app", mcp.port)
+                } else {
+                    e.to_string()
+                };
+            }
+        }
+    }
+
+    /// One line for Settings: the endpoint and which assistants are connected.
+    fn mcp_status(&self) -> String {
+        if !self.settings.mcp.enabled {
+            return "Off".into();
+        }
+        if !self.mcp_error.is_empty() {
+            return format!("Not running: {}", self.mcp_error);
+        }
+        let Some(mcp) = &self.mcp else {
+            return "Starting…".into();
+        };
+        let clients = mcp.clients();
+        let who = if clients.is_empty() {
+            "no assistant connected".to_owned()
+        } else {
+            format!("connected: {}", clients.join(", "))
+        };
+        format!("http://127.0.0.1:{}/mcp · {who}", mcp.port())
+    }
+
+    /// The connection for an assistant: `http` for clients that take a URL, otherwise the
+    /// command that starts the stdio bridge.
+    fn mcp_connection(&self, http: bool) -> String {
+        let mcp = &self.settings.mcp;
+        let url = format!("http://127.0.0.1:{}/mcp", mcp.port);
+        let server = if http {
+            serde_json::json!({
+                "type": "http",
+                "url": url,
+                "headers": { "Authorization": format!("Bearer {}", mcp.token) },
+            })
+        } else {
+            let exe = std::env::current_exe()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|_| "clutch".into());
+            serde_json::json!({ "command": exe, "args": ["--mcp-stdio"] })
+        };
+        let config = serde_json::json!({ "mcpServers": { "clutch": server } });
+        serde_json::to_string_pretty(&config).unwrap_or_default()
     }
 
     /// One line for Settings: where clients connect and how many are connected.
@@ -12038,6 +12770,7 @@ impl App {
             Action::ZoomIn => self.zoom_step(Some(true)),
             Action::ZoomOut => self.zoom_step(Some(false)),
             Action::ZoomReset => self.zoom_step(None),
+            Action::TakeTour => self.tour_start(),
             Action::ResetLayout => {
                 self.apply_layout(PanelLayout::default());
                 w.invoke_zoom_fit();
@@ -12082,6 +12815,7 @@ impl App {
                 self.refresh_settings_form();
             }
             Action::GoLiveSetup => self.open_golive(),
+            Action::ImportObs => self.open_obs_import(),
             Action::EditStreamDetails => self.edit_details(),
             Action::ShareStream => self.open_share(),
             Action::OpenSettings => {
@@ -12706,6 +13440,41 @@ impl estream_api::Studio for App {
         let result = runner.run_by_name(self, name, Instant::now());
         self.runner = Some(runner);
         result
+    }
+
+    fn setups(&self) -> Vec<String> {
+        self.setup_list()
+    }
+
+    fn health_alerts(&self) -> Vec<estream_api::HealthAlert> {
+        self.monitor
+            .alerts()
+            .into_iter()
+            .map(|a| estream_api::HealthAlert {
+                severity: match a.severity {
+                    estream_health::Severity::Problem => "problem",
+                    _ => "warning",
+                }
+                .into(),
+                title: a.title,
+                detail: a.detail,
+                advice: a.advice,
+            })
+            .collect()
+    }
+
+    fn add_marker(&mut self) -> Result<(), String> {
+        let Some((path, started, markers)) = &mut self.markers else {
+            return Err("Clutch isn't recording, so there's nothing to mark. \
+                        Start a recording first."
+                .into());
+        };
+        markers.push(estream_clips::markers::Marker {
+            kind: estream_clips::EventKind::Manual,
+            game: None,
+            at: started.elapsed().as_secs_f64(),
+        });
+        markers.save(path).map_err(|e| e.to_string())
     }
 
     fn pad_names(&self) -> Vec<String> {
@@ -13441,6 +14210,7 @@ pub fn install(app: &Shared, w: &AppWindow) -> Vec<slint::Timer> {
         .game_audio_answer(capture, remember));
     on!(on_wizard_create, |a| a.wizard_create());
     on!(on_wizard_cancel, |a| a.wizard_cancel());
+    on!(on_tour_nav, |a, action| a.tour_nav(&action));
     on!(on_chat_select, |a, i| a.chat_select(i));
     on!(on_chat_pointer, |a, kind, x, y, button, dx, dy| a
         .chat
@@ -13475,6 +14245,8 @@ pub fn install(app: &Shared, w: &AppWindow) -> Vec<slint::Timer> {
     on!(on_setup_pick, |a, i| a.setup_pick(i));
     on!(on_setup_action, |a, id| a.setup_action(&id));
     on!(on_setup_confirm, |a, name| a.setup_confirm(&name));
+    on!(on_obs_import_act, |a, what, value| a
+        .obs_import_act(&what, value));
     on!(on_setup_cancel, |a| a.setup_cancel());
     on!(on_wizard_purpose_changed, |a, i| a
         .wizard_purpose_changed(i));

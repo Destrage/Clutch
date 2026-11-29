@@ -1,9 +1,18 @@
 name: CI
 
+# Changes that only touch docs or specs skip the build (openspec.yml checks the specs).
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "openspec/**"
+      - "LICENSE-*"
   pull_request:
+    paths-ignore:
+      - "**.md"
+      - "openspec/**"
+      - "LICENSE-*"
 
 # A newer push to the same pull request supersedes the run in progress.
 concurrency:
@@ -12,6 +21,9 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # Line tables keep test backtraces readable; full debug info only slows the build, the
+  # links and the cache.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
   # A fixed FFmpeg 9 build (BtbN keeps month-end builds; dailies vanish after two weeks).
   # Not "latest": BtbN builds from 2026-11-18 on crash in libkvazaar.
   FFMPEG_TAG: autobuild-2026-10-31-12-59
@@ -49,11 +61,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      # Pull requests read the cache main saves. Saving one per pull request cost minutes a run
+      # and filled the repository's 10 GB cache limit.
       # The cache holds CMake's setup of the CEF build, with the linker it found: a runner with
       # another MSVC toolset needs its own cache, or CMake keeps a linker that isn't there.
       - uses: Swatinem/rust-cache@v2
         with:
           key: msvc-${{ env.VCToolsVersion }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       # The browser test launches the helper binary, which `cargo test` doesn't build.
@@ -93,6 +108,8 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       # The browser test launches the helper binary, which `cargo test` doesn't build.
@@ -118,6 +135,8 @@ jobs:
             | tar -xJ -C third_party/ffmpeg --strip-components=1
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # Platform app IDs (public by design, kept out of the repo): Music and Connect YouTube.
       - run: cargo xtask package
         env:
@@ -129,12 +148,3 @@ jobs:
           name: Clutch-AppImage
           path: target/package/*.AppImage
           if-no-files-found: error
-
-  openspec:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - run: npx --yes @fission-ai/openspec validate --all --strict

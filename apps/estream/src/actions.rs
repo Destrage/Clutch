@@ -41,6 +41,7 @@ pub enum Action {
     ZoomIn,
     ZoomOut,
     ZoomReset,
+    TakeTour,
     ResetLayout,
     Deselect,
     ToggleRecording,
@@ -65,6 +66,7 @@ pub enum Action {
     OpenClips,
     ToggleClipMode,
     OpenMontages,
+    ImportObs,
 }
 
 /// Keyboard shortcut. `key` is the lowercase character, or a named key.
@@ -196,6 +198,7 @@ actions! {
     ZoomIn, "ui.zoom.in", "Zoom interface in (bigger)", "Appearance", Some(Shortcut::ctrl_shift('=')), true;
     ZoomOut, "ui.zoom.out", "Zoom interface out (smaller)", "Appearance", Some(Shortcut::ctrl_shift('-')), true;
     ZoomReset, "ui.zoom.reset", "Reset interface zoom", "Appearance", Some(Shortcut::ctrl_shift('0')), true;
+    TakeTour, "tour.start", "Take the tour", "General", None, true;
     ResetLayout, "layout.reset", "Reset layout", "View", None, true;
     ToggleRecording, "record.toggle", "Start / stop recording", "Output", None, true;
     ToggleReplay, "replay.toggle", "Start / stop replay buffer", "Output", None, true;
@@ -219,6 +222,7 @@ actions! {
     OpenClips, "clips.open", "Clips…", "General", None, true;
     ToggleClipMode, "clips.mode", "Clip mode on / off", "Output", None, true;
     OpenMontages, "montage.open", "Montages: make a highlight video…", "General", None, true;
+    ImportObs, "setup.import.obs", "Import scenes and settings from OBS…", "File", None, true;
     Deselect, "selection.clear", "Clear selection", "Edit", Some(Shortcut::key(Key::Escape)), false;
 }
 

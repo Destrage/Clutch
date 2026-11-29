@@ -9,6 +9,10 @@ canvas, its scenes or the preview. Scaling SHALL run on the GPU.
 - **WHEN** a destination is set to 720p at half fps on a 1920 × 1080, 60 fps canvas
 - **THEN** the stream is encoded at 1280 × 720 and 30 fps while the recording and preview stay at 1080p60
 
+#### Scenario: Half fps on a 30 fps canvas
+- **WHEN** an output is set to half fps on a 30 fps canvas
+- **THEN** it is encoded at 30 fps, since only canvases of 48 fps or more are halved
+
 ### Requirement: Low-End PC Profile
 The system SHALL offer a Low-end PC profile, lighter than Gaming, that encodes outputs at 720p
 and half the canvas fps with the fastest encoder preset, uses a 30 s replay buffer, and draws

@@ -11,8 +11,10 @@ consistent with Stream Deck, hotkeys and macros.
 - **MCP server** built into the app, **off by default**, under Settings → Remote control →
   **AI assistants (MCP)**:
   - Streamable HTTP transport on `http://127.0.0.1:<port>/mcp` (localhost only, default port
-    4466), with a bearer token generated on first enable. **Copy connection** puts a ready
-    config snippet (URL + token) on the clipboard for Claude, Cursor and similar clients.
+    4477, next to obs-websocket's 4455 and the overlay server's 4466), with a bearer token
+    generated on first enable. **Copy connection** puts a ready config snippet (URL + token)
+    on the clipboard for Claude, Cursor and similar clients; **Copy as command** gives the
+    stdio form. **New token** replaces a leaked token.
   - `clutch --mcp-stdio` runs a small stdio bridge that relays to the running app, for clients
     that only launch stdio servers. It exits with a clear error when Clutch isn't running or MCP
     is off.
@@ -42,9 +44,12 @@ consistent with Stream Deck, hotkeys and macros.
 
 ## Impact
 - Affected specs: `remote-api` (ADDED: MCP Server, MCP Tools, MCP Safety).
-- Affected code: `crates/estream-api` (new `mcp` module on the API's I/O thread, using the
-  official Rust MCP SDK `rmcp`, requests answered in `Api::tick` like obs-websocket),
-  `apps/estream/src/settings.rs` (enable, port, token, allow-outputs),
-  `apps/estream/src/main.rs` (`--mcp-stdio`), `apps/estream/ui/overlays.slint` (settings rows),
-  status bar indicator.
+- Affected code: `crates/estream-api` (new `mcp` module: the HTTP endpoint on its own threads,
+  tools answered in `Mcp::tick` on the app thread like obs-websocket requests; `Studio` gains
+  setups, health alerts and markers), `apps/estream/src/settings.rs` (enable, port, token,
+  allow-outputs), `apps/estream/src/mcp_bridge.rs` and `main.rs` (`--mcp-stdio`),
+  `apps/estream/ui/overlays.slint` (settings rows), `panels.slint` (status bar indicator).
+- Decision: the endpoint is a small built-in HTTP/1.1 server rather than the `rmcp` SDK. Clutch
+  only needs JSON responses (no server-sent events), the overlay server already works this
+  way, and it adds no dependencies (rmcp would bring axum, hyper and tower).
 - Shared work: branch `add-mcp-server`.

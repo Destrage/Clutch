@@ -151,7 +151,13 @@ impl Session {
         let canvas = resolve_canvas(engine, settings.canvas)
             .and_then(|id| snapshot.canvas(id))
             .ok_or_else(|| MediaError::Engine("there is no canvas to record".into()))?;
-        let fps = canvas.fps;
+        // Half fps keeps every other canvas frame, so frames stay on the engine clock.
+        let format = settings.size.format(settings.half_fps, canvas.fps.as_f64());
+        let fps = if format.step == 2 {
+            Rational::new(canvas.fps.num, canvas.fps.den.saturating_mul(2))
+        } else {
+            canvas.fps
+        };
         // Pick the encoder up front so problems are reported immediately.
         let encoder = encode::choose(settings)?;
         let stats = Arc::new(OutputStats::default());
@@ -180,15 +186,29 @@ impl Session {
         let (control_tx, control_rx) = bounded::<Control>(4);
         let stop = Arc::new(AtomicBool::new(false));
         let sink_closed = Arc::new(AtomicBool::new(false));
-        // Hardware encoders ask for frames on the GPU (the engine sends CPU frames if it can't).
-        let (consumer, gpu_frames) = if encode::takes_gpu_frames(encoder.name) {
-            engine.video_tap().add_gpu(canvas.id, video_tx)
-        } else {
-            (
-                engine.add_video_consumer(canvas.id, video_tx),
-                Arc::new(AtomicBool::new(false)),
-            )
-        };
+        // Hardware encoders on the compositing GPU ask for frames on the GPU (the engine sends
+        // CPU frames if it can't). One on another GPU gets CPU frames at output size.
+        let on_gpu = engine
+            .gpu()
+            .is_some_and(|g| encode::takes_gpu_frames_from(encoder.name, g.info.vendor));
+        if encode::takes_gpu_frames(encoder.name) && !on_gpu {
+            tracing::info!(
+                encoder = encoder.name,
+                "the encoder is on another GPU: frames go through system memory"
+            );
+        }
+        let (consumer, gpu_frames) = engine
+            .video_tap()
+            .add_consumer(canvas.id, video_tx, on_gpu, format);
+        let (w, h) = format.size(canvas.width, canvas.height);
+        if (w, h) != (canvas.width, canvas.height) || format.step == 2 {
+            tracing::info!(
+                width = w,
+                height = h,
+                fps = fps.num as f64 / fps.den.max(1) as f64,
+                "output scaled from the canvas"
+            );
+        }
         // The mix of this output's canvas: only what that canvas shows.
         engine.add_track_sink(
             canvas.id,
@@ -838,7 +858,7 @@ pub struct ReplayBuffer {
 
 impl ReplayBuffer {
     pub fn start(engine: &Engine, settings: &RecordingSettings) -> Result<Self, MediaError> {
-        let session = Session::start(engine, settings, Kind::Replay)?;
+        let session = Session::start(engine, &settings.for_replay(), Kind::Replay)?;
         Ok(Self { session })
     }
 

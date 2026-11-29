@@ -438,6 +438,12 @@ export struct SettingsForm {
     /// Recordings and the replay buffer also write each source on its own track.
     source-tracks: bool,
     replay-seconds: float,
+    /// Output size (0 canvas, 1 720p, 2 480p) and frame rate (0 canvas, 1 half) of the
+    /// recording, the replay buffer and the selected destination.
+    rec-size: int,
+    rec-rate: int,
+    replay-size: int,
+    replay-rate: int,
     auto-remux: bool,
     /// Canvas names (current collection), for the recording and destination pickers.
     canvas-names: [string],
@@ -483,6 +489,8 @@ export struct SettingsForm {
     stream-audio-bitrate: float,
     stream-track: int,
     stream-reconnect: bool,
+    stream-size: int,
+    stream-rate: int,
     // Going live opens the Go live window (stream details per platform).
     ask-details: bool,
     // Sharing: the message template, the Discord webhooks, and where secrets are kept.
@@ -504,6 +512,9 @@ export struct SettingsForm {
     remote-port: float,
     remote-auth: bool,
     remote-password: string,
+    mcp-enabled: bool,
+    mcp-port: float,
+    mcp-allow-outputs: bool,
     // Virtual camera
     vcam-canvas: int,
     vcam-status: string,
@@ -537,6 +548,9 @@ export struct SettingsForm {
     perf-warning: string,
     perf-pending: int,
     perf-changes: [string],
+    /// Low-end PC's optional changes (unticked until the user ticks them).
+    perf-suggest: [string],
+    perf-suggest-on: [bool],
     perf-can-revert: bool,
     /// The last upload test (or its progress, or why it failed).
     perf-upload: string,
@@ -545,6 +559,12 @@ export struct SettingsForm {
     perf-testing: bool,
     /// Streaming: the upload can't be tested.
     perf-live: bool,
+    /// Settings → Performance → Graphics card: Automatic, then each GPU; the chosen one; what
+    /// is in use and why (or that a restart applies the change); a warning ("" = none).
+    gpu-cards: [string],
+    gpu-card: int,
+    gpu-card-note: string,
+    gpu-card-warning: string,
     /// Settings → Updates: mode (0 install automatically, 1 tell me, 2 off), whether betas
     /// count, the installed version, what's happening, the action button ("" none), download
     /// progress (-1 none) and whether there's a release page to open.
@@ -905,6 +925,29 @@ export struct CanvasForm {
     scale-items: bool,
     /// A stream, recording, replay buffer or virtual camera uses the canvas.
     locked: bool,
+}
+
+/// Import from OBS: the form (what was found, the chosen collection and profile, whether to
+/// take the stream key) and, after importing, the report.
+export struct ObsImportForm {
+    /// "form" or "report".
+    stage: string,
+    /// Where the OBS settings were found, or that none were.
+    found: string,
+    collections: [string],
+    collection: int,
+    /// "Don't import settings" first, then each profile.
+    profiles: [string],
+    profile: int,
+    /// The chosen profile has a stream key.
+    has-key: bool,
+    key: bool,
+    error: string,
+    /// The report: its title, what came over, and what changed or was left out.
+    title: string,
+    imported: [string],
+    changed: [string],
+    skipped: [string],
 }
 
 /// A soundboard pad, as a tile.

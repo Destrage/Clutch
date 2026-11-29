@@ -1,6 +1,7 @@
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { CanvasTab, SceneRow, LayerRow, MixerStrip } from "types.slint";
+import { TourRect } from "tour.slint";
 import {
     Button, IconButton, Icon, TextField, NumberField, Slider, Select, Panel, PanelHeader, Badge,
     EmptyState, Hint, Toggle, Segmented,
@@ -181,6 +182,7 @@ component SetupMenu inherits Rectangle {
                     { id: "new", label: "New setup…", icon: Icons.plus, danger: false },
                     { id: "rename", label: "Rename…", icon: Icons.pencil, danger: false },
                     { id: "duplicate", label: "Duplicate", icon: Icons.copy, danger: false },
+                    { id: "import-obs", label: "Import from OBS…", icon: Icons.folder-open, danger: false },
                     { id: "delete", label: "Delete…", icon: Icons.trash, danger: true },
                 ]: Rectangle {
                     // Deleting the only setup isn't possible.
@@ -260,6 +262,21 @@ export component TopBar inherits Rectangle {
     callback open-settings();
     /// Narrow window (small screen, or large zoom or text): labels give way to icons.
     in property <bool> compact;
+    /// Where the setup pill, the record buttons and Go Live are, for the tour.
+    out property <TourRect> setup-rect: {
+        x: setup-menu.absolute-position.x, y: setup-menu.absolute-position.y,
+        w: setup-menu.width, h: setup-menu.height,
+    };
+    out property <TourRect> record-rect: {
+        x: replay-button.absolute-position.x, y: record-button.absolute-position.y,
+        w: record-button.absolute-position.x + record-button.width - replay-button.absolute-position.x,
+        h: record-button.height,
+    };
+    out property <TourRect> golive-rect: {
+        x: golive-button.absolute-position.x, y: golive-button.absolute-position.y,
+        w: destinations-button.absolute-position.x + destinations-button.width - golive-button.absolute-position.x,
+        h: golive-button.height,
+    };
 
     height: 52px;
     background: Theme.bg;
@@ -289,7 +306,7 @@ export component TopBar inherits Rectangle {
         Rectangle { width: 10px; }
         VerticalLayout {
             alignment: center;
-            SetupMenu {
+            setup-menu := SetupMenu {
                 name: root.collection-name;
                 dirty: root.dirty;
                 canvas-tag: root.canvas-tag;
@@ -448,7 +465,7 @@ export component TopBar inherits Rectangle {
         }
         VerticalLayout {
             alignment: center;
-            IconButton {
+            replay-button := IconButton {
                 icon: Icons.rotate-cw;
                 toggled: root.replay-active;
                 tooltip: root.replay-active ? "Stop replay buffer" : "Start replay buffer";
@@ -468,7 +485,7 @@ export component TopBar inherits Rectangle {
         }
         VerticalLayout {
             alignment: center;
-            Button {
+            record-button := Button {
                 text: root.recording ? root.record-time : root.compact ? "" : "Record";
                 has-icon: true;
                 icon: root.recording ? Icons.square : Icons.circle;
@@ -493,7 +510,7 @@ export component TopBar inherits Rectangle {
         VerticalLayout {
             alignment: center;
             // stream-state: 0 off, 1 connecting, 2 live, 3 reconnecting
-            Button {
+            golive-button := Button {
                 text: root.stream-state == 0 ? "Go Live"
                     : root.stream-state == 1 ? "Connecting…"
                     : root.stream-state == 3 ? "Reconnecting…"
@@ -508,7 +525,7 @@ export component TopBar inherits Rectangle {
         }
         VerticalLayout {
             alignment: center;
-            IconButton {
+            destinations-button := IconButton {
                 icon: Icons.chevron-down;
                 toggled: root.live-panel-open;
                 tooltip: "Destinations";
@@ -1140,6 +1157,9 @@ export component StatusBar inherits Rectangle {
     in property <string> version;
     callback open-stats();
     callback open-about();
+    /// Names of AI assistants connected over MCP ("" = none).
+    in property <string> mcp-clients;
+    callback open-mcp();
 
     height: 28px * Theme.grow;
     background: Theme.bg;
@@ -1202,6 +1222,27 @@ export component StatusBar inherits Rectangle {
                 vertical-alignment: center;
             }
         }
+        if root.mcp-clients != "": Text {
+            text: "AI assistant connected";
+            color: Theme.accent;
+            font-size: Theme.font-xs;
+            vertical-alignment: center;
+            accessible-role: button;
+            accessible-label: "AI assistant connected: " + root.mcp-clients;
+            TouchArea {
+                mouse-cursor: MouseCursor.pointer;
+                clicked => { root.open-mcp(); }
+                changed has-hover => {
+                    if (self.has-hover) {
+                        Hint.text = "Connected: " + root.mcp-clients + ". Click for AI assistant settings.";
+                        Hint.x = parent.absolute-position.x + parent.width / 2;
+                        Hint.y = parent.absolute-position.y - 28px;
+                    } else {
+                        Hint.text = "";
+                    }
+                }
+            }
+        }
         Text { text: root.message; color: Theme.text-faint; font-size: Theme.font-xs; vertical-alignment: center; }
         if root.version != "": Text {
             text: root.version;
@@ -1230,6 +1271,8 @@ export component CanvasTabs inherits HorizontalLayout {
     /// (canvas id, "outputs" | "duplicate" | "rename" | "remove", preset index or -1)
     callback menu(string, string, int);
     callback rename(string, string);
+    /// The right edge of the tabs and the Add canvas box in window coordinates, for the tour.
+    out property <length> end-x: add-canvas.absolute-position.x + add-canvas.width;
 
     spacing: 4px;
     height: 34px;
@@ -1373,7 +1416,7 @@ export component CanvasTabs inherits HorizontalLayout {
     }
     VerticalLayout {
         alignment: center;
-        Select {
+        add-canvas := Select {
             width: 150px;
             label: "Add canvas";
             options: root.presets;
