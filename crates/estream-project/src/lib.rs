@@ -3,6 +3,7 @@
 
 pub mod animation;
 pub mod automation;
+pub mod import;
 pub mod mask;
 pub mod model;
 pub mod persist;

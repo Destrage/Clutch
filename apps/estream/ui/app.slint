@@ -5,12 +5,12 @@ import "fonts/Figtree.ttf";
 import "fonts/Jost.ttf";
 import { Theme, Platform } from "theme.slint";
 import { Icons } from "icons.slint";
-import { CanvasTab, SceneRow, LayerRow, CanvasBox, Guide, Inspect, PaletteEntry, Preset, SetupLine, SourceType, PropRow, MixerStrip, AudioInspect, SettingsForm, LiveRow, DestinationRow, VideoFilterRow, MediaInspect, AutomationForm, MacroRow, TriggerRow, StepRow, ClipsForm, ClipRow, ClipPlayerState, MontageForm, StatsForm, StatTile, StatRow, AlertRow, InspectorFolds, CanvasForm, CanvasSize, ShareForm, MaskEditView, MaskInspect } from "types.slint";
+import { CanvasTab, SceneRow, LayerRow, CanvasBox, Guide, Inspect, PaletteEntry, Preset, SetupLine, SourceType, PropRow, MixerStrip, AudioInspect, SettingsForm, LiveRow, DestinationRow, VideoFilterRow, MediaInspect, AutomationForm, MacroRow, TriggerRow, StepRow, ClipsForm, ClipRow, ClipPlayerState, MontageForm, StatsForm, StatTile, StatRow, AlertRow, InspectorFolds, CanvasForm, CanvasSize, ShareForm, MaskEditView, MaskInspect, ObsImportForm } from "types.slint";
 import { VSplitter, HSplitter, TooltipLayer, Hint } from "widgets.slint";
 import { Preview } from "preview.slint";
 import { InspectorPanel } from "inspector.slint";
 import { TopBar, ScenesPanel, SourcesPanel, MixerPanel, StatusBar, TransitionColumn, ProgramView, CanvasTabs } from "panels.slint";
-import { CommandPalette, AddSourceDialog, SetupWizard, SetupDialog, RecoveryPrompt, GameAudioPrompt, Toast, SettingsDialog, LivePanel, ShaderDialog, CanvasSettingsDialog, ShareDialog } from "overlays.slint";
+import { CommandPalette, AddSourceDialog, SetupWizard, SetupDialog, RecoveryPrompt, GameAudioPrompt, Toast, SettingsDialog, LivePanel, ShaderDialog, CanvasSettingsDialog, ShareDialog, ObsImportDialog } from "overlays.slint";
 import { AutomationDialog } from "automation.slint";
 import { StatsDialog } from "stats.slint";
 import { ClipsDialog } from "clips.slint";
@@ -149,6 +149,9 @@ export component AppWindow inherits Window {
     callback setup-action(string);
     callback setup-confirm(string);
     callback setup-cancel();
+    /// Import from OBS (the dialog shows while `obs-import.stage` isn't empty).
+    in property <ObsImportForm> obs-import;
+    callback obs-import-act(string, int);
     callback wizard-cancel();
     in property <string> gpu-info;
     /// This build, shown at the bottom right ("Clutch 0.4.0 beta 1").
@@ -1113,6 +1116,7 @@ export component AppWindow inherits Window {
         toggled(key) => { root.wizard-toggled(key); }
         create => { root.wizard-create(); }
         cancel => { root.wizard-cancel(); main-keys.focus(); }
+        import-obs => { root.obs-import-act("open", 0); }
     }
 
     if root.setup-dialog != "": SetupDialog {
@@ -1125,6 +1129,14 @@ export component AppWindow inherits Window {
             if (root.setup-dialog == "") { main-keys.focus(); }
         }
         cancel => { root.setup-cancel(); main-keys.focus(); }
+    }
+
+    if root.obs-import.stage != "": ObsImportDialog {
+        form: root.obs-import;
+        act(what, v) => {
+            root.obs-import-act(what, v);
+            if (root.obs-import.stage == "") { main-keys.focus(); }
+        }
     }
 
     if root.canvas-form.id != "": CanvasSettingsDialog {

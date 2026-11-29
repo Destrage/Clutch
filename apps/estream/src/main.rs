@@ -17,6 +17,7 @@ mod mask_edit;
 mod mcp_bridge;
 mod montage;
 mod oauth;
+mod obs_import;
 mod overlay;
 mod performance;
 mod presets;

@@ -10,8 +10,9 @@ use crate::settings::{
 use crate::ui::{
     AppWindow, AudioInspect, CanvasBox, CanvasForm, CanvasSize, CanvasTab, ColorPicking,
     DestCanvas, DestinationRow, FilterParamRow, FilterRow, GradientStopRow, Guide, Inspect,
-    InspectorFolds, LayerRow, LiveRow, MediaInspect, MixerStrip, PaletteEntry, Platform, Preset,
-    PropRow, SceneRow, SettingsForm, SetupLine, SourceType, Theme, VideoFilterRow,
+    InspectorFolds, LayerRow, LiveRow, MediaInspect, MixerStrip, ObsImportForm, PaletteEntry,
+    Platform, Preset, PropRow, SceneRow, SettingsForm, SetupLine, SourceType, Theme,
+    VideoFilterRow,
 };
 use estream_core::{BlendMode, BoundsMode, CanvasId, ItemId, Rational, Rgba8, SceneId, SourceId};
 use estream_engine::{
@@ -313,6 +314,8 @@ pub struct App {
     perf_ticked: Vec<bool>,
     /// The graphics card setting Clutch started with (a change applies after a restart).
     gpu_card_started: Option<crate::settings::GraphicsCard>,
+    /// Import from OBS, while its dialog is open.
+    obs_import: Option<ObsImportState>,
     /// The upload speed test in progress, what started it, and the last failure.
     upload_test: Option<(crate::speedtest::Test, UploadFor)>,
     upload_error: Option<String>,
@@ -363,6 +366,20 @@ enum ToastAction {
     UseYouTubeKey(usize, crate::youtube::StreamSetup),
     /// Open a page (the YouTube broadcast Clutch set up).
     OpenUrl(String),
+}
+
+/// Import from OBS: what was found, what is chosen, and the report after importing.
+struct ObsImportState {
+    data: Option<estream_project::import::obs::ObsData>,
+    /// Scene collections (name and file): the ones found, then any chosen file.
+    collections: Vec<(String, PathBuf)>,
+    collection: usize,
+    /// 0: no profile; otherwise 1 + its index in `data.profiles`.
+    profile: usize,
+    key: bool,
+    error: String,
+    /// After importing: the new setup's name and what happened.
+    report: Option<(String, estream_project::import::Report)>,
 }
 
 /// A Discord post that finished: the webhook's name, whether it was the go-live announcement,
@@ -1259,6 +1276,7 @@ impl App {
             perf_ticked: Vec::new(),
             perf_revert: None,
             gpu_card_started,
+            obs_import: None,
             upload_test: None,
             upload_error: None,
             upload_shown: 0,
@@ -2570,6 +2588,7 @@ impl App {
                 w.set_setup_dialog(id.into());
             }
             "duplicate" => self.duplicate_setup(),
+            "import-obs" => self.open_obs_import(),
             _ => {}
         }
     }
@@ -2683,6 +2702,249 @@ impl App {
         }
         self.switch_setup(path, false);
         self.toast(format!("Duplicated as “{name}”"), false);
+    }
+
+    // ---- Import from OBS ----
+
+    /// Opens Import from OBS with the collections and profiles found on this PC.
+    pub fn open_obs_import(&mut self) {
+        if self.stream.is_some() || self.recording.is_some() || self.replay.is_some() {
+            self.toast(
+                "Stop streaming, recording and the replay buffer before you import".into(),
+                true,
+            );
+            return;
+        }
+        let data = estream_project::import::obs::find();
+        let collections = data
+            .as_ref()
+            .map(|d| d.collections.clone())
+            .unwrap_or_default();
+        self.obs_import = Some(ObsImportState {
+            data,
+            collections,
+            collection: 0,
+            profile: 0,
+            key: false,
+            error: String::new(),
+            report: None,
+        });
+        self.refresh_obs_import();
+    }
+
+    fn refresh_obs_import(&self) {
+        let Some(w) = self.window() else { return };
+        let Some(st) = &self.obs_import else {
+            w.set_obs_import(ObsImportForm::default());
+            return;
+        };
+        let strings = |v: Vec<String>| {
+            ModelRc::new(VecModel::from(
+                v.into_iter().map(SharedString::from).collect::<Vec<_>>(),
+            ))
+        };
+        if let Some((name, report)) = &st.report {
+            let line = |n: &estream_project::import::Note| format!("{}: {}", n.what, n.reason);
+            w.set_obs_import(ObsImportForm {
+                stage: "report".into(),
+                title: format!("Imported “{name}”").into(),
+                imported: strings(report.imported.clone()),
+                changed: strings(report.changed.iter().map(line).collect()),
+                skipped: strings(report.skipped.iter().map(line).collect()),
+                ..Default::default()
+            });
+            return;
+        }
+        let found = match &st.data {
+            Some(d) => format!("Found in {}", d.root.display()),
+            None if st.collections.is_empty() => {
+                "No OBS settings were found on this PC. Choose an exported scene collection instead."
+                    .to_owned()
+            }
+            None => String::new(),
+        };
+        let profiles: Vec<(String, PathBuf)> = st
+            .data
+            .as_ref()
+            .map(|d| d.profiles.clone())
+            .unwrap_or_default();
+        let mut profile_names = vec!["Don't import settings".to_owned()];
+        profile_names.extend(profiles.iter().map(|(n, _)| n.clone()));
+        let has_key = st
+            .profile
+            .checked_sub(1)
+            .and_then(|i| profiles.get(i))
+            .and_then(|(_, dir)| estream_project::import::obs::read_profile(dir).ok())
+            .and_then(|p| p.stream)
+            .is_some_and(|s| !s.key.is_empty());
+        w.set_obs_import(ObsImportForm {
+            stage: "form".into(),
+            found: found.into(),
+            collections: strings(st.collections.iter().map(|(n, _)| n.clone()).collect()),
+            collection: st.collection as i32,
+            profiles: strings(profile_names),
+            profile: st.profile as i32,
+            has_key,
+            key: st.key,
+            error: st.error.clone().into(),
+            ..Default::default()
+        });
+    }
+
+    /// A button or choice in Import from OBS.
+    pub fn obs_import_act(&mut self, what: &str, value: i32) {
+        let i = value.max(0) as usize;
+        match what {
+            "open" => return self.open_obs_import(),
+            "close" => self.obs_import = None,
+            "import" => self.run_obs_import(),
+            "file" => {
+                let Some(path) = rfd::FileDialog::new()
+                    .set_title("Choose an OBS scene collection")
+                    .add_filter("Scene collection", &["json"])
+                    .pick_file()
+                else {
+                    return;
+                };
+                if let Some(st) = &mut self.obs_import {
+                    let name = std::fs::read_to_string(&path)
+                        .ok()
+                        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                        .and_then(|v| v.get("name")?.as_str().map(str::to_owned))
+                        .unwrap_or_else(|| {
+                            path.file_stem()
+                                .map(|s| s.to_string_lossy().into_owned())
+                                .unwrap_or_default()
+                        });
+                    st.collections.push((name, path));
+                    st.collection = st.collections.len() - 1;
+                    st.error.clear();
+                }
+            }
+            _ => {
+                if let Some(st) = &mut self.obs_import {
+                    match what {
+                        "collection" => {
+                            st.collection = i.min(st.collections.len().saturating_sub(1))
+                        }
+                        "profile" => {
+                            st.profile = i;
+                            st.key = false;
+                        }
+                        "key" => st.key = value == 1,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        self.refresh_obs_import();
+    }
+
+    /// Imports the chosen collection as a new setup (and the profile's settings), then shows
+    /// the report.
+    fn run_obs_import(&mut self) {
+        use estream_project::import::obs;
+        let Some(st) = &self.obs_import else { return };
+        let fail = |a: &mut Self, e: String| {
+            if let Some(st) = &mut a.obs_import {
+                st.error = e;
+            }
+        };
+        if self.setup_busy().is_some() {
+            return fail(
+                self,
+                "Stop streaming, recording and the replay buffer before you import".into(),
+            );
+        }
+        let Some((name, path)) = st.collections.get(st.collection).cloned() else {
+            return;
+        };
+        let key = st.key;
+        let profile = st
+            .profile
+            .checked_sub(1)
+            .and_then(|i| st.data.as_ref()?.profiles.get(i).cloned());
+        let websocket = st.data.as_ref().and_then(|d| d.websocket);
+        let json = match std::fs::read_to_string(&path) {
+            Ok(j) => j,
+            Err(e) => return fail(self, format!("Couldn't read {}: {e}", path.display())),
+        };
+        let profile = match profile.map(|(_, dir)| obs::read_profile(&dir)).transpose() {
+            Ok(p) => p,
+            Err(e) => return fail(self, e.to_string()),
+        };
+        // The profile's canvas, else the open setup's main one.
+        let canvas = profile.as_ref().and_then(|p| p.canvas).or_else(|| {
+            let snapshot = self.engine.as_ref()?.snapshot();
+            let c = snapshot.canvases.first()?;
+            Some((c.width, c.height, c.fps))
+        });
+        let canvas = canvas.unwrap_or((1920, 1080, Rational::fps(60)));
+        let devices = crate::obs_import::devices();
+        let (project, mut report) = match obs::import_collection(&json, canvas, &devices) {
+            Ok(r) => r,
+            Err(e) => return fail(self, e.to_string()),
+        };
+        let setup = crate::obs_import::setup_name(&name, &self.setup_list());
+        if !self.save_setup() {
+            return fail(self, "Couldn't save the open setup".into());
+        }
+        let target = self.setup_path(&setup);
+        if let Err(e) = persist::save(&target, &project) {
+            return fail(self, format!("Couldn't save “{setup}”: {e}"));
+        }
+        let fps = canvas.2.as_f64();
+        report.imported.insert(
+            0,
+            format!(
+                "Canvas {} × {} at {} fps",
+                canvas.0,
+                canvas.1,
+                if fps.fract().abs() < 0.01 {
+                    format!("{fps:.0}")
+                } else {
+                    format!("{fps:.2}")
+                }
+            ),
+        );
+        if let Some(p) = &profile {
+            let available = |c| {
+                estream_media::encode::available(c)
+                    .into_iter()
+                    .map(|e| e.name)
+                    .collect::<Vec<_>>()
+            };
+            crate::obs_import::apply_profile(&mut self.settings, p, key, &available, &mut report);
+            if let Some((on, port)) = websocket
+                && !self.settings.remote.enabled
+            {
+                self.settings.remote.port = port;
+                if on {
+                    report.changed(
+                        "Remote control (obs-websocket)",
+                        format!(
+                            "port {port} is set; turn it on and set a password in Settings → Remote control"
+                        ),
+                    );
+                }
+            }
+            self.settings.save(&self.paths.settings());
+        }
+        tracing::info!(
+            setup = %setup,
+            changed = report.changed.len(),
+            skipped = report.skipped.len(),
+            "imported from OBS"
+        );
+        // Started from the first-run wizard: the import replaces the setup it was making.
+        self.previous_setup = None;
+        if let Some(w) = self.window() {
+            w.set_wizard_setup_name("".into());
+        }
+        self.switch_setup(target, false);
+        if let Some(st) = &mut self.obs_import {
+            st.report = Some((setup, report));
+        }
     }
 
     fn delete_setup(&mut self) -> Result<(), String> {
@@ -12487,6 +12749,7 @@ impl App {
                 self.refresh_settings_form();
             }
             Action::GoLiveSetup => self.open_golive(),
+            Action::ImportObs => self.open_obs_import(),
             Action::EditStreamDetails => self.edit_details(),
             Action::ShareStream => self.open_share(),
             Action::OpenSettings => {
@@ -13891,6 +14154,8 @@ pub fn install(app: &Shared, w: &AppWindow) -> Vec<slint::Timer> {
     on!(on_setup_pick, |a, i| a.setup_pick(i));
     on!(on_setup_action, |a, id| a.setup_action(&id));
     on!(on_setup_confirm, |a, name| a.setup_confirm(&name));
+    on!(on_obs_import_act, |a, what, value| a
+        .obs_import_act(&what, value));
     on!(on_setup_cancel, |a| a.setup_cancel());
     on!(on_wizard_purpose_changed, |a, i| a
         .wizard_purpose_changed(i));
