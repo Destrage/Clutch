@@ -103,10 +103,11 @@ unsafe impl Sync for Planes {}
 /// The process's GPU frame export for `gpu`, created once. `None` (logged) when the GPU or
 /// driver can't share planes with D3D11.
 pub fn export(gpu: &GpuContext) -> Option<Arc<D3D11Frames>> {
-    type Cache = Mutex<Vec<(wgpu::Device, Option<Arc<D3D11Frames>>)>>;
+    type Cache = Mutex<Vec<(estream_engine::gpu::DeviceKey, Option<Arc<D3D11Frames>>)>>;
     static CACHE: OnceLock<Cache> = OnceLock::new();
     let mut cache = CACHE.get_or_init(Default::default).lock().ok()?;
-    if let Some((_, found)) = cache.iter().find(|(d, _)| *d == gpu.device) {
+    let key = gpu.device_key();
+    if let Some((_, found)) = cache.iter().find(|(d, _)| *d == key) {
         return found.clone();
     }
     crate::init();
@@ -119,7 +120,7 @@ pub fn export(gpu: &GpuContext) -> Option<Arc<D3D11Frames>> {
             None
         }
     };
-    cache.push((gpu.device.clone(), made.clone()));
+    cache.push((key, made.clone()));
     made
 }
 

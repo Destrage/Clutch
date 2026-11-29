@@ -2,6 +2,7 @@
 //! and output format conversion. Everything here stays on the GPU; the only
 //! CPU readback is the explicit [`readback`] helper used by tests and tools.
 
+pub mod adapters;
 mod bridge;
 pub mod compositor;
 pub mod context;
@@ -15,14 +16,15 @@ pub mod transition;
 mod user_shader;
 pub mod yuv;
 
+pub use adapters::{AdapterPick, AutoReason, GpuInfo};
 pub use bridge::PreviewBridge;
 pub use compositor::{
     CANVAS_FORMAT, CanvasRenderer, Compositor, DrawItem, Morph, MorphBorder, MorphEnd,
     upload_texture,
 };
-pub use context::{GpuContext, GpuError, GpuOptions};
+pub use context::{DeviceKey, GpuContext, GpuError, GpuOptions, Selection};
 pub use convert::{
-    ConvertInput, Nv12Target, OutputConverter, PREVIEW_FORMAT, PREVIEW_VIEW_FORMAT,
+    ConvertInput, ConvertScale, Nv12Target, OutputConverter, PREVIEW_FORMAT, PREVIEW_VIEW_FORMAT,
     create_preview_texture, preview_target_view,
 };
 pub use filter::{

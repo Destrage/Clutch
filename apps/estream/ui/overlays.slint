@@ -856,6 +856,29 @@ component SettingRow inherits HorizontalLayout {
     @children
 }
 
+// An output's size and frame rate (scaled on the GPU; the canvas and preview keep theirs).
+component OutputSizeRow inherits SettingRow {
+    in property <string> what;
+    in property <int> size;
+    in property <int> rate;
+    callback size-selected(int);
+    callback rate-selected(int);
+    label: "Size and frame rate";
+    hint: "Lighter on your game. Half applies to canvases of 48 fps or more";
+    Select {
+        label: root.what + " size";
+        options: ["Same as canvas", "720p", "480p"];
+        current-index: root.size;
+        selected(i) => { root.size-selected(i); }
+    }
+    Select {
+        label: root.what + " frame rate";
+        options: ["Canvas frame rate", "Half (60 → 30)"];
+        current-index: root.rate;
+        selected(i) => { root.rate-selected(i); }
+    }
+}
+
 // Editor for the selected streaming destination.
 component DestinationEditor inherits VerticalLayout {
     in property <SettingsForm> form;
@@ -1010,6 +1033,13 @@ component DestinationEditor inherits VerticalLayout {
             selected(i) => { root.set("stream-codec", i); }
         }
     }
+    OutputSizeRow {
+        what: "Stream";
+        size: root.form.stream-size;
+        rate: root.form.stream-rate;
+        size-selected(i) => { root.set("stream-size", i); }
+        rate-selected(i) => { root.set("stream-rate", i); }
+    }
     SettingRow {
         label: "Encoder";
         hint: "Destinations with identical video and audio settings share one encoder";
@@ -1133,10 +1163,19 @@ component ProfileCard inherits Rectangle {
 export component SettingsDialog inherits Modal {
     in property <SettingsForm> form;
     in property <string> remote-status;
+    in property <string> mcp-status;
     /// The page shown: 0 Performance, 1 Stream, 2 Recording, 3 Clips, 4 Virtual camera,
     /// 5 Remote control, 6 Appearance, 7 Updates, 8 About, 9 Audio. The list below sets the order.
     in-out property <int> page;
     property <bool> reveal-password: false;
+    // The performance profiles, lightest first (the order of `Profile::ALL`).
+    property <[{name: string, detail: string}]> profiles: [
+        { name: "Low-end PC", detail: "For older laptops: 720p at 30 fps, a 30 s clip buffer and a calmer preview while live." },
+        { name: "Gaming", detail: "Light on your game: the encoder's fastest setting and a 60 s clip buffer." },
+        { name: "Balanced", detail: "Good quality at little cost to your game, with a 120 s clip buffer." },
+        { name: "Quality", detail: "Best-looking recordings for strong PCs; the encoder works harder." },
+    ];
+    property <bool> profiles-in-one-row: scroller.page-width >= 760px * Theme.grow;
     property <[{icon: image, label: string, id: int}]> pages: [
         { icon: Icons.gauge, label: "Performance", id: 0 },
         { icon: Icons.radio, label: "Stream", id: 1 },
@@ -1229,20 +1268,32 @@ export component SettingsDialog inherits Modal {
                         wrap: word-wrap;
                         width: scroller.page-width - 36px;
                     }
-                    HorizontalLayout {
+                    // Four in a row when there is room, else two rows of two.
+                    if root.profiles-in-one-row: HorizontalLayout {
                         spacing: 10px;
-                        for p[i] in [
-                            { name: "Gaming", detail: "Lightest on your game: the encoder's fastest setting and a 60 s clip buffer." },
-                            { name: "Balanced", detail: "Good quality at little cost to your game, with a 120 s clip buffer." },
-                            { name: "Quality", detail: "Best-looking recordings for strong PCs; the encoder works harder." },
-                        ]: ProfileCard {
+                        for p[i] in root.profiles: ProfileCard {
                             name: p.name;
                             detail: p.detail;
                             current: i == root.form.perf-current;
                             recommended: i == root.form.perf-recommended;
                             pending: i == root.form.perf-pending;
-                            text-width: (scroller.page-width - 36px - 20px) / 3 - 24px;
+                            text-width: (scroller.page-width - 36px - 30px) / 4 - 24px;
                             clicked => { root.set("perf-pick", i); }
+                        }
+                    }
+                    if !root.profiles-in-one-row: VerticalLayout {
+                        spacing: 10px;
+                        for row in 2: HorizontalLayout {
+                            spacing: 10px;
+                            for p[k] in [root.profiles[row * 2], root.profiles[row * 2 + 1]]: ProfileCard {
+                                name: p.name;
+                                detail: p.detail;
+                                current: row * 2 + k == root.form.perf-current;
+                                recommended: row * 2 + k == root.form.perf-recommended;
+                                pending: row * 2 + k == root.form.perf-pending;
+                                text-width: (scroller.page-width - 36px - 10px) / 2 - 24px;
+                                clicked => { root.set("perf-pick", row * 2 + k); }
+                            }
                         }
                     }
                     if root.form.perf-current == -1: Text {
@@ -1278,6 +1329,24 @@ export component SettingsDialog inherits Modal {
                                 clicked => { root.set("perf-optimize", 0); }
                             }
                         }
+                    }
+                    // Only with two or more GPUs (Automatic plus each card).
+                    if root.form.gpu-cards.length > 2: SettingRow {
+                        label: "Graphics card";
+                        hint: root.form.gpu-card-note;
+                        Select {
+                            label: "Graphics card";
+                            options: root.form.gpu-cards;
+                            current-index: root.form.gpu-card;
+                            selected(i) => { root.set("gpu-card", i); }
+                        }
+                    }
+                    if root.form.gpu-cards.length > 2 && root.form.gpu-card-warning != "": Text {
+                        text: root.form.gpu-card-warning;
+                        color: Theme.warn;
+                        font-size: Theme.font-s;
+                        wrap: word-wrap;
+                        width: scroller.page-width - 36px;
                     }
                     HorizontalLayout {
                         spacing: 12px;
@@ -1330,7 +1399,7 @@ export component SettingsDialog inherits Modal {
                             padding: 12px;
                             spacing: 6px;
                             Text {
-                                property <string> name: root.form.perf-pending == 0 ? "Gaming" : root.form.perf-pending == 1 ? "Balanced" : "Quality";
+                                property <string> name: root.form.perf-pending >= 0 ? root.profiles[root.form.perf-pending].name : "";
                                 text: root.form.perf-pending == root.form.perf-recommended
                                     ? "Recommended for this PC: " + self.name
                                     : root.form.perf-changes.length == 0 ? self.name : "Switch to " + self.name + "?";
@@ -1350,15 +1419,57 @@ export component SettingsDialog inherits Modal {
                                 wrap: word-wrap;
                                 width: scroller.page-width - 36px - 24px;
                             }
+                            // Heavier features in this setup; changed only when ticked.
+                            if root.form.perf-suggest.length > 0: Text {
+                                text: "Also lighten (optional):";
+                                color: Theme.text;
+                                font-size: Theme.font-s;
+                            }
+                            for s[i] in root.form.perf-suggest: Rectangle {
+                                property <bool> on: root.form.perf-suggest-on[i];
+                                height: max(row.preferred-height, 26px * Theme.grow);
+                                border-radius: Theme.radius-s;
+                                background: suggest-ta.has-hover ? Theme.hover : transparent;
+                                accessible-role: checkbox;
+                                accessible-label: s;
+                                accessible-checked: self.on;
+                                accessible-action-default => { root.set("perf-suggest", i); }
+                                suggest-ta := TouchArea {
+                                    mouse-cursor: MouseCursor.pointer;
+                                    clicked => { root.set("perf-suggest", i); }
+                                }
+                                row := HorizontalLayout {
+                                    spacing: 8px;
+                                    padding: 2px;
+                                    Rectangle {
+                                        width: 16px * Theme.grow;
+                                        height: self.width;
+                                        y: (parent.height - self.height) / 2;
+                                        border-radius: 4px;
+                                        border-width: on ? 0px : 1px;
+                                        border-color: Theme.border-strong;
+                                        background: on ? Theme.accent : transparent;
+                                        if on: Image { width: 12px * Theme.grow; height: self.width; source: Icons.check; colorize: Theme.on-accent; }
+                                    }
+                                    Text {
+                                        text: s;
+                                        color: Theme.text-muted;
+                                        font-size: Theme.font-s;
+                                        vertical-alignment: center;
+                                        wrap: word-wrap;
+                                        width: scroller.page-width - 36px - 24px - 32px * Theme.grow;
+                                    }
+                                }
+                            }
                             HorizontalLayout {
                                 spacing: 8px;
                                 alignment: end;
                                 Button {
-                                    text: root.form.perf-changes.length == 0 ? "Close" : "Cancel";
+                                    text: root.form.perf-changes.length == 0 && root.form.perf-suggest.length == 0 ? "Close" : "Cancel";
                                     kind: "ghost";
                                     clicked => { root.set("perf-cancel", 0); }
                                 }
-                                if root.form.perf-changes.length > 0: Button {
+                                if root.form.perf-changes.length > 0 || root.form.perf-suggest.length > 0: Button {
                                     text: "Apply";
                                     kind: "primary";
                                     clicked => { root.set("perf-apply", 0); }
@@ -1597,6 +1708,13 @@ export component SettingsDialog inherits Modal {
                         label: "Keyframe interval";
                         NumberField { label: ""; value: root.form.keyframe; minimum: 1; maximum: 10; suffix: "s"; changed(v) => { root.set("keyframe", v); } }
                     }
+                    OutputSizeRow {
+                        what: "Recording";
+                        size: root.form.rec-size;
+                        rate: root.form.rec-rate;
+                        size-selected(i) => { root.set("rec-size", i); }
+                        rate-selected(i) => { root.set("rec-rate", i); }
+                    }
 
                     SectionTitle { text: "AUDIO"; }
                     SettingRow {
@@ -1646,6 +1764,13 @@ export component SettingsDialog inherits Modal {
                     SettingRow {
                         label: "Length";
                         NumberField { label: ""; value: root.form.replay-seconds; minimum: 5; maximum: 300; step: 5; suffix: "s"; changed(v) => { root.set("replay-seconds", v); } }
+                    }
+                    OutputSizeRow {
+                        what: "Replay buffer";
+                        size: root.form.replay-size;
+                        rate: root.form.replay-rate;
+                        size-selected(i) => { root.set("replay-size", i); }
+                        rate-selected(i) => { root.set("replay-rate", i); }
                     }
 
                     SectionTitle { text: "CLIPS"; }
@@ -1879,6 +2004,60 @@ export component SettingsDialog inherits Modal {
                             Button { text: "Generate"; kind: "ghost"; tooltip: "Make a new random password"; clicked => { root.set("remote-generate", 0); } }
                         }
                     }
+
+                    Rectangle { height: 8px; }
+                    SectionTitle { text: "AI ASSISTANTS (MCP)"; }
+                    Text {
+                        text: "Lets AI assistants on this PC, such as Claude or Cursor, read what Clutch is doing and switch scenes, mute sounds, change text, save clips and start recordings for you. Only apps on this PC with the token can connect.";
+                        color: Theme.text-faint;
+                        font-size: Theme.font-s;
+                        wrap: word-wrap;
+                        width: scroller.page-width - 36px;
+                    }
+                    SettingRow {
+                        label: "AI assistants";
+                        hint: root.mcp-status;
+                        HorizontalLayout {
+                            alignment: start;
+                            VerticalLayout {
+                                alignment: center;
+                                Toggle { checked: root.form.mcp-enabled; toggled(v) => { root.set("mcp-enable", v ? 1 : 0); } }
+                            }
+                        }
+                    }
+                    if root.form.mcp-enabled: SettingRow {
+                        label: "Connection";
+                        hint: "Paste it into your assistant's MCP settings. Use the command version for assistants that can only start a program.";
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: start;
+                            Button { text: "Copy connection"; has-icon: true; icon: Icons.copy; clicked => { root.set("mcp-copy-http", 0); } }
+                            Button { text: "Copy as command"; kind: "ghost"; clicked => { root.set("mcp-copy-command", 0); } }
+                        }
+                    }
+                    if root.form.mcp-enabled: SettingRow {
+                        label: "Token";
+                        hint: "Make a new one if the connection was shared by mistake. Assistants set up with the old one stop working until you copy the connection again.";
+                        HorizontalLayout {
+                            alignment: start;
+                            Button { text: "New token"; kind: "ghost"; clicked => { root.set("mcp-regenerate", 0); } }
+                        }
+                    }
+                    if root.form.mcp-enabled: SettingRow {
+                        label: "Port";
+                        NumberField { label: ""; value: root.form.mcp-port; minimum: 1024; maximum: 65535; step: 1; changed(v) => { root.set("mcp-port", v); } committed => { root.set("mcp-apply", 0); } }
+                    }
+                    if root.form.mcp-enabled: SettingRow {
+                        label: "Allow going live and stopping outputs";
+                        hint: "Off: assistants can start a recording, but can't go live, end your stream or stop a recording.";
+                        HorizontalLayout {
+                            alignment: start;
+                            VerticalLayout {
+                                alignment: center;
+                                Toggle { checked: root.form.mcp-allow-outputs; toggled(v) => { root.set("mcp-allow", v ? 1 : 0); } }
+                            }
+                        }
+                    }
                 }
 
                 if root.page == 6: VerticalLayout {
@@ -2018,6 +2197,7 @@ export component SettingsDialog inherits Modal {
                     HorizontalLayout {
                         spacing: 8px;
                         alignment: start;
+                        Button { text: "Take the tour"; kind: "ghost"; clicked => { root.set("about-tour", 0); } }
                         Button { text: "Website"; kind: "ghost"; has-icon: true; icon: Icons.globe; clicked => { root.set("about-open", 0); } }
                         Button { text: "Guide"; kind: "ghost"; clicked => { root.set("about-open", 1); } }
                         Button { text: "What's new"; kind: "ghost"; clicked => { root.set("about-open", 2); } }

@@ -200,6 +200,32 @@ impl From<UiZoom> for u16 {
     }
 }
 
+/// The graphics card the user picked on Settings → Performance, by name and PCI ids.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GraphicsCard {
+    pub name: String,
+    pub vendor: u32,
+    pub device: u32,
+}
+
+impl GraphicsCard {
+    pub fn of(gpu: &estream_gpu::GpuInfo) -> Self {
+        Self {
+            name: gpu.name.clone(),
+            vendor: gpu.vendor,
+            device: gpu.device,
+        }
+    }
+
+    pub fn pick(&self) -> estream_gpu::AdapterPick {
+        estream_gpu::AdapterPick {
+            name: self.name.clone(),
+            vendor: self.vendor,
+            device: self.device,
+        }
+    }
+}
+
 /// A finished upload speed test.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UploadTest {
@@ -294,6 +320,8 @@ pub struct Settings {
     pub text_size: TextSize,
     /// Interface zoom in percent, on top of the OS display scaling.
     pub ui_zoom: UiZoom,
+    /// The guided tour was finished or skipped, so it is not offered again.
+    pub tour_done: bool,
     /// Accent color as `#rrggbb`.
     pub accent: String,
     /// The color picker's recent colors, newest first (`#rrggbb` or `#rrggbbaa`).
@@ -308,6 +336,8 @@ pub struct Settings {
     pub destinations: Vec<DestinationConfig>,
     /// The obs-websocket compatible remote control server.
     pub remote: RemoteSettings,
+    /// AI assistants (Model Context Protocol), on this PC only.
+    pub mcp: McpSettings,
     /// Canvas shown by the virtual camera (`None` = the first canvas).
     pub vcam_canvas: Option<estream_core::CanvasId>,
     /// Clip mode, the clip hotkey, auto-clip and the clip library.
@@ -347,6 +377,11 @@ pub struct Settings {
     /// Hardware encoders take frames on the GPU (default: on). Not in the UI: set it to
     /// `false` in settings.json to force CPU frames when troubleshooting.
     pub gpu_encode: bool,
+    /// The preview's frame rate while live or recording (0 = the canvas rate). Outputs are
+    /// unaffected. Set by the Low-end PC profile.
+    pub preview_live_fps: u32,
+    /// The graphics card Clutch composites on (`None` = Automatic). Applies after a restart.
+    pub graphics_card: Option<GraphicsCard>,
     /// The share message and the Discord webhooks that announce the stream.
     pub share: ShareSettings,
     /// Single-stream settings from before multistream; read once, migrated, never written.
@@ -700,16 +735,54 @@ impl RemoteSettings {
 
     /// A random 16-character password (letters and digits, no look-alikes).
     pub fn generate_password(&mut self) {
-        const CHARS: &[u8] = b"abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-        let mut bytes = [0u8; 16];
-        if getrandom::fill(&mut bytes).is_err() {
-            bytes = std::array::from_fn(|_| fastrand::u8(..));
+        self.set_password(&random_secret(16));
+    }
+}
+
+/// Letters and digits that can't be mistaken for each other, from the OS's random source.
+fn random_secret(len: usize) -> String {
+    const CHARS: &[u8] = b"abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let mut bytes = vec![0u8; len];
+    if getrandom::fill(&mut bytes).is_err() {
+        bytes.iter_mut().for_each(|b| *b = fastrand::u8(..));
+    }
+    bytes
+        .iter()
+        .map(|b| CHARS[*b as usize % CHARS.len()] as char)
+        .collect()
+}
+
+/// The AI assistant endpoint (`http://127.0.0.1:<port>/mcp`), off by default.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct McpSettings {
+    pub enabled: bool,
+    pub port: u16,
+    /// Lets assistants go live, end the stream and stop a recording.
+    pub allow_outputs: bool,
+    /// In memory only; saved encrypted in `token_protected`.
+    #[serde(skip)]
+    pub token: String,
+    pub token_protected: String,
+}
+
+impl Default for McpSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            port: estream_api::mcp::DEFAULT_PORT,
+            allow_outputs: false,
+            token: String::new(),
+            token_protected: String::new(),
         }
-        let password: String = bytes
-            .iter()
-            .map(|b| CHARS[*b as usize % CHARS.len()] as char)
-            .collect();
-        self.set_password(&password);
+    }
+}
+
+impl McpSettings {
+    /// A new token (assistants set up with the old one stop working).
+    pub fn generate_token(&mut self) {
+        self.token = random_secret(32);
+        self.token_protected = crate::secret::protect(&self.token);
     }
 }
 
@@ -749,6 +822,7 @@ impl Default for Settings {
             theme: ThemeMode::Dark,
             text_size: TextSize::Default,
             ui_zoom: UiZoom::default(),
+            tour_done: false,
             accent: DEFAULT_ACCENT.into(),
             recent_colors: Vec::new(),
             window: None,
@@ -759,6 +833,7 @@ impl Default for Settings {
             recording: estream_media::RecordingSettings::default(),
             destinations: Vec::new(),
             remote: RemoteSettings::default(),
+            mcp: McpSettings::default(),
             vcam_canvas: None,
             clips: ClipSettings::default(),
             updates: UpdateSettings::default(),
@@ -778,6 +853,8 @@ impl Default for Settings {
             game_audio: GameAudio::Ask,
             scroll_pan: false,
             gpu_encode: true,
+            preview_live_fps: 0,
+            graphics_card: None,
             share: ShareSettings::default(),
             legacy_stream: None,
             legacy_key: None,
@@ -832,6 +909,7 @@ impl Settings {
             }
         }
         settings.remote.password = crate::secret::unprotect(&settings.remote.password_protected);
+        settings.mcp.token = crate::secret::unprotect(&settings.mcp.token_protected);
         if let Some(t) = &mut settings.twitch {
             t.unprotect();
         }

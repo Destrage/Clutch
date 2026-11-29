@@ -62,9 +62,11 @@ pub fn available(codec: VideoCodec) -> Vec<EncoderInfo> {
     };
     // Missing drivers (e.g. AMF without an AMD GPU) are expected here; keep the log quiet.
     ffmpeg::util::log::set_level(ffmpeg::util::log::Level::Quiet);
+    let hide_hardware = hardware_hidden();
     let found: Vec<EncoderInfo> = CANDIDATES
         .iter()
         .filter(|(_, _, c, _)| *c == codec)
+        .filter(|(.., hardware)| !(hide_hardware && *hardware))
         .filter(|(name, ..)| VideoEncoder::open(name, 1280, 720, Rational::fps(30), &probe).is_ok())
         .map(|&(name, label, codec, hardware)| EncoderInfo {
             name,
@@ -81,6 +83,14 @@ pub fn available(codec: VideoCodec) -> Vec<EncoderInfo> {
     found
 }
 
+/// The display name of an encoder ("Intel QuickSync H.264"), whether or not it opens here.
+pub fn label(name: &str) -> Option<&'static str> {
+    CANDIDATES
+        .iter()
+        .find(|(n, ..)| *n == name)
+        .map(|(_, label, ..)| *label)
+}
+
 /// Resolves `"auto"` (best available) or a named encoder.
 pub fn choose(settings: &RecordingSettings) -> Result<EncoderInfo, MediaError> {
     let list = available(settings.codec);
@@ -94,6 +104,20 @@ pub fn choose(settings: &RecordingSettings) -> Result<EncoderInfo, MediaError> {
             "no {} encoder could be opened",
             settings.codec.label()
         ))
+    })
+}
+
+/// `CLUTCH_SIMULATE_HW` with `no-hw-encoders` (testing a PC without hardware encoders):
+/// only software encoders are offered.
+pub fn hardware_hidden() -> bool {
+    static HIDDEN: OnceLock<bool> = OnceLock::new();
+    *HIDDEN.get_or_init(|| {
+        let hidden = std::env::var("CLUTCH_SIMULATE_HW")
+            .is_ok_and(|v| v.split(',').any(|p| p.trim() == "no-hw-encoders"));
+        if hidden {
+            tracing::warn!("hardware encoders hidden (CLUTCH_SIMULATE_HW)");
+        }
+        hidden
     })
 }
 
@@ -196,6 +220,23 @@ fn takes_nv12(name: &str) -> bool {
 /// Encoders that can take frames on the GPU (D3D11 textures) on this platform.
 pub fn takes_gpu_frames(name: &str) -> bool {
     cfg!(windows) && matches!(family(name), "nvenc" | "amf")
+}
+
+/// The PCI vendor id of the GPU maker whose GPUs run this hardware encoder.
+pub fn vendor(name: &str) -> Option<u32> {
+    // The ids in `estream_gpu::adapters`.
+    match family(name) {
+        "nvenc" => Some(0x10de),
+        "amf" => Some(0x1002),
+        "qsv" => Some(0x8086),
+        _ => None,
+    }
+}
+
+/// Whether this encoder can take frames straight from the compositing GPU (`gpu_vendor`):
+/// an encoder on another GPU gets them through system memory, at output size.
+pub fn takes_gpu_frames_from(name: &str, gpu_vendor: u32) -> bool {
+    takes_gpu_frames(name) && vendor(name) == Some(gpu_vendor)
 }
 
 #[cfg(windows)]
@@ -515,6 +556,17 @@ impl AudioEncoder {
 mod tests {
     use super::*;
     use estream_core::Timestamp;
+
+    #[test]
+    fn encoders_on_another_gpu_take_cpu_frames() {
+        assert_eq!(vendor("h264_qsv"), Some(0x8086));
+        assert_eq!(vendor("libopenh264"), None);
+        let nvidia = 0x10de;
+        assert_eq!(takes_gpu_frames_from("hevc_nvenc", nvidia), cfg!(windows));
+        assert!(!takes_gpu_frames_from("h264_amf", nvidia));
+        assert!(!takes_gpu_frames_from("h264_qsv", nvidia));
+        assert!(!takes_gpu_frames_from("hevc_nvenc", 0x8086));
+    }
 
     /// Silence for missing audio moves the audio after it to the right time.
     #[test]

@@ -52,8 +52,13 @@ pub fn temp_dir(name: &str) -> PathBuf {
 
 /// Engine with a 640x360@30 canvas showing a test pattern and a 1 kHz tone on tracks 1 and 2.
 pub fn engine() -> Engine {
+    engine_with(640, 360, 30)
+}
+
+/// [`engine`] with a canvas of another size and frame rate.
+pub fn engine_with(width: u32, height: u32, fps: u32) -> Engine {
     let engine = Engine::start(
-        Project::new_default(640, 360, Rational::fps(30)),
+        Project::new_default(width, height, Rational::fps(fps)),
         EngineConfig {
             gpu: Some(gpu()),
             ..Default::default()
@@ -64,12 +69,12 @@ pub fn engine() -> Engine {
     let pattern = SourceDef::new(
         "Bars",
         "test_pattern",
-        serde_json::json!({ "width": 640, "height": 360 }),
+        serde_json::json!({ "width": width, "height": height }),
     );
     let mut item = SceneItem::source(pattern.id);
     item.transform = ItemTransform {
         bounds_mode: BoundsMode::Stretch,
-        bounds: [640.0, 360.0].into(),
+        bounds: [width as f32, height as f32].into(),
         bounds_alignment: Alignment::TopLeft,
         ..Default::default()
     };
@@ -180,4 +185,50 @@ pub fn probe(path: &Path) -> Probe {
         stream_durations,
         starts_with_key: starts_with_key.unwrap_or(false),
     }
+}
+
+/// The video stream's packet count and its average frame rate as the file states it.
+pub fn video_frames(path: &Path) -> (usize, f64) {
+    estream_media::init();
+    let mut ictx = ffmpeg::format::input(path).unwrap();
+    let stream = ictx.streams().best(ffmpeg::media::Type::Video).unwrap();
+    let index = stream.index();
+    let rate = stream.avg_frame_rate();
+    let fps = rate.numerator() as f64 / rate.denominator().max(1) as f64;
+    let count = ictx.packets().filter(|(s, _)| s.index() == index).count();
+    (count, fps)
+}
+
+/// Checks that `path`'s video runs at `fps` (within `tolerance`). On CI's software GPU a big
+/// canvas renders only a few frames a second, so the file's average rate means little
+/// there; instead no two frames may be closer than one frame at `fps`.
+pub fn assert_frame_rate(path: &Path, fps: f64, tolerance: f64, what: &str) {
+    let (frames, stated) = video_frames(path);
+    if !shared_runner() {
+        assert!((stated - fps).abs() < tolerance, "{what} fps {stated}");
+        return;
+    }
+    estream_media::init();
+    let mut ictx = ffmpeg::format::input(path).unwrap();
+    let stream = ictx.streams().best(ffmpeg::media::Type::Video).unwrap();
+    let (index, tb) = (stream.index(), stream.time_base());
+    let tb = tb.numerator() as f64 / tb.denominator().max(1) as f64;
+    let mut times: Vec<f64> = ictx
+        .packets()
+        .filter(|(s, _)| s.index() == index)
+        .filter_map(|(_, p)| p.pts())
+        .map(|pts| pts as f64 * tb)
+        .collect();
+    times.sort_by(f64::total_cmp);
+    assert!(times.len() >= 2, "{what}: {frames} frames");
+    let gap = times
+        .windows(2)
+        .map(|w| w[1] - w[0])
+        .fold(f64::INFINITY, f64::min);
+    // Millisecond timestamps (MKV, FLV) round 1/30 s to 33 ms.
+    assert!(
+        gap >= 1.0 / fps - 0.0015,
+        "{what}: frames {:.1} ms apart at {fps} fps",
+        gap * 1000.0
+    );
 }

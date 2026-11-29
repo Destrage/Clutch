@@ -14,6 +14,7 @@ mod interact;
 mod kick;
 mod livechat;
 mod mask_edit;
+mod mcp_bridge;
 mod montage;
 mod oauth;
 mod obs_import;
@@ -29,6 +30,7 @@ mod shell;
 mod speedtest;
 #[cfg(test)]
 mod theme_contrast;
+mod tour;
 mod twitch;
 mod update;
 mod viewers;
@@ -152,6 +154,10 @@ fn keep_desktop_entry() -> std::io::Result<()> {
 }
 
 fn main() -> anyhow::Result<()> {
+    // An MCP server over stdio that relays to the running Clutch: no window, no lock.
+    if std::env::args().any(|a| a == "--mcp-stdio") {
+        std::process::exit(mcp_bridge::run());
+    }
     let paths = Paths::new();
     // Clutch was called eStream up to 0.2: take its settings folder over on the first start.
     let legacy = Paths::legacy_root();
@@ -184,7 +190,11 @@ fn main() -> anyhow::Result<()> {
     }
     // The UI and the engine get a device each where possible, so UI presents and window
     // resizes never wait behind the compositor.
-    let (gpu, engine_gpu) = GpuContext::new_pair(&GpuOptions::default())?;
+    let options = GpuOptions {
+        adapter: settings.graphics_card.as_ref().map(|c| c.pick()),
+        ..Default::default()
+    };
+    let (gpu, engine_gpu) = GpuContext::new_pair(&options)?;
     engine_gpu.raise_scheduling_priority();
     // Slint keeps the device and queue in a thread-local that is dropped during process
     // exit, after wgpu's own thread-locals are gone (which panics in wgpu's lock tracing).

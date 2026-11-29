@@ -1,4 +1,5 @@
 use crate::PreviewBridge;
+use crate::adapters::{AdapterPick, AutoReason, GpuInfo};
 use std::sync::Arc;
 use thiserror::Error;
 
@@ -6,6 +7,8 @@ use thiserror::Error;
 pub enum GpuError {
     #[error("no suitable GPU adapter found: {0}")]
     NoAdapter(#[from] wgpu::RequestAdapterError),
+    #[error("no GPU adapter found")]
+    NoGpu,
     #[error("failed to create GPU device: {0}")]
     Device(#[from] wgpu::RequestDeviceError),
     #[error("GPU readback failed: {0}")]
@@ -16,6 +19,18 @@ pub enum GpuError {
 pub struct GpuOptions {
     /// Use a software adapter (WARP / llvmpipe). Useful for CI without a GPU.
     pub force_software: bool,
+    /// The GPU the user picked (`None` = Automatic, see [`crate::adapters::automatic`]).
+    pub adapter: Option<AdapterPick>,
+}
+
+/// How the GPU in use was chosen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Selection {
+    Automatic(AutoReason),
+    /// The GPU the user picked.
+    Chosen,
+    /// The picked GPU wasn't found; Automatic was used instead.
+    Missing(AutoReason),
 }
 
 /// A GPU device and its queue. Cheap to clone.
@@ -28,58 +43,125 @@ pub struct GpuContext {
     pub info: Arc<wgpu::AdapterInfo>,
     /// On the engine's device when the UI has its own: shares previews with the UI.
     pub bridge: Option<Arc<PreviewBridge>>,
+    /// The GPUs found, and how the one in use was chosen.
+    pub gpus: Arc<Vec<GpuInfo>>,
+    pub selection: Selection,
+}
+
+/// Identifies a context's device for per-device caches. wgpu compares devices by id, and ids
+/// repeat across instances, so the instance is part of the key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceKey(wgpu::Instance, wgpu::Device);
+
+/// Backend sets to try, in order: the platform's native API (DX12 on Windows: needed for
+/// D3D11 capture interop, and avoids third-party Vulkan layers; Vulkan on Linux, then GL for
+/// old drivers), then any backend. `WGPU_BACKEND` in the environment overrides this.
+pub(crate) fn preferred_backends() -> Vec<Option<wgpu::Backends>> {
+    if wgpu::Backends::from_env().is_some() {
+        vec![None]
+    } else if cfg!(windows) {
+        vec![Some(wgpu::Backends::DX12), None]
+    } else if cfg!(target_os = "linux") {
+        vec![Some(wgpu::Backends::VULKAN), Some(wgpu::Backends::GL), None]
+    } else {
+        vec![None]
+    }
+}
+
+pub(crate) fn instance(backends: Option<wgpu::Backends>) -> wgpu::Instance {
+    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+    if let Some(backends) = backends {
+        desc.backends = backends;
+    }
+    wgpu::Instance::new(desc)
 }
 
 impl GpuContext {
+    pub fn device_key(&self) -> DeviceKey {
+        DeviceKey(self.instance.clone(), self.device.clone())
+    }
+
     /// Creates a device without any window surface (headless).
     pub fn new_headless(options: &GpuOptions) -> Result<Self, GpuError> {
         pollster::block_on(Self::new_async(options))
     }
 
     async fn new_async(options: &GpuOptions) -> Result<Self, GpuError> {
-        // Prefer the platform's native API (DX12 on Windows: needed for D3D11 capture
-        // interop, and avoids third-party Vulkan layers; Vulkan on Linux, then GL for old
-        // drivers), then fall back to any backend. `WGPU_BACKEND` in the environment
-        // overrides this.
-        let preferred = if wgpu::Backends::from_env().is_some() {
-            vec![None]
-        } else if cfg!(windows) {
-            vec![Some(wgpu::Backends::DX12), None]
-        } else if cfg!(target_os = "linux") {
-            vec![Some(wgpu::Backends::VULKAN), Some(wgpu::Backends::GL), None]
-        } else {
-            vec![None]
-        };
-        let mut result = None;
-        for backends in preferred {
-            let mut desc = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
-            if let Some(backends) = backends {
-                desc.backends = backends;
+        let mut last_error = None;
+        for backends in preferred_backends() {
+            let instance = instance(backends);
+            if options.force_software {
+                match instance
+                    .request_adapter(&wgpu::RequestAdapterOptions {
+                        force_fallback_adapter: true,
+                        ..Default::default()
+                    })
+                    .await
+                {
+                    Ok(adapter) => {
+                        let gpus = vec![GpuInfo::from_wgpu(&adapter.get_info())];
+                        let selection = Selection::Automatic(AutoReason::Only);
+                        return Self::open(instance, adapter, gpus, selection).await;
+                    }
+                    Err(e) => {
+                        last_error = Some(e);
+                        continue;
+                    }
+                }
             }
-            let instance = wgpu::Instance::new(desc);
-            let adapter = instance
+            let found = crate::adapters::list_on(&instance);
+            let gpus: Vec<GpuInfo> = found.iter().map(|(g, _)| g.clone()).collect();
+            let auto = crate::adapters::automatic(&gpus);
+            let picked = match &options.adapter {
+                Some(pick) => match gpus.iter().position(|g| pick.matches(g)) {
+                    Some(i) => Some((i, Selection::Chosen)),
+                    None => {
+                        tracing::warn!(
+                            name = %pick.name,
+                            "the chosen GPU wasn't found; using Automatic"
+                        );
+                        auto.map(|(i, r)| (i, Selection::Missing(r)))
+                    }
+                },
+                None => auto.map(|(i, r)| (i, Selection::Automatic(r))),
+            };
+            if let Some((i, selection)) = picked {
+                let adapter = found[i].1.clone();
+                match Self::open(instance.clone(), adapter, gpus.clone(), selection).await {
+                    Ok(gpu) => return Ok(gpu),
+                    // A GPU that can't give a device: let wgpu pick, as before.
+                    Err(e) => tracing::warn!(error = %e, gpu = %gpus[i].name, "GPU unusable"),
+                }
+            }
+            match instance
                 .request_adapter(&wgpu::RequestAdapterOptions {
                     power_preference: wgpu::PowerPreference::HighPerformance,
-                    force_fallback_adapter: options.force_software,
-                    compatible_surface: None,
                     ..Default::default()
                 })
-                .await;
-            let ok = adapter.is_ok();
-            result = Some((instance, adapter));
-            if ok {
-                break;
+                .await
+            {
+                Ok(adapter) => {
+                    let selection = Selection::Automatic(AutoReason::HighPerformance);
+                    return Self::open(instance, adapter, gpus, selection).await;
+                }
+                Err(e) => last_error = Some(e),
             }
         }
-        let Some((instance, adapter)) = result else {
-            unreachable!("at least one backend set is tried")
-        };
-        let adapter = adapter?;
+        Err(last_error.map_or(GpuError::NoGpu, GpuError::NoAdapter))
+    }
+
+    async fn open(
+        instance: wgpu::Instance,
+        adapter: wgpu::Adapter,
+        gpus: Vec<GpuInfo>,
+        selection: Selection,
+    ) -> Result<Self, GpuError> {
         let info = adapter.get_info();
         tracing::info!(
             adapter = %info.name,
             backend = ?info.backend,
             driver = %info.driver_info,
+            ?selection,
             "GPU adapter selected"
         );
         let (device, queue) = request_device(&adapter, "estream").await?;
@@ -90,6 +172,8 @@ impl GpuContext {
             queue,
             info: Arc::new(info),
             bridge: None,
+            gpus: Arc::new(gpus),
+            selection,
         })
     }
 

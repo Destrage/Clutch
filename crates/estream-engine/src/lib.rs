@@ -30,7 +30,7 @@ mod watchdog;
 
 pub use command::{CanvasPatch, Change, Command, CommandError, ItemPatch};
 pub use engine::{Engine, EngineConfig, EngineError, Event, Origin, Subscription, VideoTap};
-pub use feed::VideoFrame;
+pub use feed::{FrameFormat, VideoFrame};
 pub use gpu_export::{ExportPlanes, GpuExport, GpuFrame, PlanesHandle};
 pub use properties::{PropKind, Property, PropertySchema, SelectOption};
 pub use source::{
