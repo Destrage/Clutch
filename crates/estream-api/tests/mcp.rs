@@ -1,0 +1,595 @@
+//! The MCP endpoint over real HTTP against a headless engine.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use estream_api::{HealthAlert, Mcp, MediaAction, MediaStatus, Output, OutputStatus, Studio};
+use estream_core::{Rational, SceneId, SourceId};
+use estream_engine::{Engine, EngineConfig};
+use estream_project::{Project, Scene, SceneItem, SourceDef};
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+const TOKEN: &str = "test-token-123";
+const SECRET: &str = "SECRET-STREAM-KEY-987";
+
+struct FakeStudio {
+    engine: Engine,
+    active: [bool; 4],
+    markers: usize,
+}
+
+fn index(o: Output) -> usize {
+    match o {
+        Output::Stream => 0,
+        Output::Record => 1,
+        Output::ReplayBuffer => 2,
+        Output::VirtualCam => 3,
+    }
+}
+
+impl Studio for FakeStudio {
+    fn engine(&self) -> Option<&Engine> {
+        Some(&self.engine)
+    }
+    fn collection_name(&self) -> String {
+        "Apex".into()
+    }
+    fn record_directory(&self) -> PathBuf {
+        PathBuf::from("C:/rec")
+    }
+    fn studio_mode(&self) -> bool {
+        false
+    }
+    fn set_studio_mode(&mut self, _: bool) {}
+    fn preview_scene(&self) -> Option<SceneId> {
+        None
+    }
+    fn set_preview_scene(&mut self, _: SceneId) -> Result<(), String> {
+        Ok(())
+    }
+    fn trigger_studio_transition(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+    fn output_status(&self, output: Output) -> OutputStatus {
+        OutputStatus {
+            active: self.active[index(output)],
+            ..Default::default()
+        }
+    }
+    fn set_output_active(
+        &mut self,
+        output: Output,
+        active: bool,
+    ) -> Result<Option<PathBuf>, String> {
+        self.active[index(output)] = active;
+        Ok((!active && output == Output::Record).then(|| PathBuf::from("C:/rec/out.mkv")))
+    }
+    fn save_replay(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+    fn last_replay(&self) -> Option<PathBuf> {
+        None
+    }
+    fn last_recording(&self) -> Option<PathBuf> {
+        None
+    }
+    fn media_status(&self, _: SourceId) -> Option<MediaStatus> {
+        None
+    }
+    fn media_action(&mut self, _: SourceId, _: MediaAction) -> Result<(), String> {
+        Err("no media".into())
+    }
+    fn media_seek(&mut self, _: SourceId, _: Duration) -> Result<(), String> {
+        Err("no media".into())
+    }
+    fn press_input_button(&mut self, _: SourceId, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn setups(&self) -> Vec<String> {
+        vec!["Apex".into(), "Just chatting".into()]
+    }
+    fn health_alerts(&self) -> Vec<HealthAlert> {
+        vec![HealthAlert {
+            severity: "warning".into(),
+            title: "Frames dropped".into(),
+            detail: "3 of 600".into(),
+            advice: "Use a lighter profile".into(),
+        }]
+    }
+    fn add_marker(&mut self) -> Result<(), String> {
+        if !self.active[1] {
+            return Err("Not recording".into());
+        }
+        self.markers += 1;
+        Ok(())
+    }
+}
+
+/// Scenes "Gameplay" (on air: "Box", "Mic", "Overlay") and "BRB"; a source with a secret in
+/// its settings.
+fn studio() -> FakeStudio {
+    let mut project = Project::new_default(320, 180, Rational::fps(30));
+    project.scenes[0].name = "Gameplay".into();
+    let canvas = project.canvases[0].id;
+    let boxed = SourceDef::new("Box", "color", json!({ "width": 64, "height": 32 }));
+    let mic = SourceDef::new("Mic", "audio_test_tone", json!({}));
+    let overlay = SourceDef::new(
+        "Overlay",
+        "color",
+        json!({ "width": 8, "height": 8, "note": format!("https://alerts.example/?token={SECRET}") }),
+    );
+    for s in [&boxed, &mic, &overlay] {
+        project.scenes[0].items.push(SceneItem::source(s.id));
+    }
+    project.scenes.push(Scene::new("BRB", canvas));
+    project.sources.extend([boxed, mic, overlay]);
+    let engine = Engine::start(
+        project,
+        EngineConfig {
+            video: false,
+            audio: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    FakeStudio {
+        engine,
+        active: [false; 4],
+        markers: 0,
+    }
+}
+
+struct Reply {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: String,
+}
+
+impl Reply {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+    fn json(&self) -> Value {
+        serde_json::from_str(&self.body).unwrap()
+    }
+}
+
+fn http(port: u16, method: &str, headers: &[(&str, &str)], body: &str) -> Reply {
+    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let mut req = format!(
+        "{method} /mcp HTTP/1.1\r\nContent-Length: {}\r\nConnection: close\r\n",
+        body.len()
+    );
+    for (k, v) in headers {
+        req.push_str(&format!("{k}: {v}\r\n"));
+    }
+    req.push_str("\r\n");
+    req.push_str(body);
+    s.write_all(req.as_bytes()).unwrap();
+    let mut r = BufReader::new(s);
+    let mut line = String::new();
+    r.read_line(&mut line).unwrap();
+    let status = line.split_whitespace().nth(1).unwrap().parse().unwrap();
+    let mut headers = Vec::new();
+    loop {
+        let mut h = String::new();
+        r.read_line(&mut h).unwrap();
+        let h = h.trim_end();
+        if h.is_empty() {
+            break;
+        }
+        let (k, v) = h.split_once(':').unwrap();
+        headers.push((k.trim().to_owned(), v.trim().to_owned()));
+    }
+    let mut body = String::new();
+    r.read_to_string(&mut body).unwrap();
+    Reply {
+        status,
+        headers,
+        body,
+    }
+}
+
+/// Sends a request on another thread and ticks the server until it's answered.
+fn rpc(
+    mcp: &mut Mcp,
+    studio: &mut FakeStudio,
+    allow: bool,
+    session: Option<&str>,
+    method: &str,
+    params: Value,
+) -> Reply {
+    let port = mcp.port();
+    let host = format!("127.0.0.1:{port}");
+    let session = session.map(str::to_owned);
+    let body = json!({ "jsonrpc": "2.0", "id": 7, "method": method, "params": params }).to_string();
+    let t = std::thread::spawn(move || {
+        let auth = format!("Bearer {TOKEN}");
+        let mut h = vec![
+            ("Host", host.as_str()),
+            ("Authorization", auth.as_str()),
+            ("Content-Type", "application/json"),
+            ("Accept", "application/json, text/event-stream"),
+        ];
+        if let Some(s) = &session {
+            h.push(("Mcp-Session-Id", s.as_str()));
+        }
+        http(port, "POST", &h, &body)
+    });
+    let start = Instant::now();
+    while !t.is_finished() {
+        mcp.tick(studio, allow);
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(start.elapsed() < Duration::from_secs(10), "no answer");
+    }
+    t.join().unwrap()
+}
+
+fn tool(
+    mcp: &mut Mcp,
+    studio: &mut FakeStudio,
+    allow: bool,
+    session: &str,
+    name: &str,
+    args: Value,
+) -> (bool, String) {
+    let r = rpc(
+        mcp,
+        studio,
+        allow,
+        Some(session),
+        "tools/call",
+        json!({ "name": name, "arguments": args }),
+    );
+    assert_eq!(r.status, 200, "{}", r.body);
+    let v = r.json();
+    let result = &v["result"];
+    (
+        result["isError"].as_bool().unwrap(),
+        result["content"][0]["text"].as_str().unwrap().to_owned(),
+    )
+}
+
+fn connect(mcp: &mut Mcp, studio: &mut FakeStudio) -> String {
+    let r = rpc(
+        mcp,
+        studio,
+        false,
+        None,
+        "initialize",
+        json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "test-client", "version": "1" } }),
+    );
+    assert_eq!(r.status, 200);
+    assert_eq!(r.json()["result"]["protocolVersion"], "2025-06-18");
+    assert_eq!(r.json()["result"]["serverInfo"]["name"], "clutch");
+    r.header("Mcp-Session-Id").unwrap().to_owned()
+}
+
+#[test]
+fn rejects_without_the_token_or_from_elsewhere() {
+    let mcp = Mcp::start(0, TOKEN.into()).unwrap();
+    let port = mcp.port();
+    let host = format!("127.0.0.1:{port}");
+    let body = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+    let none = http(port, "POST", &[("Host", &host)], body);
+    assert_eq!(none.status, 401);
+    let wrong = http(
+        port,
+        "POST",
+        &[("Host", &host), ("Authorization", "Bearer nope")],
+        body,
+    );
+    assert_eq!(wrong.status, 401);
+    let auth = format!("Bearer {TOKEN}");
+    let rebinding = http(
+        port,
+        "POST",
+        &[("Host", "evil.example"), ("Authorization", &auth)],
+        body,
+    );
+    assert_eq!(rebinding.status, 403);
+    let page = http(
+        port,
+        "POST",
+        &[
+            ("Host", &host),
+            ("Authorization", &auth),
+            ("Origin", "https://evil.example"),
+        ],
+        body,
+    );
+    assert_eq!(page.status, 403);
+    let get = http(
+        port,
+        "GET",
+        &[("Host", &host), ("Authorization", &auth)],
+        "",
+    );
+    assert_eq!(get.status, 405);
+    let no_session = http(
+        port,
+        "POST",
+        &[("Host", &host), ("Authorization", &auth)],
+        body,
+    );
+    assert_eq!(no_session.status, 400);
+    let stale = http(
+        port,
+        "POST",
+        &[
+            ("Host", &host),
+            ("Authorization", &auth),
+            ("Mcp-Session-Id", "gone"),
+        ],
+        body,
+    );
+    assert_eq!(stale.status, 404);
+}
+
+#[test]
+fn lists_tools_with_safety_annotations() {
+    let mut s = studio();
+    let mut mcp = Mcp::start(0, TOKEN.into()).unwrap();
+    let session = connect(&mut mcp, &mut s);
+    assert_eq!(mcp.clients(), ["test-client"]);
+    let r = rpc(
+        &mut mcp,
+        &mut s,
+        false,
+        Some(&session),
+        "tools/list",
+        json!({}),
+    );
+    let tools = r.json()["result"]["tools"].as_array().unwrap().clone();
+    let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    for expected in [
+        "get_status",
+        "list_setups",
+        "list_canvases",
+        "list_scenes",
+        "list_sources",
+        "get_stats",
+        "get_health",
+        "switch_scene",
+        "set_source_visible",
+        "set_text",
+        "set_volume",
+        "set_mute",
+        "save_replay",
+        "add_marker",
+        "start_recording",
+        "stop_recording",
+        "start_streaming",
+        "stop_streaming",
+    ] {
+        assert!(names.contains(&expected), "{expected} missing");
+    }
+    let destructive = |n: &str| {
+        tools.iter().find(|t| t["name"] == n).unwrap()["annotations"]["destructiveHint"]
+            .as_bool()
+            .unwrap()
+    };
+    assert!(destructive("start_streaming"));
+    assert!(destructive("stop_streaming"));
+    assert!(destructive("stop_recording"));
+    assert!(!destructive("start_recording"));
+    assert!(!destructive("switch_scene"));
+    // A notification is accepted without a body.
+    let port = mcp.port();
+    let host = format!("127.0.0.1:{port}");
+    let auth = format!("Bearer {TOKEN}");
+    let n = http(
+        port,
+        "POST",
+        &[
+            ("Host", &host),
+            ("Authorization", &auth),
+            ("Mcp-Session-Id", &session),
+        ],
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+    );
+    assert_eq!(n.status, 202);
+}
+
+#[test]
+fn switches_scenes_by_name() {
+    let mut s = studio();
+    let mut mcp = Mcp::start(0, TOKEN.into()).unwrap();
+    let session = connect(&mut mcp, &mut s);
+    let (err, text) = tool(
+        &mut mcp,
+        &mut s,
+        false,
+        &session,
+        "switch_scene",
+        json!({ "scene": "brb" }),
+    );
+    assert!(!err, "{text}");
+    let p = s.engine.snapshot();
+    let brb = p.scenes.iter().find(|x| x.name == "BRB").unwrap().id;
+    assert_eq!(p.canvases[0].active_scene, Some(brb));
+    let (err, text) = tool(
+        &mut mcp,
+        &mut s,
+        false,
+        &session,
+        "switch_scene",
+        json!({ "scene": "Lobby" }),
+    );
+    assert!(err);
+    assert!(text.contains("“Gameplay” and “BRB”"), "{text}");
+}
+
+#[test]
+fn changes_sources_and_sound() {
+    let mut s = studio();
+    let mut mcp = Mcp::start(0, TOKEN.into()).unwrap();
+    let session = connect(&mut mcp, &mut s);
+    let (err, text) = tool(
+        &mut mcp,
+        &mut s,
+        false,
+        &session,
+        "set_source_visible",
+        json!({ "source": "Box", "visible": false }),
+    );
+    assert!(!err, "{text}");
+    let p = s.engine.snapshot();
+    let box_id = p.sources.iter().find(|x| x.name == "Box").unwrap().id;
+    let item = p.scenes[0]
+        .items
+        .iter()
+        .find(|i| matches!(i.content, estream_project::ItemContent::Source { source } if source == box_id))
+        .unwrap();
+    assert!(!item.visible);
+    let (err, _) = tool(
+        &mut mcp,
+        &mut s,
+        false,
+        &session,
+        "set_mute",
+        json!({ "source": "Mic", "muted": true }),
+    );
+    assert!(!err);
+    let (err, _) = tool(
+        &mut mcp,
+        &mut s,
+        false,
+        &session,
+        "set_volume",
+        json!({ "source": "Mic", "volume_db": -6 }),
+    );
+    assert!(!err);
+    let p = s.engine.snapshot();
+    let mic = p.sources.iter().find(|x| x.name == "Mic").unwrap();
+    assert!(mic.audio.muted);
+    assert!((mic.audio.volume_db + 6.0).abs() < 0.01);
+    let (err, text) = tool(
+        &mut mcp,
+        &mut s,
+        false,
+        &session,
+        "set_mute",
+        json!({ "source": "Box", "muted": true }),
+    );
+    assert!(err);
+    assert!(text.contains("has no sound"), "{text}");
+    let (err, text) = tool(
+        &mut mcp,
+        &mut s,
+        false,
+        &session,
+        "set_text",
+        json!({ "source": "Box", "text": "hi" }),
+    );
+    assert!(err);
+    assert!(text.contains("isn't a text source"), "{text}");
+}
+
+#[test]
+fn outputs_need_permission() {
+    let mut s = studio();
+    let mut mcp = Mcp::start(0, TOKEN.into()).unwrap();
+    let session = connect(&mut mcp, &mut s);
+    let (err, text) = tool(
+        &mut mcp,
+        &mut s,
+        false,
+        &session,
+        "start_streaming",
+        json!({}),
+    );
+    assert!(err);
+    assert!(
+        text.contains("Settings → Remote control → AI assistants"),
+        "{text}"
+    );
+    assert!(!s.active[0]);
+    // Starting a recording is allowed; stopping it needs permission.
+    let (err, _) = tool(
+        &mut mcp,
+        &mut s,
+        false,
+        &session,
+        "start_recording",
+        json!({}),
+    );
+    assert!(!err);
+    assert!(s.active[1]);
+    let (err, _) = tool(&mut mcp, &mut s, false, &session, "add_marker", json!({}));
+    assert!(!err);
+    assert_eq!(s.markers, 1);
+    let (err, _) = tool(
+        &mut mcp,
+        &mut s,
+        false,
+        &session,
+        "stop_recording",
+        json!({}),
+    );
+    assert!(err);
+    assert!(s.active[1]);
+    let (err, text) = tool(
+        &mut mcp,
+        &mut s,
+        true,
+        &session,
+        "stop_recording",
+        json!({}),
+    );
+    assert!(!err);
+    assert!(text.contains("out.mkv"));
+    let (err, _) = tool(
+        &mut mcp,
+        &mut s,
+        true,
+        &session,
+        "start_streaming",
+        json!({}),
+    );
+    assert!(!err);
+    assert!(s.active[0]);
+    let (err, text) = tool(&mut mcp, &mut s, true, &session, "save_replay", json!({}));
+    assert!(err);
+    assert!(text.contains("replay buffer isn't running"), "{text}");
+}
+
+#[test]
+fn read_tools_never_return_secrets() {
+    let mut s = studio();
+    let mut mcp = Mcp::start(0, TOKEN.into()).unwrap();
+    let session = connect(&mut mcp, &mut s);
+    for (name, args) in [
+        ("get_status", json!({})),
+        ("list_setups", json!({})),
+        ("list_canvases", json!({})),
+        ("list_scenes", json!({})),
+        ("list_sources", json!({})),
+        ("list_sources", json!({ "scene": "Gameplay" })),
+        ("get_stats", json!({})),
+        ("get_health", json!({})),
+    ] {
+        let (err, text) = tool(&mut mcp, &mut s, false, &session, name, args);
+        assert!(!err, "{name}: {text}");
+        assert!(!text.contains(SECRET), "{name} leaked a secret");
+        assert!(!text.contains(TOKEN), "{name} leaked the token");
+    }
+    let (_, status) = tool(&mut mcp, &mut s, false, &session, "get_status", json!({}));
+    assert!(status.contains("\"setup\": \"Apex\""), "{status}");
+    assert!(status.contains("Frames dropped"));
+    let (_, scene) = tool(
+        &mut mcp,
+        &mut s,
+        false,
+        &session,
+        "list_sources",
+        json!({ "scene": "Gameplay" }),
+    );
+    assert!(scene.contains("\"Overlay\""));
+    assert!(scene.contains("\"muted\""));
+}

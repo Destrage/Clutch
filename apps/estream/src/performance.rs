@@ -2,20 +2,29 @@
 //! streaming cost a game, as named sets, and a recommendation for this PC.
 
 use crate::settings::Settings;
-use estream_media::{Preset, RateControl, VideoCodec, encode};
+use estream_core::SourceId;
+use estream_media::{OutputSize, Preset, RateControl, VideoCodec, encode};
+use estream_project::SourceDef;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Profile {
+    LowEnd,
     Gaming,
     Balanced,
     Quality,
 }
 
 impl Profile {
-    pub const ALL: [Profile; 3] = [Profile::Gaming, Profile::Balanced, Profile::Quality];
+    pub const ALL: [Profile; 4] = [
+        Profile::LowEnd,
+        Profile::Gaming,
+        Profile::Balanced,
+        Profile::Quality,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
+            Profile::LowEnd => "Low-end PC",
             Profile::Gaming => "Gaming",
             Profile::Balanced => "Balanced",
             Profile::Quality => "Quality",
@@ -29,10 +38,55 @@ impl Profile {
     /// The next profile that costs the game less.
     pub fn lighter(self) -> Option<Profile> {
         match self {
-            Profile::Gaming => None,
+            Profile::LowEnd => None,
+            Profile::Gaming => Some(Profile::LowEnd),
             Profile::Balanced => Some(Profile::Gaming),
             Profile::Quality => Some(Profile::Balanced),
         }
+    }
+
+    /// The size and frame rate this profile encodes every output at.
+    pub fn output(self) -> (OutputSize, bool) {
+        match self {
+            Profile::LowEnd => (OutputSize::P720, true),
+            _ => (OutputSize::Canvas, false),
+        }
+    }
+}
+
+/// The variable that makes the hardware probe report another PC, for testing, e.g.
+/// `cores=2,memory=4,no-hw-encoders,igpu`.
+pub const SIMULATE_VAR: &str = "CLUTCH_SIMULATE_HW";
+
+/// Hardware to report instead of this PC's (from [`SIMULATE_VAR`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Simulated {
+    pub cores: Option<usize>,
+    pub memory_gb: Option<f64>,
+    pub no_hw_encoders: bool,
+    /// Report the GPU as integrated.
+    pub igpu: bool,
+}
+
+impl Simulated {
+    pub fn parse(spec: &str) -> Option<Self> {
+        let mut s = Self::default();
+        let mut any = false;
+        for part in spec.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+            any = true;
+            match part.split_once('=') {
+                Some(("cores", v)) => s.cores = v.trim().parse().ok().filter(|n| *n > 0),
+                Some(("memory", v)) => s.memory_gb = v.trim().parse().ok().filter(|g| *g > 0.0),
+                None if part == "no-hw-encoders" => s.no_hw_encoders = true,
+                None if part == "igpu" => s.igpu = true,
+                _ => tracing::warn!(part, "unknown {SIMULATE_VAR} entry"),
+            }
+        }
+        any.then_some(s)
+    }
+
+    pub fn from_env() -> Option<Self> {
+        Self::parse(&std::env::var(SIMULATE_VAR).ok()?)
     }
 }
 
@@ -41,6 +95,8 @@ impl Profile {
 pub struct Hardware {
     /// The GPU's name, as the renderer reports it.
     pub gpu: String,
+    /// The renderer runs on an integrated GPU.
+    pub integrated: bool,
     pub cores: usize,
     pub memory_bytes: Option<u64>,
     /// The hardware H.264 encoder that opens, e.g. "NVIDIA NVENC H.264".
@@ -51,11 +107,14 @@ pub struct Hardware {
     /// the integrated GPU's H.264 and HEVC encoders, which leave the discrete GPU to the game.
     pub igpu_h264: Option<&'static str>,
     pub igpu_hevc: Option<&'static str>,
+    /// Reported from [`SIMULATE_VAR`] instead of probed.
+    pub simulated: bool,
 }
 
 impl Hardware {
-    /// Probes the encoders (opening each once; cached afterwards) and the machine.
-    pub fn probe(gpu: &str, gpus: &[estream_gpu::GpuInfo]) -> Self {
+    /// Probes the encoders (opening each once; cached afterwards) and the machine, or
+    /// reports the simulated PC when [`SIMULATE_VAR`] is set.
+    pub fn probe(gpu: &str, integrated: bool, gpus: &[estream_gpu::GpuInfo]) -> Self {
         let hardware = |codec| encode::available(codec).into_iter().find(|e| e.hardware);
         let igpu = hybrid_igpu(gpus);
         let on_igpu = |codec| {
@@ -65,8 +124,9 @@ impl Hardware {
                 .find(|e| e.hardware && encode::vendor(e.name) == Some(vendor))
                 .map(|e| e.name)
         };
-        Self {
+        let probed = Self {
             gpu: gpu.to_owned(),
+            integrated,
             cores: std::thread::available_parallelism().map_or(1, |n| n.get()),
             memory_bytes: estream_health::system::total_memory(),
             hw_h264: hardware(VideoCodec::H264).map(|e| e.label.to_owned()),
@@ -74,7 +134,34 @@ impl Hardware {
             hw_av1: hardware(VideoCodec::Av1).is_some(),
             igpu_h264: on_igpu(VideoCodec::H264),
             igpu_hevc: on_igpu(VideoCodec::Hevc),
+            simulated: false,
+        };
+        match Simulated::from_env() {
+            Some(sim) => {
+                let hw = probed.simulate(&sim);
+                tracing::warn!(summary = %hw.summary(), "simulated hardware ({SIMULATE_VAR})");
+                hw
+            }
+            None => probed,
         }
+    }
+
+    /// This PC as `sim` describes it.
+    pub fn simulate(mut self, sim: &Simulated) -> Self {
+        if let Some(cores) = sim.cores {
+            self.cores = cores;
+        }
+        if let Some(gb) = sim.memory_gb {
+            self.memory_bytes = Some((gb * 1024.0 * 1024.0 * 1024.0) as u64);
+        }
+        if sim.no_hw_encoders {
+            self.hw_h264 = None;
+            self.hw_hevc = false;
+            self.hw_av1 = false;
+        }
+        self.integrated |= sim.igpu;
+        self.simulated = true;
+        self
     }
 
     fn memory_gb(&self) -> Option<f64> {
@@ -86,8 +173,15 @@ impl Hardware {
     /// cores · 32 GB".
     pub fn summary(&self) -> String {
         let mut parts = Vec::new();
+        if self.simulated {
+            parts.push("Simulated hardware".to_owned());
+        }
         if !self.gpu.is_empty() {
-            parts.push(self.gpu.clone());
+            parts.push(if self.integrated {
+                format!("{} (integrated)", self.gpu)
+            } else {
+                self.gpu.clone()
+            });
         }
         match &self.hw_h264 {
             Some(name) => {
@@ -138,9 +232,17 @@ fn hybrid_igpu(gpus: &[estream_gpu::GpuInfo]) -> Option<u32> {
 
 /// The profile Optimize picks. Quality is never picked automatically: it trades encoder
 /// headroom for picture quality, and the point of optimizing is to leave the game alone.
+///
+/// Low-end PC: no hardware encoder and 4 cores or fewer (the CPU encodes next to the game),
+/// under 8 GB of memory, or only an integrated GPU too old to encode HEVC (its media engine
+/// is a generation or more behind). Other weak PCs get Gaming.
 pub fn recommend(hw: &Hardware) -> Profile {
-    let weak = hw.hw_h264.is_none() || hw.cores < 4 || hw.memory_gb().is_some_and(|gb| gb < 8.0);
-    if weak {
+    let no_hw = hw.hw_h264.is_none();
+    let little_memory = hw.memory_gb().is_some_and(|gb| gb < 8.0);
+    let old_igpu = hw.integrated && !hw.hw_hevc;
+    if (no_hw && hw.cores <= 4) || little_memory || old_igpu {
+        Profile::LowEnd
+    } else if no_hw || hw.cores < 4 {
         Profile::Gaming
     } else {
         Profile::Balanced
@@ -224,6 +326,16 @@ pub fn fit_to_sent(sent_kbps: f64, current_kbps: u32, audio_kbps: u32) -> Option
     (kbps < current_kbps).then_some(kbps)
 }
 
+/// A destination's settings a profile covers.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StreamCovered {
+    pub encoder: String,
+    pub preset: Preset,
+    pub kbps: u32,
+    pub size: OutputSize,
+    pub half_fps: bool,
+}
+
 /// The settings a profile covers, as they are now or as a profile would set them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Covered {
@@ -232,10 +344,18 @@ pub struct Covered {
     pub rec_rate: RateControl,
     pub rec_quality: u32,
     pub rec_preset: Preset,
+    pub rec_size: OutputSize,
+    pub rec_half_fps: bool,
+    pub replay_size: OutputSize,
+    pub replay_half_fps: bool,
     pub clip_buffer: u32,
-    /// Each destination's encoder, preset and bitrate.
-    pub streams: Vec<(String, Preset, u32)>,
+    /// The preview's frame rate while live or recording (0 = the canvas rate).
+    pub preview_live_fps: u32,
+    pub streams: Vec<StreamCovered>,
 }
+
+/// The Low-end PC profile draws the preview at this rate while live or recording.
+pub const LOW_END_PREVIEW_FPS: u32 = 15;
 
 impl Covered {
     pub fn read(s: &Settings) -> Self {
@@ -246,16 +366,21 @@ impl Covered {
             rec_rate: r.rate_control,
             rec_quality: r.quality,
             rec_preset: r.preset,
+            rec_size: r.size,
+            rec_half_fps: r.half_fps,
+            replay_size: r.replay_size,
+            replay_half_fps: r.replay_half_fps,
             clip_buffer: s.clips.buffer_seconds,
+            preview_live_fps: s.preview_live_fps,
             streams: s
                 .destinations
                 .iter()
-                .map(|d| {
-                    (
-                        d.stream.encoder.clone(),
-                        d.stream.preset,
-                        d.stream.bitrate_kbps,
-                    )
+                .map(|d| StreamCovered {
+                    encoder: d.stream.encoder.clone(),
+                    preset: d.stream.preset,
+                    kbps: d.stream.bitrate_kbps,
+                    size: d.stream.size,
+                    half_fps: d.stream.half_fps,
                 })
                 .collect(),
         }
@@ -268,22 +393,33 @@ impl Covered {
         r.rate_control = self.rec_rate;
         r.quality = self.rec_quality;
         r.preset = self.rec_preset;
+        r.size = self.rec_size;
+        r.half_fps = self.rec_half_fps;
+        r.replay_size = self.replay_size;
+        r.replay_half_fps = self.replay_half_fps;
         s.clips.buffer_seconds = self.clip_buffer;
-        for (d, (encoder, preset, kbps)) in s.destinations.iter_mut().zip(&self.streams) {
-            d.stream.encoder = encoder.clone();
-            d.stream.preset = *preset;
-            d.stream.bitrate_kbps = *kbps;
+        s.preview_live_fps = self.preview_live_fps;
+        for (d, c) in s.destinations.iter_mut().zip(&self.streams) {
+            d.stream.encoder = c.encoder.clone();
+            d.stream.preset = c.preset;
+            d.stream.bitrate_kbps = c.kbps;
+            d.stream.size = c.size;
+            d.stream.half_fps = c.half_fps;
         }
     }
 
     /// `profile` applied over `self`. `bitrates` holds each destination's recommended bitrate
-    /// (`None` keeps the current one, e.g. for a custom server).
+    /// at the profile's output size (`None` keeps the current one, e.g. for a custom server).
     pub fn with_profile(&self, profile: Profile, hw: &Hardware, bitrates: &[Option<u32>]) -> Self {
+        // Low-end PC uses the fastest preset too; its savings come from encoding 720p at
+        // half the fps, which also suits the software encoder (it has no presets).
         let (quality, preset, buffer) = match profile {
+            Profile::LowEnd => (23, Preset::Performance, 30),
             Profile::Gaming => (23, Preset::Performance, 60),
             Profile::Balanced => (20, Preset::Balanced, 120),
             Profile::Quality => (18, Preset::Quality, 120),
         };
+        let (size, half_fps) = profile.output();
         // HEVC records smaller files at the same quality, when the GPU encodes it.
         let codec = if profile == Profile::Quality && hw.hw_hevc {
             VideoCodec::Hevc
@@ -304,14 +440,26 @@ impl Covered {
             rec_rate: RateControl::ConstantQuality,
             rec_quality: quality,
             rec_preset: preset,
-            clip_buffer: if small_memory { 60 } else { buffer },
+            rec_size: size,
+            rec_half_fps: half_fps,
+            replay_size: size,
+            replay_half_fps: half_fps,
+            clip_buffer: if small_memory { buffer.min(60) } else { buffer },
+            preview_live_fps: if profile == Profile::LowEnd {
+                LOW_END_PREVIEW_FPS
+            } else {
+                0
+            },
             streams: self
                 .streams
                 .iter()
                 .enumerate()
-                .map(|(i, (_, _, kbps))| {
-                    let kbps = bitrates.get(i).copied().flatten().unwrap_or(*kbps);
-                    (stream_encoder.to_owned(), preset, kbps)
+                .map(|(i, c)| StreamCovered {
+                    encoder: stream_encoder.to_owned(),
+                    preset,
+                    kbps: bitrates.get(i).copied().flatten().unwrap_or(c.kbps),
+                    size,
+                    half_fps,
                 })
                 .collect(),
         }
@@ -324,13 +472,15 @@ impl Covered {
             // Before the probe finishes, Quality's codec isn't known; HEVC counts too.
             let codec = self.rec_codec == t.rec_codec
                 || (*p == Profile::Quality && self.rec_codec == VideoCodec::Hevc);
-            // Little memory shortens every profile's buffer to 60 s.
-            let buffer = self.clip_buffer == t.clip_buffer || self.clip_buffer == 60;
-            let streams = self
-                .streams
-                .iter()
-                .zip(&t.streams)
-                .all(|(a, b)| a.0 == b.0 && a.1 == b.1);
+            // Little memory shortens the longer buffers to 60 s.
+            let buffer = self.clip_buffer == t.clip_buffer
+                || (*p != Profile::LowEnd && self.clip_buffer == 60);
+            let streams = self.streams.iter().zip(&t.streams).all(|(a, b)| {
+                a.encoder == b.encoder
+                    && a.preset == b.preset
+                    && a.size == b.size
+                    && a.half_fps == b.half_fps
+            });
             codec
                 && buffer
                 && streams
@@ -338,6 +488,11 @@ impl Covered {
                 && self.rec_rate == t.rec_rate
                 && self.rec_quality == t.rec_quality
                 && self.rec_preset == t.rec_preset
+                && self.rec_size == t.rec_size
+                && self.rec_half_fps == t.rec_half_fps
+                && self.replay_size == t.replay_size
+                && self.replay_half_fps == t.replay_half_fps
+                && self.preview_live_fps == t.preview_live_fps
         })
     }
 
@@ -376,35 +531,183 @@ impl Covered {
             preset_label(to.rec_preset),
         );
         line(
+            "Recording size",
+            self.rec_size.label().into(),
+            to.rec_size.label().into(),
+        );
+        line(
+            "Recording frame rate",
+            fps_label(self.rec_half_fps),
+            fps_label(to.rec_half_fps),
+        );
+        line(
+            "Replay buffer size",
+            self.replay_size.label().into(),
+            to.replay_size.label().into(),
+        );
+        line(
+            "Replay buffer frame rate",
+            fps_label(self.replay_half_fps),
+            fps_label(to.replay_half_fps),
+        );
+        line(
             "Clip buffer",
             format!("{} s", self.clip_buffer),
             format!("{} s", to.clip_buffer),
+        );
+        line(
+            "Preview while live or recording",
+            preview_label(self.preview_live_fps),
+            preview_label(to.preview_live_fps),
         );
         for (i, (a, b)) in self.streams.iter().zip(&to.streams).enumerate() {
             let name = names.get(i).map_or("Stream", String::as_str);
             line(
                 &format!("{name} encoder"),
-                encoder_label(&a.0),
-                encoder_label(&b.0),
+                encoder_label(&a.encoder),
+                encoder_label(&b.encoder),
             );
             line(
                 &format!("{name} preset"),
-                preset_label(a.1),
-                preset_label(b.1),
+                preset_label(a.preset),
+                preset_label(b.preset),
             );
-            if a.2 != b.2 {
+            line(
+                &format!("{name} size"),
+                a.size.label().into(),
+                b.size.label().into(),
+            );
+            line(
+                &format!("{name} frame rate"),
+                fps_label(a.half_fps),
+                fps_label(b.half_fps),
+            );
+            if a.kbps != b.kbps {
                 line(
                     &format!("{name} bitrate"),
-                    format!("{} kbps", a.2),
+                    format!("{} kbps", a.kbps),
                     match notes.get(i).copied().flatten() {
-                        Some(note) => format!("{} kbps ({note})", b.2),
-                        None => format!("{} kbps", b.2),
+                        Some(note) => format!("{} kbps ({note})", b.kbps),
+                        None => format!("{} kbps", b.kbps),
                     },
                 );
             }
         }
         out
     }
+}
+
+fn fps_label(half: bool) -> String {
+    if half { "Half" } else { "Canvas frame rate" }.to_owned()
+}
+
+fn preview_label(fps: u32) -> String {
+    if fps == 0 {
+        "Canvas frame rate".to_owned()
+    } else {
+        format!("{fps} fps")
+    }
+}
+
+/// A heavier feature in the current setup that the Low-end PC profile offers to lighten.
+/// Never applied without the user ticking it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Suggestion {
+    /// Strong noise suppression (a neural model) on these sources → Light.
+    LightNoise(Vec<(SourceId, String)>),
+    /// Browser sources drawing above 30 fps → 30.
+    BrowserFps(Vec<(SourceId, String)>),
+}
+
+/// Browser sources above this frame rate are suggested to come down to it.
+pub const BROWSER_FPS: i64 = 30;
+
+impl Suggestion {
+    pub fn text(&self) -> String {
+        let (what, list) = match self {
+            Suggestion::LightNoise(s) => ("Strong noise suppression → Light", s),
+            Suggestion::BrowserFps(s) => ("Browser sources at 30 fps", s),
+        };
+        let names: Vec<&str> = list.iter().map(|(_, n)| n.as_str()).collect();
+        format!("{what} ({})", names.join(", "))
+    }
+
+    /// The commands that make the change.
+    pub fn commands(&self, sources: &[SourceDef]) -> Vec<estream_engine::Command> {
+        use estream_engine::Command;
+        use estream_engine::audio_engine::filters::NOISE_LIGHT;
+        let find = |id: &SourceId| sources.iter().find(|s| s.id == *id);
+        match self {
+            Suggestion::LightNoise(list) => list
+                .iter()
+                .filter_map(|(id, _)| find(id))
+                .map(|s| {
+                    let mut audio = s.audio.clone();
+                    for f in audio
+                        .filters
+                        .iter_mut()
+                        .filter(|f| f.kind == "noise_suppression")
+                    {
+                        if !f.settings.is_object() {
+                            f.settings = serde_json::json!({});
+                        }
+                        f.settings["strength"] = serde_json::json!(NOISE_LIGHT);
+                    }
+                    Command::UpdateSourceAudio {
+                        source: s.id,
+                        audio,
+                    }
+                })
+                .collect(),
+            Suggestion::BrowserFps(list) => list
+                .iter()
+                .filter_map(|(id, _)| find(id))
+                .map(|s| {
+                    let mut settings = s.settings.clone();
+                    if !settings.is_object() {
+                        settings = serde_json::json!({});
+                    }
+                    settings["fps"] = serde_json::json!(BROWSER_FPS);
+                    Command::SetSourceSettings {
+                        source: s.id,
+                        settings,
+                    }
+                })
+                .collect(),
+        }
+    }
+}
+
+/// What in `sources` the Low-end PC profile offers to lighten.
+pub fn suggestions(sources: &[SourceDef]) -> Vec<Suggestion> {
+    use estream_engine::audio_engine::filters::NOISE_STRONG;
+    let strong: Vec<(SourceId, String)> = sources
+        .iter()
+        .filter(|s| {
+            s.audio.filters.iter().any(|f| {
+                f.enabled
+                    && f.kind == "noise_suppression"
+                    && f.settings["strength"].as_f64().unwrap_or(0.0) >= NOISE_STRONG as f64
+            })
+        })
+        .map(|s| (s.id, s.name.clone()))
+        .collect();
+    // A browser source without a saved rate draws at its default (30).
+    let fast: Vec<(SourceId, String)> = sources
+        .iter()
+        .filter(|s| {
+            s.kind == "browser" && s.settings["fps"].as_i64().is_some_and(|f| f > BROWSER_FPS)
+        })
+        .map(|s| (s.id, s.name.clone()))
+        .collect();
+    let mut out = Vec::new();
+    if !strong.is_empty() {
+        out.push(Suggestion::LightNoise(strong));
+    }
+    if !fast.is_empty() {
+        out.push(Suggestion::BrowserFps(fast));
+    }
+    out
 }
 
 fn encoder_label(name: &str) -> String {
@@ -445,8 +748,18 @@ mod tests {
             hw_h264: hw_encoder.then(|| "NVIDIA NVENC H.264".to_owned()),
             hw_hevc: hw_encoder,
             hw_av1: hw_encoder,
-            igpu_h264: None,
-            igpu_hevc: None,
+            ..Default::default()
+        }
+    }
+
+    /// An integrated GPU whose media engine encodes H.264 but not HEVC (older Intel UHD).
+    fn old_laptop(cores: usize, gb: u64) -> Hardware {
+        Hardware {
+            integrated: true,
+            hw_h264: Some("Intel QuickSync H.264".into()),
+            hw_hevc: false,
+            hw_av1: false,
+            ..pc(true, cores, gb)
         }
     }
 
@@ -457,8 +770,22 @@ mod tests {
             rec_rate: RateControl::Cbr,
             rec_quality: 22,
             rec_preset: Preset::Balanced,
+            rec_size: OutputSize::Canvas,
+            rec_half_fps: false,
+            replay_size: OutputSize::Canvas,
+            replay_half_fps: false,
             clip_buffer: 120,
-            streams: vec![("auto".into(), Preset::Balanced, 6000); streams],
+            preview_live_fps: 0,
+            streams: vec![
+                StreamCovered {
+                    encoder: "auto".into(),
+                    preset: Preset::Balanced,
+                    kbps: 6000,
+                    size: OutputSize::Canvas,
+                    half_fps: false,
+                };
+                streams
+            ],
         }
     }
 
@@ -467,9 +794,177 @@ mod tests {
         assert_eq!(recommend(&pc(true, 16, 32)), Profile::Balanced);
         assert_eq!(recommend(&pc(false, 16, 32)), Profile::Gaming);
         assert_eq!(recommend(&pc(true, 2, 32)), Profile::Gaming);
-        assert_eq!(recommend(&pc(true, 8, 4)), Profile::Gaming);
         assert!(pc(false, 8, 16).warning().is_some());
         assert!(pc(true, 8, 16).warning().is_none());
+    }
+
+    #[test]
+    fn no_hardware_encoder_and_few_cores_is_low_end() {
+        assert_eq!(recommend(&pc(false, 4, 16)), Profile::LowEnd);
+        assert_eq!(recommend(&pc(false, 2, 16)), Profile::LowEnd);
+        // More cores can carry the software encoder at Gaming.
+        assert_eq!(recommend(&pc(false, 6, 16)), Profile::Gaming);
+    }
+
+    #[test]
+    fn little_memory_is_low_end() {
+        assert_eq!(recommend(&pc(true, 8, 4)), Profile::LowEnd);
+        assert_eq!(recommend(&pc(true, 16, 6)), Profile::LowEnd);
+        assert_eq!(recommend(&pc(true, 8, 8)), Profile::Balanced);
+    }
+
+    #[test]
+    fn old_integrated_gpu_is_low_end() {
+        // The spec's old laptop: 4 cores, 8 GB, only an integrated GPU without HEVC.
+        assert_eq!(recommend(&old_laptop(4, 8)), Profile::LowEnd);
+        // A current integrated GPU (HEVC encode) on a decent laptop isn't.
+        let current = Hardware {
+            hw_hevc: true,
+            ..old_laptop(8, 16)
+        };
+        assert_eq!(recommend(&current), Profile::Balanced);
+        // A discrete GPU without HEVC isn't held back by the integrated rule.
+        let discrete = Hardware {
+            integrated: false,
+            ..old_laptop(8, 16)
+        };
+        assert_eq!(recommend(&discrete), Profile::Balanced);
+    }
+
+    #[test]
+    fn low_end_is_lighter_than_gaming() {
+        let hw = pc(true, 16, 32);
+        let l = covered(1).with_profile(Profile::LowEnd, &hw, &[]);
+        let g = covered(1).with_profile(Profile::Gaming, &hw, &[]);
+        assert_eq!((l.rec_size, l.rec_half_fps), (OutputSize::P720, true));
+        assert_eq!((l.replay_size, l.replay_half_fps), (OutputSize::P720, true));
+        assert_eq!(
+            (l.streams[0].size, l.streams[0].half_fps),
+            (OutputSize::P720, true)
+        );
+        assert_eq!(l.clip_buffer, 30);
+        assert_eq!(l.preview_live_fps, LOW_END_PREVIEW_FPS);
+        assert_eq!(l.rec_preset, Preset::Performance);
+        assert_eq!((g.rec_size, g.preview_live_fps), (OutputSize::Canvas, 0));
+        assert_eq!(Profile::Gaming.lighter(), Some(Profile::LowEnd));
+        assert_eq!(Profile::LowEnd.lighter(), None);
+    }
+
+    #[test]
+    fn hand_changed_sizes_are_custom() {
+        let hw = pc(true, 16, 32);
+        let mut gaming = covered(1).with_profile(Profile::Gaming, &hw, &[]);
+        assert_eq!(gaming.profile(&hw), Some(Profile::Gaming));
+        gaming.streams[0].size = OutputSize::P480;
+        assert_eq!(gaming.profile(&hw), None);
+        let mut low = covered(1).with_profile(Profile::LowEnd, &hw, &[]);
+        low.preview_live_fps = 0;
+        assert_eq!(low.profile(&hw), None);
+    }
+
+    #[test]
+    fn low_end_lists_the_size_and_preview_changes() {
+        let hw = pc(true, 16, 32);
+        let now = covered(1);
+        let to = now.with_profile(Profile::LowEnd, &hw, &[Some(3_000)]);
+        let lines = now.changes(&to, &["Twitch".into()], &[]);
+        for expected in [
+            "Recording size: Same as canvas → 720p",
+            "Recording frame rate: Canvas frame rate → Half",
+            "Preview while live or recording: Canvas frame rate → 15 fps",
+            "Twitch size: Same as canvas → 720p",
+            "Twitch bitrate: 6000 kbps → 3000 kbps",
+            "Clip buffer: 120 s → 30 s",
+        ] {
+            assert!(
+                lines.contains(&expected.to_owned()),
+                "{expected}: {lines:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn simulated_hardware_overrides_the_probe() {
+        let sim = Simulated::parse("cores=2, memory=4,no-hw-encoders,igpu").unwrap();
+        assert_eq!(sim.cores, Some(2));
+        assert_eq!(sim.memory_gb, Some(4.0));
+        assert!(sim.no_hw_encoders && sim.igpu);
+        let hw = pc(true, 16, 32).simulate(&sim);
+        assert_eq!(hw.cores, 2);
+        assert!(hw.hw_h264.is_none() && !hw.hw_hevc && hw.integrated && hw.simulated);
+        assert!(
+            hw.summary().starts_with("Simulated hardware"),
+            "{}",
+            hw.summary()
+        );
+        assert_eq!(recommend(&hw), Profile::LowEnd);
+        assert_eq!(Simulated::parse(""), None);
+        // Only what is given changes.
+        let hw = pc(true, 16, 32).simulate(&Simulated::parse("memory=6").unwrap());
+        assert_eq!((hw.cores, hw.hw_hevc), (16, true));
+    }
+
+    fn source(name: &str, kind: &str, settings: serde_json::Value) -> SourceDef {
+        SourceDef::new(name, kind, settings)
+    }
+
+    fn with_noise(name: &str, strength: f32) -> SourceDef {
+        let mut s = source(name, "audio_input", serde_json::json!({}));
+        s.audio.filters.push(estream_project::FilterDef {
+            id: "ns".into(),
+            kind: "noise_suppression".into(),
+            enabled: true,
+            settings: serde_json::json!({ "strength": strength, "amount": 100.0 }),
+        });
+        s
+    }
+
+    #[test]
+    fn suggestions_list_only_heavy_features() {
+        use estream_engine::audio_engine::filters::{NOISE_LIGHT, NOISE_STRONG};
+        let sources = vec![
+            with_noise("Mic", NOISE_STRONG),
+            with_noise("Desk mic", NOISE_LIGHT),
+            source("Alerts", "browser", serde_json::json!({ "fps": 60 })),
+            source("Chat", "browser", serde_json::json!({ "fps": 30 })),
+            source("Old", "browser", serde_json::json!({})),
+        ];
+        let list = suggestions(&sources);
+        assert_eq!(list.len(), 2, "{list:?}");
+        assert_eq!(list[0].text(), "Strong noise suppression → Light (Mic)");
+        assert_eq!(list[1].text(), "Browser sources at 30 fps (Alerts)");
+        assert!(suggestions(&sources[1..2]).is_empty());
+    }
+
+    #[test]
+    fn suggestions_change_only_what_they_name() {
+        use estream_engine::Command;
+        use estream_engine::audio_engine::filters::{NOISE_LIGHT, NOISE_STRONG};
+        let sources = vec![
+            with_noise("Mic", NOISE_STRONG),
+            source(
+                "Alerts",
+                "browser",
+                serde_json::json!({ "fps": 60, "url": "https://example.com" }),
+            ),
+        ];
+        let list = suggestions(&sources);
+        match list[0].commands(&sources).as_slice() {
+            [Command::UpdateSourceAudio { source, audio }] => {
+                assert_eq!(*source, sources[0].id);
+                let s = &audio.filters[0].settings;
+                assert_eq!(s["strength"].as_f64(), Some(NOISE_LIGHT as f64));
+                assert_eq!(s["amount"].as_f64(), Some(100.0), "other settings kept");
+            }
+            other => panic!("{other:?}"),
+        }
+        match list[1].commands(&sources).as_slice() {
+            [Command::SetSourceSettings { settings, .. }] => {
+                assert_eq!(settings["fps"].as_i64(), Some(30));
+                assert_eq!(settings["url"].as_str(), Some("https://example.com"));
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]
@@ -507,8 +1002,8 @@ mod tests {
     fn bitrates_follow_the_platform_or_stay() {
         let hw = pc(true, 16, 32);
         let t = covered(2).with_profile(Profile::Balanced, &hw, &[Some(8000), None]);
-        assert_eq!(t.streams[0].2, 8000);
-        assert_eq!(t.streams[1].2, 6000);
+        assert_eq!(t.streams[0].kbps, 8000);
+        assert_eq!(t.streams[1].kbps, 6000);
     }
 
     #[test]
@@ -662,7 +1157,7 @@ mod tests {
         };
         let t = covered(1).with_profile(Profile::Gaming, &hw, &[]);
         assert_eq!(t.rec_encoder, "h264_qsv");
-        assert_eq!(t.streams[0].0, "h264_qsv");
+        assert_eq!(t.streams[0].encoder, "h264_qsv");
         let q = covered(1).with_profile(Profile::Quality, &hw, &[]);
         assert_eq!(q.rec_encoder, "hevc_qsv");
         let lines = covered(1).changes(&t, &["Twitch".into()], &[None]);

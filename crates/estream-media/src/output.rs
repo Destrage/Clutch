@@ -151,7 +151,13 @@ impl Session {
         let canvas = resolve_canvas(engine, settings.canvas)
             .and_then(|id| snapshot.canvas(id))
             .ok_or_else(|| MediaError::Engine("there is no canvas to record".into()))?;
-        let fps = canvas.fps;
+        // Half fps keeps every other canvas frame, so frames stay on the engine clock.
+        let format = settings.size.format(settings.half_fps, canvas.fps.as_f64());
+        let fps = if format.step == 2 {
+            Rational::new(canvas.fps.num, canvas.fps.den.saturating_mul(2))
+        } else {
+            canvas.fps
+        };
         // Pick the encoder up front so problems are reported immediately.
         let encoder = encode::choose(settings)?;
         let stats = Arc::new(OutputStats::default());
@@ -191,14 +197,18 @@ impl Session {
                 "the encoder is on another GPU: frames go through system memory"
             );
         }
-        let (consumer, gpu_frames) = if on_gpu {
-            engine.video_tap().add_gpu(canvas.id, video_tx)
-        } else {
-            (
-                engine.add_video_consumer(canvas.id, video_tx),
-                Arc::new(AtomicBool::new(false)),
-            )
-        };
+        let (consumer, gpu_frames) = engine
+            .video_tap()
+            .add_consumer(canvas.id, video_tx, on_gpu, format);
+        let (w, h) = format.size(canvas.width, canvas.height);
+        if (w, h) != (canvas.width, canvas.height) || format.step == 2 {
+            tracing::info!(
+                width = w,
+                height = h,
+                fps = fps.num as f64 / fps.den.max(1) as f64,
+                "output scaled from the canvas"
+            );
+        }
         // The mix of this output's canvas: only what that canvas shows.
         engine.add_track_sink(
             canvas.id,
@@ -848,7 +858,7 @@ pub struct ReplayBuffer {
 
 impl ReplayBuffer {
     pub fn start(engine: &Engine, settings: &RecordingSettings) -> Result<Self, MediaError> {
-        let session = Session::start(engine, settings, Kind::Replay)?;
+        let session = Session::start(engine, &settings.for_replay(), Kind::Replay)?;
         Ok(Self { session })
     }
 

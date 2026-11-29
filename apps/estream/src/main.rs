@@ -14,6 +14,7 @@ mod interact;
 mod kick;
 mod livechat;
 mod mask_edit;
+mod mcp_bridge;
 mod montage;
 mod oauth;
 mod overlay;
@@ -28,6 +29,7 @@ mod shell;
 mod speedtest;
 #[cfg(test)]
 mod theme_contrast;
+mod tour;
 mod twitch;
 mod update;
 mod viewers;
@@ -151,6 +153,10 @@ fn keep_desktop_entry() -> std::io::Result<()> {
 }
 
 fn main() -> anyhow::Result<()> {
+    // An MCP server over stdio that relays to the running Clutch: no window, no lock.
+    if std::env::args().any(|a| a == "--mcp-stdio") {
+        std::process::exit(mcp_bridge::run());
+    }
     let paths = Paths::new();
     // Clutch was called eStream up to 0.2: take its settings folder over on the first start.
     let legacy = Paths::legacy_root();

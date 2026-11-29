@@ -249,10 +249,11 @@ struct CanvasSlot {
     background: wgpu::Color,
     /// The gradient background, drawn under every item (`None` when solid).
     paint: Option<CanvasPaint>,
-    /// NV12 readback for CPU encoders (only while one is attached).
-    readback: Option<ReadbackRing>,
-    /// NV12 planes kept on the GPU for hardware encoders (only while one is attached).
-    gpu_ring: Option<GpuRing>,
+    /// NV12 readback for CPU encoders, one ring per frame size encoders ask for (only
+    /// while one is attached).
+    readbacks: Vec<ReadbackRing>,
+    /// NV12 planes kept on the GPU for hardware encoders, one ring per frame size.
+    gpu_rings: Vec<GpuRing>,
     /// Renders the outgoing scene during transitions (separate uniform buffer).
     from_renderer: Option<CanvasRenderer>,
     /// Draws moving and animated items over a running transition (own uniform buffer).
@@ -1029,8 +1030,8 @@ impl VideoCore {
             sequence: 0,
             background: background(cg),
             paint: None,
-            readback: None,
-            gpu_ring: None,
+            readbacks: Vec::new(),
+            gpu_rings: Vec::new(),
             from_renderer: None,
             over_renderer: None,
             transition_targets: None,
@@ -1312,14 +1313,16 @@ impl VideoCore {
             .map_or(1, |bridge| bridge.frame_submitted())
     }
 
-    /// Records NV12 conversion + readback when an encoder is attached to canvas `i`.
+    /// Records NV12 conversion + readback for the CPU encoders attached to canvas `i`: one
+    /// conversion per frame size they ask for, skipped when none of them takes this frame.
     fn record_readback(
         &mut self,
         i: usize,
         slot: usize,
         consumers: &[VideoConsumer],
         encoder: &mut wgpu::CommandEncoder,
-    ) -> Option<usize> {
+        tick: FrameTick,
+    ) {
         let Self {
             gpu,
             converter,
@@ -1329,42 +1332,52 @@ impl VideoCore {
         } = self;
         let canvas = &mut canvases[i];
         let export = export.as_deref();
-        if !consumers
+        let id = canvas.output.id;
+        let source = (canvas.output.width, canvas.output.height);
+        let size_of = |c: &VideoConsumer| c.format.size(source.0, source.1);
+        // Rings nobody asks for any more (or made for another canvas size) go.
+        canvas.readbacks.retain(|r| {
+            consumers
+                .iter()
+                .any(|c| c.wants(id, source, (r.width, r.height), false, export))
+                && r.source == source
+        });
+        for c in consumers
             .iter()
-            .any(|c| c.canvas == canvas.output.id && !c.takes_gpu(export))
+            .filter(|c| c.canvas == id && !c.takes_gpu(export))
         {
-            canvas.readback = None;
-            return None;
+            let size = size_of(c);
+            if !canvas.readbacks.iter().any(|r| (r.width, r.height) == size)
+                && let Some(ring) = ReadbackRing::new(gpu, converter, source, size)
+            {
+                canvas.readbacks.push(ring);
+            }
         }
-        let (w, h) = (canvas.output.width, canvas.output.height);
-        if canvas
-            .readback
-            .as_ref()
-            .is_none_or(|r| r.width != w || r.height != h)
-        {
-            canvas.readback = ReadbackRing::new(gpu, w, h);
+        for ring in &mut canvas.readbacks {
+            let size = (ring.width, ring.height);
+            let due = consumers
+                .iter()
+                .any(|c| c.wants(id, source, size, false, export) && c.format.takes(tick));
+            if due && !ring.record(converter, &canvas.inputs[slot], encoder, tick) {
+                canvas
+                    .output
+                    .stats
+                    .encoder_dropped
+                    .fetch_add(1, Ordering::Relaxed);
+            }
         }
-        let ring = canvas.readback.as_mut()?;
-        let index = ring.record(converter, &canvas.inputs[slot], encoder);
-        if index.is_none() {
-            canvas
-                .output
-                .stats
-                .encoder_dropped
-                .fetch_add(1, Ordering::Relaxed);
-        }
-        index
     }
 
-    /// Records NV12 conversion into a GPU ring slot when a GPU consumer is attached to
-    /// canvas `i`. If the planes can't be created, those consumers fall back to CPU frames.
+    /// Records NV12 conversion into GPU ring slots for the GPU consumers attached to canvas
+    /// `i`, one ring per frame size. If a size's planes can't be created, its consumers fall
+    /// back to CPU frames.
     fn record_gpu(
         &mut self,
         i: usize,
         slot: usize,
         consumers: &[VideoConsumer],
         encoder: &mut wgpu::CommandEncoder,
-        timestamp: Timestamp,
+        tick: FrameTick,
     ) {
         let Self {
             gpu,
@@ -1376,49 +1389,53 @@ impl VideoCore {
         let canvas = &mut canvases[i];
         let id = canvas.output.id;
         let Some(export) = export.as_deref() else {
+            canvas.gpu_rings.clear();
             return;
         };
-        let mut takers = consumers
+        let source = (canvas.output.width, canvas.output.height);
+        canvas.gpu_rings.retain(|r| {
+            consumers
+                .iter()
+                .any(|c| c.wants(id, source, (r.width, r.height), true, Some(export)))
+                && r.source == source
+        });
+        for c in consumers
             .iter()
-            .filter(|c| c.canvas == id && c.takes_gpu(Some(export)));
-        if takers.next().is_none() {
-            canvas.gpu_ring = None;
-            return;
-        }
-        let (w, h) = (canvas.output.width, canvas.output.height);
-        if canvas
-            .gpu_ring
-            .as_ref()
-            .is_none_or(|r| r.width != w || r.height != h)
+            .filter(|c| c.canvas == id && c.takes_gpu(Some(export)))
         {
-            canvas.gpu_ring = GpuRing::new(gpu, export, w, h);
-            if canvas.gpu_ring.is_none() {
-                tracing::warn!(
-                    width = w,
-                    height = h,
-                    "GPU frames unavailable for this canvas; encoders use CPU frames"
-                );
-                for c in consumers.iter().filter(|c| c.canvas == id) {
-                    c.gpu.store(false, Ordering::Relaxed);
+            let size = c.format.size(source.0, source.1);
+            if canvas.gpu_rings.iter().any(|r| (r.width, r.height) == size) {
+                continue;
+            }
+            match GpuRing::new(gpu, export, converter, source, size) {
+                Some(ring) => canvas.gpu_rings.push(ring),
+                None => {
+                    tracing::warn!(
+                        width = size.0,
+                        height = size.1,
+                        "GPU frames unavailable at this size; encoders use CPU frames"
+                    );
+                    for c in consumers
+                        .iter()
+                        .filter(|c| c.wants(id, source, size, true, Some(export)))
+                    {
+                        c.gpu.store(false, Ordering::Relaxed);
+                    }
                 }
-                return;
             }
         }
-        if let Some(ring) = &mut canvas.gpu_ring
-            && !ring.record(
-                gpu,
-                export,
-                converter,
-                &canvas.inputs[slot],
-                encoder,
-                timestamp,
-            )
-        {
-            canvas
-                .output
-                .stats
-                .encoder_dropped
-                .fetch_add(1, Ordering::Relaxed);
+        for ring in &mut canvas.gpu_rings {
+            let size = (ring.width, ring.height);
+            let due = consumers
+                .iter()
+                .any(|c| c.wants(id, source, size, true, Some(export)) && c.format.takes(tick));
+            if due && !ring.record(gpu, export, converter, &canvas.inputs[slot], encoder, tick) {
+                canvas
+                    .output
+                    .stats
+                    .encoder_dropped
+                    .fetch_add(1, Ordering::Relaxed);
+            }
         }
     }
 
@@ -1430,7 +1447,6 @@ impl VideoCore {
         self.progress.enter(Stage::Render);
         // Up to 64 canvases are tracked in fixed arrays to stay allocation-free.
         let mut ticks = [None::<(FrameTick, usize)>; 64];
-        let mut maps = [None::<(usize, Timestamp)>; 64];
         let count = self.canvases.len().min(ticks.len());
         for (i, due) in ticks.iter_mut().enumerate().take(count) {
             if self.canvases[i].clock.next_deadline() <= now {
@@ -1438,10 +1454,8 @@ impl VideoCore {
                 let slot = self.render_canvas(i, &mut encoder, tick.timestamp);
                 *due = Some((tick, slot));
                 self.progress.enter(Stage::Convert);
-                maps[i] = self
-                    .record_readback(i, slot, consumers, &mut encoder)
-                    .map(|idx| (idx, tick.timestamp));
-                self.record_gpu(i, slot, consumers, &mut encoder, tick.timestamp);
+                self.record_readback(i, slot, consumers, &mut encoder, tick);
+                self.record_gpu(i, slot, consumers, &mut encoder, tick);
                 self.progress.enter(Stage::Render);
             }
         }
@@ -1449,10 +1463,8 @@ impl VideoCore {
         self.gpu.queue.submit([encoder.finish()]);
         let frame = self.frame_submitted();
         self.progress.enter(Stage::Poll);
-        for (canvas, map) in self.canvases.iter_mut().zip(maps) {
-            if let (Some(ring), Some((idx, ts))) = (&mut canvas.readback, map) {
-                ring.request_map(idx, ts);
-            }
+        for ring in self.canvases.iter_mut().flat_map(|c| &mut c.readbacks) {
+            ring.request_map();
         }
         let _ = self.gpu.device.poll(wgpu::PollType::Poll);
         self.progress.enter(Stage::Deliver);
@@ -1462,11 +1474,11 @@ impl VideoCore {
             .filter(|_| {
                 self.canvases
                     .iter()
-                    .any(|c| c.gpu_ring.as_ref().is_some_and(GpuRing::has_pending))
+                    .any(|c| c.gpu_rings.iter().any(GpuRing::has_pending))
             })
             .map(|e| e.signal_ready(&self.gpu));
         for canvas in &mut self.canvases {
-            if let Some(ring) = &mut canvas.readback {
+            for ring in &mut canvas.readbacks {
                 ring.deliver(
                     consumers,
                     canvas.output.id,
@@ -1474,7 +1486,10 @@ impl VideoCore {
                     &canvas.output.stats.encoder_dropped,
                 );
             }
-            if let (Some(ring), Some(export), Some(ready)) = (&mut canvas.gpu_ring, export, ready) {
+            let (Some(export), Some(ready)) = (export, ready) else {
+                continue;
+            };
+            for ring in &mut canvas.gpu_rings {
                 ring.deliver(
                     consumers,
                     canvas.output.id,

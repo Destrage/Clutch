@@ -24,7 +24,7 @@ pub use compositor::{
 };
 pub use context::{DeviceKey, GpuContext, GpuError, GpuOptions, Selection};
 pub use convert::{
-    ConvertInput, Nv12Target, OutputConverter, PREVIEW_FORMAT, PREVIEW_VIEW_FORMAT,
+    ConvertInput, ConvertScale, Nv12Target, OutputConverter, PREVIEW_FORMAT, PREVIEW_VIEW_FORMAT,
     create_preview_texture, preview_target_view,
 };
 pub use filter::{

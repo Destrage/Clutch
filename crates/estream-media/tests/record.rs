@@ -5,7 +5,9 @@ mod common;
 use common::{engine, probe, shared_runner, temp_dir, wait_frames};
 use estream_core::Timestamp;
 use estream_engine::Command;
-use estream_media::{Container, Recording, RecordingSettings, ReplayBuffer, VideoCodec, encode};
+use estream_media::{
+    Container, OutputSize, Recording, RecordingSettings, ReplayBuffer, VideoCodec, encode,
+};
 use estream_project::SourceDef;
 use std::path::Path;
 use std::time::Duration;
@@ -298,6 +300,46 @@ fn replay_buffer_saves_a_time_window() {
     let v = p.stream_durations[0];
     for a in &p.stream_durations[1..] {
         assert!((v - a).abs() < 0.15, "A/V mismatch: video {v} audio {a}");
+    }
+}
+
+#[test]
+fn records_720p30_from_a_1080p60_canvas_while_the_buffer_keeps_the_canvas() {
+    let engine = common::engine_with(1920, 1080, 60);
+    let dir = temp_dir("scaled");
+    std::thread::sleep(Duration::from_millis(300));
+    let small = RecordingSettings {
+        size: OutputSize::P720,
+        half_fps: true,
+        replay_seconds: 5,
+        ..settings(&dir, Container::Mkv)
+    };
+    let replay = ReplayBuffer::start(&engine, &small).unwrap();
+    let rec = Recording::start(&engine, &small).unwrap();
+    std::thread::sleep(Duration::from_secs(3));
+    let path = rec.stop(&engine).unwrap();
+    let clip = replay.save().unwrap();
+    replay.stop(&engine).unwrap();
+
+    let p = probe(&path);
+    let (_, w, h) = p.video.clone().unwrap();
+    assert_eq!((w, h), (1280, 720));
+    let (frames, fps) = common::video_frames(&path);
+    eprintln!("720p: {frames} frames at {fps} fps over {:.2}s", p.duration);
+    common::assert_frame_rate(&path, 30.0, 0.5, "720p");
+    if !shared_runner() {
+        assert!((70..=95).contains(&frames), "{frames} frames in 3 s");
+    }
+    // The replay buffer has its own size setting, still the canvas.
+    let (_, w, h) = probe(&clip).video.unwrap();
+    assert_eq!((w, h), (1920, 1080));
+    if shared_runner() {
+        // A software GPU draws a 1080p canvas at a few fps, so only the spacing can be checked.
+        common::assert_frame_rate(&clip, 60.0, 0.0, "replay");
+    } else {
+        let (_, fps) = common::video_frames(&clip);
+        // Clearly the canvas rate, not half (frames dropped under load lower the average).
+        assert!(fps > 45.0 && fps < 61.0, "replay fps {fps}");
     }
 }
 
