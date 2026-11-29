@@ -1,7 +1,8 @@
 //! The soundboard: pads that play a sound, show a visual effect over the canvas, or both.
-//! Saved with the setup, so each setup (each game) can have its own board.
+//! Pages are shared by every setup (see [`shared`]) unless kept to one setup.
 
 pub mod archive;
+pub mod shared;
 
 use crate::Chord;
 use estream_core::{CanvasId, PadId, Rgba8};
@@ -68,6 +69,9 @@ pub struct PadPage {
     pub name: String,
     #[serde(default)]
     pub pads: Vec<Pad>,
+    /// Kept with the setup it was made in; other pages are shared by every setup.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub setup_only: bool,
 }
 
 impl PadPage {
@@ -75,6 +79,7 @@ impl PadPage {
         Self {
             name: name.into(),
             pads: Vec::new(),
+            setup_only: false,
         }
     }
 }

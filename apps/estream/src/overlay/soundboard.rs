@@ -34,8 +34,8 @@ fn page(settings: &Value) -> Value {
 pub fn source_type() -> SourceType {
     estream_capture::media::browser::page_source_type(
         KIND,
-        "Soundboard effects",
-        "Soundboard pictures and videos over every scene",
+        "Reactions on screen",
+        "Reaction pictures and videos over every scene",
         |_| PropertySchema::new(vec![]),
         page,
     )
@@ -55,9 +55,14 @@ pub fn canvas_of(settings: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// The page message that shows `pad`'s visual.
-pub fn effect_message(pad: &Pad, visual: &PadVisual, server: &OverlayServer) -> String {
-    let path = Path::new(&visual.file);
+/// The page message that shows `pad`'s visual from `path` (its file, or a copy the page can
+/// play).
+pub fn effect_message(
+    pad: &Pad,
+    visual: &PadVisual,
+    path: &Path,
+    server: &OverlayServer,
+) -> String {
     let video = path
         .extension()
         .and_then(|e| e.to_str())
@@ -101,7 +106,13 @@ mod tests {
         visual.place = Place::TopRight;
         visual.animation = PadAnimation::Pop;
         pad.visual = Some(visual.clone());
-        let msg: Value = serde_json::from_str(&effect_message(&pad, &visual, &server)).unwrap();
+        let msg: Value = serde_json::from_str(&effect_message(
+            &pad,
+            &visual,
+            Path::new(&visual.file),
+            &server,
+        ))
+        .unwrap();
         assert_eq!(msg["type"], "effect");
         assert_eq!(msg["video"], true);
         assert_eq!(

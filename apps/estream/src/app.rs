@@ -3169,6 +3169,7 @@ impl App {
     }
 
     fn start(&mut self, project: Project) {
+        let project = self.with_shared_reactions(project);
         let mut registry = estream_engine::SourceRegistry::with_builtins();
         estream_capture::register_all(&mut registry);
         estream_media::media_source::register(&mut registry);

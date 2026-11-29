@@ -75,6 +75,19 @@ impl Paths {
         self.root.join("scenes")
     }
 
+    /// Reactions shared by every setup (pages not kept to one setup).
+    pub fn reactions(&self) -> PathBuf {
+        self.root.join("reactions.json")
+    }
+
+    /// WebM copies of soundboard videos the browser can't play: the local cache, as they can
+    /// be made again.
+    pub fn soundboard_videos(&self) -> PathBuf {
+        dirs::cache_dir()
+            .map(|d| d.join("Clutch").join("soundboard-videos"))
+            .unwrap_or_else(|| self.root.join("soundboard-videos"))
+    }
+
     /// Media of imported soundboards (one folder per import).
     pub fn soundboard(&self) -> PathBuf {
         self.root.join("soundboard")

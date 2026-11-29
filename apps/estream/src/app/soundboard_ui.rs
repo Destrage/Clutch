@@ -4,10 +4,10 @@
 
 use super::*;
 use crate::overlay::soundboard as effects;
-use crate::soundboard::{Press, file_name};
+use crate::soundboard::{Press, VisualFile, file_name};
 use crate::ui::{BoardForm, PadCanvas, PadForm, PadRow};
 use estream_core::PadId;
-use estream_project::soundboard::{COLORS, SOUND_FILES, VISUAL_FILES, archive};
+use estream_project::soundboard::{COLORS, SOUND_FILES, VISUAL_FILES, archive, shared};
 use estream_project::{
     Again, Chord, Hear, Pad, PadAnimation, PadPage, PadSound, PadVisual, Place, Soundboard,
 };
@@ -36,6 +36,8 @@ pub(super) struct BoardUi {
     /// Effects for layers whose page hasn't connected yet (a layer just added): (layer,
     /// message, since).
     pending: Vec<(String, String, Instant)>,
+    /// The shared reactions as last read or written (written again only when they change).
+    shared: Option<Soundboard>,
 }
 
 /// A preview frame made in the background: the visual's file and the JPEG made, if any.
@@ -124,7 +126,7 @@ impl App {
                 .any(|s| s.kind == estream_media::soundboard::KIND)
         {
             let mut def = SourceDef::new(
-                "Soundboard",
+                "Reactions",
                 estream_media::soundboard::KIND,
                 serde_json::json!({}),
             );
@@ -163,9 +165,9 @@ impl App {
                 }
                 None => {
                     let name = if p.canvases.len() > 1 {
-                        format!("Soundboard effects ({})", canvas.name)
+                        format!("Reactions on screen ({})", canvas.name)
                     } else {
-                        "Soundboard effects".to_owned()
+                        "Reactions on screen".to_owned()
                     };
                     let def = SourceDef::new(name, effects::KIND, settings);
                     let id = def.id;
@@ -216,7 +218,7 @@ impl App {
             .ok_or("that pad no longer exists")?;
         if pad.sound.is_none() && pad.visual.is_none() {
             return Err(format!(
-                "“{}” has no sound or picture yet: edit the soundboard to add one",
+                "“{}” has no sound or picture yet: edit reactions to add one",
                 pad.name
             ));
         }
@@ -270,10 +272,30 @@ impl App {
     }
 
     fn show_effect(&mut self, pad: &Pad, visual: &PadVisual) {
+        let file = match self.board.visual_file(&visual.file) {
+            VisualFile::Ready(f) => f,
+            VisualFile::Preparing => {
+                self.toast(
+                    format!(
+                        "“{}”: its video is still being prepared, try again in a moment",
+                        pad.name
+                    ),
+                    false,
+                );
+                return;
+            }
+            VisualFile::Failed => {
+                self.toast(
+                    format!("“{}”: its video can't be shown (see the log)", pad.name),
+                    true,
+                );
+                return;
+            }
+        };
         let Some(server) = &self.overlay else {
             return;
         };
-        let message = effects::effect_message(pad, visual, server);
+        let message = effects::effect_message(pad, visual, &file, server);
         for (canvas, source) in self.effect_layers() {
             if !canvas.is_some_and(|c| visual.shows_on(c)) {
                 continue;
@@ -323,7 +345,7 @@ impl App {
             .soundboard()
             .by_name(name)
             .map(|p| p.id)
-            .ok_or_else(|| format!("no soundboard pad named “{name}”"))?;
+            .ok_or_else(|| format!("no reaction named “{name}”"))?;
         self.play_pad_now(id)
     }
 
@@ -350,11 +372,69 @@ impl App {
         };
         self.board_ui.seen = Some(snapshot.clone());
         if changed {
+            self.write_shared_reactions(&snapshot.soundboard);
             self.board.preload(&snapshot.soundboard);
+            let cache = self.paths.soundboard_videos();
+            self.board.prepare_videos(&snapshot.soundboard, &cache);
         }
         let previews = self.take_previews();
         if changed || ended || previews {
             self.refresh_board();
+        }
+    }
+
+    /// The board `project` opens with: the shared reactions, then its own setup-only pages.
+    /// The first time (no shared file yet), every setup's pages become shared.
+    pub(super) fn with_shared_reactions(&mut self, mut project: Project) -> Project {
+        let path = self.paths.reactions();
+        let shared = match shared::read(&path) {
+            Ok(Some(board)) => board,
+            Ok(None) => self.merge_setup_reactions(&project.soundboard, &path),
+            Err(e) => {
+                // Kept aside, and made again from the setups.
+                tracing::warn!(error = %e, "shared reactions couldn't be read");
+                let _ = std::fs::rename(&path, path.with_extension("broken.json"));
+                self.merge_setup_reactions(&project.soundboard, &path)
+            }
+        };
+        project.soundboard = shared::combine(&shared, &project.soundboard);
+        self.board_ui.shared = Some(shared::shared_part(&project.soundboard));
+        project
+    }
+
+    /// Makes the shared file from the pages of the setup being opened and every other setup.
+    fn merge_setup_reactions(&self, opening: &Soundboard, path: &std::path::Path) -> Soundboard {
+        let mut board = Soundboard::default();
+        shared::merge_into(&mut board, opening);
+        for name in self.setup_list() {
+            let file = self.setup_path(&name);
+            if file == self.collection {
+                continue;
+            }
+            match persist::load(&file) {
+                Ok(l) => shared::merge_into(&mut board, &l.project.soundboard),
+                Err(e) => tracing::warn!(setup = %name, error = %e, "setup's reactions not read"),
+            }
+        }
+        match shared::write(path, &board) {
+            Ok(()) => tracing::info!(
+                pads = board.pads().count(),
+                "reactions shared by every setup"
+            ),
+            Err(e) => tracing::warn!(error = %e, "shared reactions couldn't be saved"),
+        }
+        board
+    }
+
+    /// Saves the board's shared pages when they changed.
+    fn write_shared_reactions(&mut self, board: &Soundboard) {
+        let part = shared::shared_part(board);
+        if self.board_ui.shared.as_ref() == Some(&part) {
+            return;
+        }
+        match shared::write(&self.paths.reactions(), &part) {
+            Ok(()) => self.board_ui.shared = Some(part),
+            Err(e) => self.toast(format!("Reactions couldn't be saved: {e}"), true),
         }
     }
 
@@ -494,6 +574,8 @@ impl App {
             open: true,
             pages: ModelRc::new(VecModel::from(pages)),
             page: page as i32,
+            page_setup_only: board.pages.get(page).is_some_and(|p| p.setup_only),
+            setup_name: self.collection_name().into(),
             pads: ModelRc::new(VecModel::from(rows)),
             colors: ModelRc::new(VecModel::from(
                 COLORS.iter().map(|c| color(*c)).collect::<Vec<_>>(),
@@ -687,6 +769,14 @@ impl App {
                     b.pages.remove(page);
                 }
             }),
+            "page-setup-only" => {
+                let on = value == "1";
+                self.change_board(move |b, page| {
+                    if let Some(p) = b.pages.get_mut(page) {
+                        p.setup_only = on;
+                    }
+                });
+            }
             "page-rename" => {
                 let name = value.trim().to_owned();
                 if !name.is_empty() {
@@ -743,8 +833,8 @@ impl App {
 
     fn import_board(&mut self) {
         let Some(file) = rfd::FileDialog::new()
-            .set_title("Import a soundboard")
-            .add_filter("Clutch soundboard", &[archive::EXTENSION])
+            .set_title("Import reactions")
+            .add_filter("Clutch reactions", &[archive::EXTENSION])
             .pick_file()
         else {
             return;
@@ -773,20 +863,20 @@ impl App {
                 );
                 self.refresh_board();
             }
-            Err(e) => self.toast(format!("That soundboard couldn't be imported: {e}"), true),
+            Err(e) => self.toast(format!("Those reactions couldn't be imported: {e}"), true),
         }
     }
 
     fn share_board(&mut self) {
         let board = self.soundboard();
         if board.pads().next().is_none() {
-            self.toast("Add a pad before sharing the soundboard".into(), true);
+            self.toast("Add a reaction before sharing".into(), true);
             return;
         }
         let Some(mut file) = rfd::FileDialog::new()
-            .set_title("Share soundboard")
+            .set_title("Share reactions")
             .set_file_name(format!("{}.{}", self.collection_stem(), archive::EXTENSION))
-            .add_filter("Clutch soundboard", &[archive::EXTENSION])
+            .add_filter("Clutch reactions", &[archive::EXTENSION])
             .save_file()
         else {
             return;
@@ -806,7 +896,7 @@ impl App {
                     if missing.len() == 1 { "" } else { "s" }
                 );
             }
-            Err(e) => self.toast(format!("The soundboard couldn't be saved: {e}"), true),
+            Err(e) => self.toast(format!("The reactions couldn't be saved: {e}"), true),
         }
         self.refresh_board();
     }
@@ -816,7 +906,7 @@ impl App {
         self.collection
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "Soundboard".into())
+            .unwrap_or_else(|| "Reactions".into())
     }
 
     /// The editor's fields for the chosen pad.

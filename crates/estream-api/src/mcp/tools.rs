@@ -207,15 +207,15 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "list_sounds",
-        title: "List soundboard pads",
-        description: "Lists the soundboard's pads by name.",
+        title: "List reactions",
+        description: "Lists the reactions (soundboard pads) by name.",
         params: none,
         read_only: true,
         destructive: false,
     },
     Tool {
         name: "play_sound",
-        title: "Play a soundboard pad",
+        title: "Play a reaction",
         description: "Plays a soundboard pad (its sound, its picture or video on the canvas, or \
                       both), as if the user had clicked it.",
         params: || {
@@ -231,8 +231,8 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "stop_sounds",
-        title: "Stop the soundboard",
-        description: "Stops every soundboard sound and visual that is playing.",
+        title: "Stop all reactions",
+        description: "Stops every reaction sound and visual that is playing.",
         params: none,
         read_only: false,
         destructive: false,
@@ -844,10 +844,10 @@ pub fn call(studio: &mut dyn Studio, name: &str, args: &Value, allow_outputs: bo
             let pads = studio.pad_names();
             let Some(name) = pads.iter().find(|p| p.eq_ignore_ascii_case(pad)) else {
                 return Err(if pads.is_empty() {
-                    "The soundboard has no pads yet.".into()
+                    "There are no reactions yet.".into()
                 } else {
                     format!(
-                        "There's no soundboard pad named “{pad}”. Pads: {}.",
+                        "There's no reaction named “{pad}”. Pads: {}.",
                         names(pads.iter().map(String::as_str))
                     )
                 });
@@ -857,7 +857,7 @@ pub fn call(studio: &mut dyn Studio, name: &str, args: &Value, allow_outputs: bo
         }
         "stop_sounds" => {
             studio.stop_pads();
-            ok("Stopped the soundboard")
+            ok("Stopped all reactions")
         }
         "start_recording" => set_output(studio, Output::Record, true, "Recording"),
         "stop_recording" if !allow_outputs => Err(ALLOW_OUTPUTS_HINT.into()),

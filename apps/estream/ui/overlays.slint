@@ -13,16 +13,18 @@ export component Modal inherits Rectangle {
     in property <bool> dismissable: true;
     /// Shown as a full page (beside the sidebar) instead of a card over the studio.
     in property <bool> as-page: false;
+    /// Shown as a panel at the right edge, without a scrim: the studio stays visible and
+    /// usable beside it.
+    in property <bool> docked: false;
     out property <length> inner-width: card.width;
     callback dismiss();
 
-    background: root.as-page ? Theme.bg : Theme.scrim;
-    TouchArea {
+    background: root.as-page ? Theme.bg : root.docked ? transparent : Theme.scrim;
+    if !root.docked: TouchArea {
         clicked => { if (root.dismissable) { root.dismiss(); } }
     }
     card := Rectangle {
-        x: root.as-page ? 0px : (parent.width - self.width) / 2;
-        y: root.as-page ? 0px : root.card-top >= 0 ? root.card-top : (parent.height - self.height) / 2;
+        x: root.as-page ? 0px : root.docked ? parent.width - self.width - 12px : (parent.width - self.width) / 2;        y: root.as-page ? 0px : root.card-top >= 0 ? root.card-top : root.docked ? 12px : (parent.height - self.height) / 2;
         width: root.as-page ? parent.width : min(root.card-width, parent.width - 40px);
         // A card taller than the window (small window, large zoom or text) is capped and its
         // content scrolls.
@@ -59,7 +61,7 @@ export component Modal inherits Rectangle {
         }
     }
     /// The height a card can use: the window less margins (and less `card-top`).
-    property <length> room: root.card-top >= 0 ? root.height - root.card-top - 20px : root.height - 40px;
+    property <length> room: root.card-top >= 0 ? root.height - root.card-top - 20px : root.docked ? root.height - 24px : root.height - 40px;
 }
 
 export component CommandPalette inherits Modal {
