@@ -158,6 +158,8 @@ component StepEditor inherits HorizontalLayout {
             : entry.kind == "clip" ? "Save clip"
             : entry.kind == "studio" ? "Studio: go"
             : entry.kind == "action" ? "Action"
+            : entry.kind == "pad" ? "Soundboard"
+            : entry.kind == "stop-sounds" ? "Soundboard"
             : "Wait";
     }
     if entry.kind == "scene": HorizontalLayout {
@@ -241,6 +243,19 @@ component StepEditor inherits HorizontalLayout {
             changed(v) => { root.edit("step-clip-after", root.index, v); }
         }
         Rectangle { horizontal-stretch: 1; }
+    }
+    if entry.kind == "pad": Select {
+        label: "Pad";
+        options: form.pad-names;
+        current-index: entry.index;
+        selected(i) => { root.edit("step-pad", root.index, i); }
+    }
+    if entry.kind == "stop-sounds": Text {
+        horizontal-stretch: 1;
+        text: "Stops every sound and effect";
+        color: Theme.text-faint;
+        font-size: Theme.font-s;
+        vertical-alignment: center;
     }
     if entry.kind == "action": Select {
         label: "Action";
@@ -472,6 +487,13 @@ export component AutomationDialog inherits Modal {
                         Button { text: "Studio go"; kind: "ghost"; clicked => { root.edit("step-add", 5, 0); } }
                         Button { text: "Action"; kind: "ghost"; clicked => { root.edit("step-add", 6, 0); } }
                         Button { text: "Wait"; kind: "ghost"; clicked => { root.edit("step-add", 7, 0); } }
+                    }
+                    if root.form.pad-names.length > 0: HorizontalLayout {
+                        spacing: 4px;
+                        alignment: start;
+                        Rectangle { width: 62px; }
+                        Button { text: "Play pad"; kind: "ghost"; clicked => { root.edit("step-add", 9, 0); } }
+                        Button { text: "Stop sounds"; kind: "ghost"; clicked => { root.edit("step-add", 10, 0); } }
                     }
                     if root.form.error != "": Text {
                         text: "Last run: " + root.form.error;

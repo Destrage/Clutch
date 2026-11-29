@@ -15,7 +15,7 @@ the setup, and editable without leaving the deck.
 - **THEN** clicking it shows the GIF and plays nothing
 
 #### Scenario: Add from files
-- **WHEN** the user drops three MP3 files on the soundboard grid
+- **WHEN** the user drops three MP3 files on Clutch while the soundboard is open
 - **THEN** three pads are added, named after the files
 
 ### Requirement: Soundboard Audio Routing
@@ -44,7 +44,7 @@ Each pad SHALL be playable from its own global hotkey, from a macro step "Play s
 pad", and from the remote API, the same as clicking it.
 
 #### Scenario: Stream Deck button
-- **WHEN** a Stream Deck button sends the play-pad request for "Bruh"
+- **WHEN** a Stream Deck hotkey button triggers "Soundboard: Bruh", or a client sends the `clutch` vendor request `PlaySoundboardPad` for "Bruh"
 - **THEN** the "Bruh" pad plays as if it had been clicked
 
 ### Requirement: Soundboard Sharing

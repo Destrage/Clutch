@@ -102,6 +102,19 @@ impl Studio for FakeStudio {
         self.pressed.push(format!("{source}:{property}"));
         Ok(())
     }
+    fn pad_names(&self) -> Vec<String> {
+        vec!["Air horn".into(), "Bruh".into()]
+    }
+    fn play_pad(&mut self, pad: &str) -> Result<(), String> {
+        if !self.pad_names().iter().any(|p| p == pad) {
+            return Err(format!("no pad {pad}"));
+        }
+        self.pressed.push(format!("pad:{pad}"));
+        Ok(())
+    }
+    fn stop_pads(&mut self) {
+        self.pressed.push("pads:stop".into());
+    }
 }
 
 /// Scenes "Scene" (on program, with a color box) and "Second"; inputs "Box" and "Mic".
@@ -951,4 +964,72 @@ fn busy_port_is_reported() {
         Err(e) => panic!("unexpected error: {e}"),
         Ok(_) => panic!("started on a busy port"),
     }
+}
+
+#[test]
+fn soundboard_pads_over_the_api() {
+    let mut s = studio();
+    let mut ctx = Ctx::default();
+    let list = call(&mut ctx, &mut s, "GetHotkeyList", json!({})).unwrap();
+    let names: Vec<&str> = list["hotkeys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(names.contains(&"Soundboard: Bruh"));
+    assert!(names.contains(&"Soundboard: Stop all"));
+    call(
+        &mut ctx,
+        &mut s,
+        "TriggerHotkeyByName",
+        json!({ "hotkeyName": "Soundboard: Bruh" }),
+    )
+    .unwrap();
+
+    let reply = call(
+        &mut ctx,
+        &mut s,
+        "CallVendorRequest",
+        json!({
+            "vendorName": "clutch",
+            "requestType": "PlaySoundboardPad",
+            "requestData": { "pad": "Air horn" },
+        }),
+    )
+    .unwrap();
+    assert_eq!(reply["requestType"], "PlaySoundboardPad");
+    let pads = call(
+        &mut ctx,
+        &mut s,
+        "CallVendorRequest",
+        json!({ "vendorName": "Clutch", "requestType": "GetSoundboardPadList" }),
+    )
+    .unwrap();
+    assert_eq!(pads["responseData"]["pads"][1], "Bruh");
+    call(
+        &mut ctx,
+        &mut s,
+        "CallVendorRequest",
+        json!({ "vendorName": "clutch", "requestType": "StopSoundboard" }),
+    )
+    .unwrap();
+    assert_eq!(s.pressed, ["pad:Bruh", "pad:Air horn", "pads:stop"]);
+
+    let err = call(
+        &mut ctx,
+        &mut s,
+        "CallVendorRequest",
+        json!({ "vendorName": "clutch", "requestType": "PlaySoundboardPad", "requestData": { "pad": "Nope" } }),
+    )
+    .unwrap_err();
+    assert_eq!(err.0, status::RESOURCE_NOT_FOUND);
+    let err = call(
+        &mut ctx,
+        &mut s,
+        "CallVendorRequest",
+        json!({ "vendorName": "other", "requestType": "X" }),
+    )
+    .unwrap_err();
+    assert_eq!(err.0, status::RESOURCE_NOT_FOUND);
 }

@@ -1,0 +1,709 @@
+// The soundboard: pads to play live (on the Live deck and as a panel in the studio), and the
+// editor for its pages and pads.
+
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { PadRow, PadForm, BoardForm } from "types.slint";
+import { Button, IconButton, Icon, TextField, NumberField, Select, ValueSlider, Toggle, SectionTitle } from "widgets.slint";
+import { Modal } from "overlays.slint";
+
+/// One pad: its colour, picture or icon, and name. Glows while it plays.
+export component PadTile inherits Rectangle {
+    in property <PadRow> pad;
+    in property <bool> selected;
+    callback clicked();
+
+    border-radius: Theme.radius-m;
+    background: ta.pressed ? root.pad.color.darker(0.25) : ta.has-hover ? root.pad.color.brighter(0.12) : root.pad.color;
+    border-width: root.pad.playing || root.selected ? 3px : 0px;
+    border-color: root.selected ? Theme.text : #ffffff;
+    drop-shadow-blur: root.pad.playing ? 14px : 0px;
+    drop-shadow-color: root.pad.color.with-alpha(0.8);
+    opacity: root.pad.empty ? 0.55 : 1.0;
+    clip: true;
+    accessible-role: button;
+    accessible-label: root.pad.name;
+    accessible-action-default => { root.clicked(); }
+
+    if root.pad.has-picture: Image {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height - 22px;
+        source: root.pad.picture;
+        image-fit: cover;
+    }
+    // Below the hotkey label when there is one.
+    property <length> icon-top: root.pad.hotkey != "" ? 20px : 4px;
+    if !root.pad.has-picture: Text {
+        y: root.icon-top;
+        width: parent.width;
+        height: parent.height - 22px - root.icon-top;
+        text: root.pad.icon != "" ? root.pad.icon : root.pad.name != "" ? root.pad.name : "?";
+        color: #ffffff;
+        font-size: root.pad.icon != "" ? max(12px, min(self.height * 0.8, 30px)) : Theme.font-m;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        wrap: word-wrap;
+        overflow: elide;
+    }
+    Rectangle {
+        y: parent.height - 22px;
+        height: 22px;
+        background: #00000059;
+        Text {
+            x: 6px;
+            width: parent.width - 12px;
+            text: root.pad.name;
+            color: #ffffff;
+            font-size: Theme.font-xs;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    if root.pad.hotkey != "": Rectangle {
+        x: parent.width - self.width - 4px;
+        y: 4px;
+        width: key-text.preferred-width + 8px;
+        height: 16px;
+        border-radius: 4px;
+        background: #00000080;
+        key-text := Text {
+            text: root.pad.hotkey;
+            color: #ffffff;
+            font-size: 10px;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+/// Pads laid out in rows of `tile`-wide cells.
+component PadGrid inherits Rectangle {
+    in property <[PadRow]> pads;
+    in property <length> tile: 84px;
+    in property <string> selected;
+    /// Shows a "+" cell after the pads.
+    in property <bool> adder;
+    callback clicked(string);
+    callback add();
+
+    property <length> gap: 8px;
+    property <length> tile-h: root.tile * 0.78;
+    property <int> columns: max(1, floor((root.width + root.gap) / (root.tile + root.gap)));
+    property <int> cells: root.pads.length + (root.adder ? 1 : 0);
+    out property <length> needed-height: max(0px, ceil(root.cells / root.columns) * (root.tile-h + root.gap) - root.gap);
+
+    for pad[i] in root.pads: PadTile {
+        x: mod(i, root.columns) * (root.tile + root.gap);
+        y: floor(i / root.columns) * (root.tile-h + root.gap);
+        width: root.tile;
+        height: root.tile-h;
+        pad: pad;
+        selected: pad.id == root.selected;
+        clicked => { root.clicked(pad.id); }
+    }
+    if root.adder: Rectangle {
+        x: mod(root.pads.length, root.columns) * (root.tile + root.gap);
+        y: floor(root.pads.length / root.columns) * (root.tile-h + root.gap);
+        width: root.tile;
+        height: root.tile-h;
+        border-radius: Theme.radius-m;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        background: add-ta.has-hover ? Theme.hover : transparent;
+        accessible-role: button;
+        accessible-label: "Add a pad";
+        accessible-action-default => { root.add(); }
+        Icon { source: Icons.plus; size: 20px; tint: Theme.text-muted; }
+        add-ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.add(); }
+        }
+    }
+}
+
+/// Page tabs.
+component PageTabs inherits HorizontalLayout {
+    in property <[string]> pages;
+    in property <int> page;
+    callback select(int);
+
+    spacing: 4px;
+    alignment: start;
+    for name[i] in root.pages: Rectangle {
+        height: 26px * Theme.grow;
+        width: tab-text.preferred-width + 18px;
+        border-radius: 7px;
+        background: i == root.page ? Theme.surface-3 : tab-ta.has-hover ? Theme.hover : transparent;
+        accessible-role: tab;
+        accessible-label: name;
+        accessible-action-default => { root.select(i); }
+        tab-text := Text {
+            text: name;
+            color: i == root.page ? Theme.text : Theme.text-muted;
+            font-size: Theme.font-s;
+            font-weight: i == root.page ? 600 : 400;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+        tab-ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.select(i); }
+        }
+    }
+}
+
+/// The pads to play, with page tabs, Stop all and Edit.
+/// `act`: "play" (pad id), "page" (index), "stop-all", "edit", "hide".
+export component SoundboardPanel inherits Rectangle {
+    in property <[PadRow]> pads;
+    in property <[string]> pages;
+    in property <int> page;
+    in property <length> tile: 84px;
+    /// Shows a close button (the studio panel).
+    in property <bool> closable;
+    callback act(string, string);
+
+    /// The height that fits every pad (the studio panel uses it, up to the space it has).
+    out property <length> fit-height: 20px + 32px * Theme.grow + 8px + (root.pads.length == 0 ? 90px
+        : ceil(root.pads.length / max(1, floor((root.width - 20px + 8px) / (root.tile + 8px)))) * (root.tile * 0.78 + 8px) - 8px);
+
+    background: Theme.surface;
+    border-radius: Theme.radius-l;
+    border-width: 1px;
+    border-color: Theme.border;
+    clip: true;
+    TouchArea { scroll-event(e) => { EventResult.accept } }
+
+    VerticalLayout {
+        padding: 10px;
+        spacing: 8px;
+        HorizontalLayout {
+            spacing: 8px;
+            VerticalLayout { alignment: center; Icon { source: Icons.music; size: 16px; tint: Theme.text-muted; } }
+            Text {
+                text: "Soundboard";
+                color: Theme.text;
+                font-size: Theme.font-m;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+            if root.pages.length > 1: PageTabs {
+                pages: root.pages;
+                page: root.page;
+                select(i) => { root.act("page", i); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            if root.pads.length > 0: Button {
+                text: "Stop all";
+                kind: "ghost";
+                has-icon: true;
+                icon: Icons.square;
+                tooltip: "Stop every sound and effect";
+                clicked => { root.act("stop-all", ""); }
+            }
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    icon: Icons.pencil;
+                    tooltip: "Edit soundboard";
+                    clicked => { root.act("edit", ""); }
+                }
+            }
+            if root.closable: VerticalLayout {
+                alignment: center;
+                IconButton {
+                    icon: Icons.x;
+                    tooltip: "Close";
+                    clicked => { root.act("hide", ""); }
+                }
+            }
+        }
+        if root.pads.length == 0: VerticalLayout {
+            alignment: center;
+            spacing: 8px;
+            vertical-stretch: 1;
+            Text {
+                text: "Play sounds and on-stream effects with one click.";
+                color: Theme.text-muted;
+                font-size: Theme.font-s;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                alignment: center;
+                Button {
+                    text: "Add pads";
+                    kind: "primary";
+                    has-icon: true;
+                    icon: Icons.plus;
+                    clicked => { root.act("edit", ""); }
+                }
+            }
+        }
+        if root.pads.length > 0: Flickable {
+            vertical-stretch: 1;
+            interactive: false;
+            content-height: grid.needed-height;
+            grid := PadGrid {
+                width: parent.width;
+                height: self.needed-height;
+                pads: root.pads;
+                tile: root.tile;
+                clicked(id) => { root.act("play", id); }
+            }
+        }
+    }
+}
+
+/// A labelled row in the pad editor.
+component Field inherits VerticalLayout {
+    in property <string> label;
+    spacing: 4px;
+    Text { text: root.label; color: Theme.text-muted; font-size: Theme.font-s; }
+    @children
+}
+
+/// The canvas in small: the pad's visual (its picture, or a video's first frame) at its place
+/// and size. Clicking a ninth of it places the visual there.
+component PlacePreview inherits Rectangle {
+    in property <PadForm> pad;
+    callback place(int);
+
+    property <float> aspect: root.pad.canvas-aspect > 0 ? root.pad.canvas-aspect : 0.5625;
+    property <float> ax: mod(root.pad.place, 3) / 2;
+    property <float> ay: floor(root.pad.place / 3) / 2;
+    property <length> vw: root.width * root.pad.size / 100;
+    property <length> vh: root.pad.has-preview && root.pad.preview.width > 0
+        ? root.vw * root.pad.preview.height / root.pad.preview.width
+        : root.vw * 0.5625;
+    // Corners and edges keep the same small margin the effects page uses.
+    property <length> mx: root.width * 0.03;
+    property <length> my: root.height * 0.03;
+
+    width: root.aspect <= 1 ? 208px : 150px / root.aspect;
+    height: root.aspect <= 1 ? 208px * root.aspect : 150px;
+    border-radius: 6px;
+    background: #0b0d12;
+    border-width: 1px;
+    border-color: Theme.border;
+    clip: true;
+
+    for p in 9: Rectangle {
+        x: mod(p, 3) * root.width / 3;
+        y: floor(p / 3) * root.height / 3;
+        width: root.width / 3;
+        height: root.height / 3;
+        background: zone.has-hover ? #ffffff14 : transparent;
+        accessible-role: button;
+        accessible-label: ["Top left", "Top", "Top right", "Left", "Centre", "Right", "Bottom left", "Bottom", "Bottom right"][p];
+        accessible-action-default => { root.place(p); }
+        zone := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.place(p); }
+        }
+    }
+    Rectangle {
+        x: root.ax * (root.width - root.vw) + (root.ax == 0 ? root.mx : root.ax == 1 ? -root.mx : 0px);
+        y: root.ay * (root.height - root.vh) + (root.ay == 0 ? root.my : root.ay == 1 ? -root.my : 0px);
+        width: root.vw;
+        height: root.vh;
+        border-width: 1px;
+        border-color: Theme.accent;
+        background: root.pad.has-preview ? transparent : Theme.accent.with-alpha(0.25);
+        if root.pad.has-preview: Image {
+            width: parent.width;
+            height: parent.height;
+            source: root.pad.preview;
+            image-fit: fill;
+        }
+    }
+}
+
+/// A file choice: its name, Choose… and Remove.
+component FileRow inherits HorizontalLayout {
+    in property <string> file;
+    in property <string> none;
+    callback choose();
+    callback remove();
+
+    spacing: 6px;
+    Rectangle {
+        horizontal-stretch: 1;
+        height: 32px * Theme.grow;
+        border-radius: 8px;
+        background: Theme.surface-2;
+        Text {
+            x: 10px;
+            width: parent.width - 20px;
+            text: root.file != "" ? root.file : root.none;
+            color: root.file != "" ? Theme.text : Theme.text-faint;
+            font-size: Theme.font-s;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    Button { text: root.file != "" ? "Change…" : "Choose…"; clicked => { root.choose(); } }
+    if root.file != "": VerticalLayout {
+        alignment: center;
+        IconButton { icon: Icons.x; tooltip: "Remove"; clicked => { root.remove(); } }
+    }
+}
+
+/// The soundboard editor: pages and pads on the left, the chosen pad on the right.
+/// `act`: "close", "page" (index), "page-add", "page-remove", "page-rename" (name), "select"
+/// (pad id), "add", "add-files", "import", "share", "stop-hotkey", "stop-hotkey-clear".
+/// `pad-set(key, text, value)` edits the chosen pad.
+export component SoundboardEditor inherits Modal {
+    in property <BoardForm> form;
+    callback act(string, string);
+    callback pad-set(string, string, float);
+    callback key(string, bool, bool, bool, bool);
+
+    property <PadForm> pad: root.form.pad;
+    property <bool> listening: root.pad.recording || root.form.recording-stop;
+
+    card-width: 900px;
+    dismiss => { root.act("close", ""); }
+
+    keys := FocusScope {
+        height: 0px;
+        init => { self.focus(); }
+        key-pressed(e) => {
+            if (root.listening) {
+                root.key(e.text, e.modifiers.control, e.modifiers.alt, e.modifiers.shift, e.modifiers.meta);
+                return EventResult.accept;
+            }
+            if (e.text == Key.Escape) {
+                root.act("close", "");
+                return EventResult.accept;
+            }
+            return EventResult.reject;
+        }
+    }
+
+    VerticalLayout {
+        padding: 20px;
+        spacing: 14px;
+        HorizontalLayout {
+            spacing: 10px;
+            VerticalLayout {
+                spacing: 2px;
+                horizontal-stretch: 1;
+                Text { text: "Soundboard"; color: Theme.text; font-size: Theme.font-l; font-weight: 700; }
+                Text {
+                    text: root.form.note != "" ? root.form.note : "Pads are saved with this setup. Drop sound or picture files on Clutch to add pads.";
+                    color: Theme.text-faint;
+                    font-size: Theme.font-s;
+                    wrap: word-wrap;
+                    // Card padding (40px), spacing (10px) and the close button (28px).
+                    width: root.inner-width - 78px;
+                }
+            }
+            VerticalLayout {
+                alignment: start;
+                IconButton { icon: Icons.x; tooltip: "Close (Esc)"; clicked => { root.act("close", ""); } }
+            }
+        }
+        HorizontalLayout {
+            spacing: 18px;
+            // Pages and pads.
+            VerticalLayout {
+                width: 330px;
+                spacing: 10px;
+                alignment: start;
+                HorizontalLayout {
+                    spacing: 6px;
+                    Select {
+                        horizontal-stretch: 1;
+                        label: "Page";
+                        options: root.form.pages;
+                        current-index: root.form.page;
+                        selected(i) => { root.act("page", i); }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        IconButton { icon: Icons.plus; tooltip: "New page"; clicked => { root.act("page-add", ""); } }
+                    }
+                    if root.form.pages.length > 1: VerticalLayout {
+                        alignment: center;
+                        IconButton { icon: Icons.trash; tooltip: "Delete this page and its pads"; clicked => { root.act("page-remove", ""); } }
+                    }
+                }
+                TextField {
+                    label: "Page name";
+                    placeholder: "Page name";
+                    text: root.form.page >= 0 && root.form.page < root.form.pages.length ? root.form.pages[root.form.page] : "";
+                    accepted(t) => { root.act("page-rename", t); }
+                    edited(t) => { root.act("page-rename", t); }
+                }
+                grid := PadGrid {
+                    width: 330px;
+                    height: self.needed-height;
+                    pads: root.form.pads;
+                    tile: 74px;
+                    selected: root.pad.id;
+                    adder: true;
+                    clicked(id) => { root.act("select", id); }
+                    add => { root.act("add", ""); }
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    Button { text: "Add files…"; has-icon: true; icon: Icons.folder-open; tooltip: "Sounds, pictures or videos: one pad each"; clicked => { root.act("add-files", ""); } }
+                    Button { text: "Import…"; tooltip: "Add the pages of a .clutchsound file"; clicked => { root.act("import", ""); } }
+                    Button { text: "Share…"; tooltip: "Save this soundboard as one .clutchsound file"; clicked => { root.act("share", ""); } }
+                }
+                Field {
+                    label: "Stop all hotkey";
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Button {
+                            horizontal-stretch: 1;
+                            text: root.form.recording-stop ? "Press the keys…" : root.form.stop-hotkey != "" ? root.form.stop-hotkey : "Set hotkey";
+                            active: root.form.recording-stop;
+                            clicked => { root.act("stop-hotkey", ""); keys.focus(); }
+                        }
+                        if root.form.stop-hotkey != "": VerticalLayout {
+                            alignment: center;
+                            IconButton { icon: Icons.x; tooltip: "No hotkey"; clicked => { root.act("stop-hotkey-clear", ""); } }
+                        }
+                    }
+                }
+            }
+            Rectangle { width: 1px; background: Theme.border; }
+            // The chosen pad.
+            if root.pad.id == "": VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                Text {
+                    text: "Pick a pad to change it, or add one with +.";
+                    color: Theme.text-muted;
+                    font-size: Theme.font-m;
+                    horizontal-alignment: center;
+                }
+            }
+            if root.pad.id != "": VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 12px;
+                alignment: start;
+                HorizontalLayout {
+                    spacing: 8px;
+                    TextField {
+                        horizontal-stretch: 3;
+                        label: "Name";
+                        placeholder: "Name";
+                        text: root.pad.name;
+                        edited(t) => { root.pad-set("name", t, 0); }
+                    }
+                    TextField {
+                        horizontal-stretch: 1;
+                        label: "Icon";
+                        placeholder: "Emoji";
+                        text: root.pad.icon;
+                        edited(t) => { root.pad-set("icon", t, 0); }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    for c[i] in root.form.colors: Rectangle {
+                        width: 24px;
+                        height: 24px;
+                        border-radius: 12px;
+                        background: c;
+                        border-width: i == root.pad.color ? 3px : 0px;
+                        border-color: Theme.text;
+                        accessible-role: button;
+                        accessible-label: "Colour " + (i + 1);
+                        accessible-action-default => { root.pad-set("color", "", i); }
+                        TouchArea { mouse-cursor: pointer; clicked => { root.pad-set("color", "", i); } }
+                    }
+                }
+
+                SectionTitle { text: "SOUND"; }
+                FileRow {
+                    file: root.pad.sound;
+                    none: "No sound";
+                    choose => { root.pad-set("sound-choose", "", 0); }
+                    remove => { root.pad-set("sound-remove", "", 0); }
+                }
+                if root.pad.sound != "": VerticalLayout {
+                    spacing: 10px;
+                    ValueSlider {
+                        label: "Volume";
+                        value: root.pad.volume * 100;
+                        minimum: 0;
+                        maximum: 100;
+                        step: 1;
+                        decimals: 0;
+                        suffix: "%";
+                        changed(v) => { root.pad-set("volume", "", v / 100); }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Field {
+                            label: "Start at";
+                            horizontal-stretch: 1;
+                            NumberField {
+                                label: "";
+                                value: root.pad.start;
+                                step: 0.1;
+                                decimals: 1;
+                                minimum: 0;
+                                suffix: " s";
+                                changed(v) => { root.pad-set("start", "", v); }
+                            }
+                        }
+                        Field {
+                            label: "End at (0: the end)";
+                            horizontal-stretch: 1;
+                            NumberField {
+                                label: "";
+                                value: root.pad.end;
+                                step: 0.1;
+                                decimals: 1;
+                                minimum: 0;
+                                suffix: " s";
+                                changed(v) => { root.pad-set("end", "", v); }
+                            }
+                        }
+                    }
+                    Field {
+                        label: "Who hears it";
+                        Select {
+                            label: "Who hears it";
+                            options: ["The stream and me", "The stream only", "Only me"];
+                            current-index: root.pad.hear;
+                            selected(i) => { root.pad-set("hear", "", i); }
+                        }
+                    }
+                }
+
+                SectionTitle { text: "PICTURE OR VIDEO"; }
+                FileRow {
+                    file: root.pad.visual;
+                    none: "Nothing on screen";
+                    choose => { root.pad-set("visual-choose", "", 0); }
+                    remove => { root.pad-set("visual-remove", "", 0); }
+                }
+                if root.pad.visual != "": HorizontalLayout {
+                    spacing: 14px;
+                    // Where: the canvas in small, with the visual at its place and size.
+                    Field {
+                        label: "Where (click a spot)";
+                        PlacePreview {
+                            pad: root.pad;
+                            place(p) => { root.pad-set("place", "", p); }
+                        }
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 10px;
+                        alignment: start;
+                        ValueSlider {
+                            label: "Size";
+                            value: root.pad.size;
+                            minimum: 5;
+                            maximum: 100;
+                            step: 1;
+                            decimals: 0;
+                            suffix: "% wide";
+                            changed(v) => { root.pad-set("size", "", v); }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Field {
+                                label: "On screen (0: its length)";
+                                horizontal-stretch: 1;
+                                NumberField {
+                                    label: "";
+                                    value: root.pad.seconds;
+                                    step: 0.5;
+                                    decimals: 1;
+                                    minimum: 0;
+                                    maximum: 120;
+                                    suffix: " s";
+                                    changed(v) => { root.pad-set("seconds", "", v); }
+                                }
+                            }
+                            Field {
+                                label: "Animation";
+                                Select {
+                                    label: "Animation";
+                                    options: ["No animation", "Fade", "Pop", "Slide"];
+                                    current-index: root.pad.animation;
+                                    selected(i) => { root.pad-set("animation", "", i); }
+                                }
+                            }
+                        }
+                    }
+                }
+                if root.pad.visual != "" && root.pad.canvases.length > 1: HorizontalLayout {
+                    spacing: 14px;
+                    alignment: start;
+                    Text { text: "Shows on"; color: Theme.text-muted; font-size: Theme.font-s; vertical-alignment: center; }
+                    for c[i] in root.pad.canvases: HorizontalLayout {
+                        spacing: 6px;
+                        VerticalLayout { alignment: center; Toggle { checked: c.on; toggled(v) => { root.pad-set("canvas", "", v ? i + 1 : -(i + 1)); } } }
+                        Text { text: c.name; color: Theme.text; font-size: Theme.font-s; vertical-alignment: center; }
+                    }
+                }
+
+                SectionTitle { text: "PLAYING"; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Field {
+                        horizontal-stretch: 1;
+                        label: "Pressed while it plays";
+                        Select {
+                            label: "Pressed while it plays";
+                            options: ["Starts over", "Stops", "Plays again over it"];
+                            current-index: root.pad.again;
+                            selected(i) => { root.pad-set("again", "", i); }
+                        }
+                    }
+                    Field {
+                        horizontal-stretch: 1;
+                        label: "Hotkey";
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Button {
+                                horizontal-stretch: 1;
+                                text: root.pad.recording ? "Press the keys…" : root.pad.hotkey != "" ? root.pad.hotkey : "Set hotkey";
+                                active: root.pad.recording;
+                                clicked => { root.pad-set("hotkey", "", 0); keys.focus(); }
+                            }
+                            if root.pad.hotkey != "": VerticalLayout {
+                                alignment: center;
+                                IconButton { icon: Icons.x; tooltip: "No hotkey"; clicked => { root.pad-set("hotkey-clear", "", 0); } }
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    Button { text: "Play"; kind: "primary"; has-icon: true; icon: Icons.play; clicked => { root.pad-set("test", "", 0); } }
+                    IconButton { icon: Icons.chevron-up; tooltip: "Move earlier"; enabled: root.pad.can-earlier; clicked => { root.pad-set("move", "", -1); } }
+                    IconButton { icon: Icons.chevron-down; tooltip: "Move later"; enabled: root.pad.can-later; clicked => { root.pad-set("move", "", 1); } }
+                    if root.form.pages.length > 1: Select {
+                        width: 150px;
+                        label: "Move to page";
+                        options: root.form.pages;
+                        current-index: root.pad.page;
+                        selected(i) => { root.pad-set("page", "", i); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    Button { text: "Delete pad"; kind: "danger"; clicked => { root.pad-set("delete", "", 0); } }
+                }
+            }
+        }
+    }
+}

@@ -2182,7 +2182,9 @@ dependencies = [
 name = "estream-project"
 version = "0.12.0"
 dependencies = [
+ "crc32fast",
  "estream-core",
+ "flate2",
  "glam",
  "serde",
  "serde_json",

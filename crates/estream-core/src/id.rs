@@ -69,6 +69,11 @@ define_id!(
     SourceId,
     "source"
 );
+define_id!(
+    /// Identifies a soundboard pad.
+    PadId,
+    "pad"
+);
 
 #[cfg(test)]
 mod tests {

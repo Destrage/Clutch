@@ -59,6 +59,9 @@ pub enum Action {
     RevealOutput,
     OpenSettings,
     OpenAutomation,
+    ToggleSoundboard,
+    EditSoundboard,
+    StopSounds,
     OpenStats,
     OpenClips,
     ToggleClipMode,
@@ -212,6 +215,9 @@ actions! {
     RevealOutput, "output.reveal", "Show last recording in folder", "Output", None, true;
     OpenSettings, "settings", "Settings…", "General", Some(Shortcut::ctrl(',')), true;
     OpenAutomation, "automation", "Automation: hotkeys and macros…", "General", None, true;
+    ToggleSoundboard, "soundboard.toggle", "Soundboard", "General", None, true;
+    EditSoundboard, "soundboard.edit", "Edit soundboard…", "General", None, true;
+    StopSounds, "soundboard.stop", "Stop all soundboard sounds and effects", "Output", None, true;
     OpenStats, "stats", "Stats and health…", "General", None, true;
     OpenClips, "clips.open", "Clips…", "General", None, true;
     ToggleClipMode, "clips.mode", "Clip mode on / off", "Output", None, true;

@@ -1,7 +1,9 @@
-//! Short sounds for the streamer (stream event sounds): decoded once with FFmpeg, mixed on a
-//! small thread and played on an output device (the monitoring device), never into the mix.
+//! Short sounds for the streamer (stream event sounds, soundboard pads only the streamer
+//! hears): decoded once with FFmpeg, mixed on a small thread and played on an output device
+//! (the monitoring device), never into the mix.
 
 use crate::audio_file::decode_stereo;
+use crate::soundboard::{PadCommand, Voices};
 use estream_audio::devices::MonitorOutput;
 use estream_audio::mixer::MonitorSink;
 use estream_audio::{BLOCK, Block, SAMPLE_RATE};
@@ -16,6 +18,7 @@ const BLOCK_TIME: Duration = Duration::from_micros(BLOCK as u64 * 1_000_000 / SA
 
 enum Command {
     Play(PathBuf, f32),
+    Pad(PadCommand),
     Stop,
 }
 
@@ -53,6 +56,11 @@ impl SoundPlayer {
             .tx
             .send(Command::Play(path.to_path_buf(), volume.clamp(0.0, 1.0)));
     }
+
+    /// Plays or stops soundboard pads (already decoded).
+    pub fn pad(&self, command: PadCommand) {
+        let _ = self.tx.send(Command::Pad(command));
+    }
 }
 
 impl Drop for SoundPlayer {
@@ -62,13 +70,6 @@ impl Drop for SoundPlayer {
             let _ = t.join();
         }
     }
-}
-
-/// A sound being played: interleaved stereo samples, the next frame, its volume.
-struct Voice {
-    samples: Arc<Vec<f32>>,
-    frame: usize,
-    volume: f32,
 }
 
 /// Decoded sounds by file (`None`: couldn't be decoded, reported once).
@@ -90,30 +91,9 @@ impl Cache {
     }
 }
 
-/// Mixes the next block of `voices` into `block`, dropping finished ones.
-fn mix(voices: &mut Vec<Voice>, block: &mut Block) {
-    block.l.fill(0.0);
-    block.r.fill(0.0);
-    for v in voices.iter_mut() {
-        for i in 0..BLOCK {
-            let f = v.frame + i;
-            let (Some(l), Some(r)) = (v.samples.get(f * 2), v.samples.get(f * 2 + 1)) else {
-                break;
-            };
-            block.l[i] += l * v.volume;
-            block.r[i] += r * v.volume;
-        }
-        v.frame += BLOCK;
-    }
-    voices.retain(|v| v.frame * 2 < v.samples.len());
-    for s in block.l.iter_mut().chain(block.r.iter_mut()) {
-        *s = s.clamp(-1.0, 1.0);
-    }
-}
-
 fn run(mut out: impl MonitorSink, rx: &Receiver<Command>) {
     let mut cache = Cache::default();
-    let mut voices: Vec<Voice> = Vec::new();
+    let mut voices = Voices::default();
     let mut block = Block::default();
     let mut next = Instant::now();
     loop {
@@ -127,66 +107,39 @@ fn run(mut out: impl MonitorSink, rx: &Receiver<Command>) {
         } else {
             rx.try_recv().ok()
         };
+        let idle = voices.is_empty();
         match command {
             Some(Command::Stop) => return,
             Some(Command::Play(path, volume)) => {
                 if let Some(samples) = cache.get(&path) {
-                    if voices.is_empty() {
-                        next = Instant::now();
-                    }
-                    voices.push(Voice {
+                    voices.apply(PadCommand::Play {
+                        key: 0,
                         samples,
-                        frame: 0,
+                        start: 0,
+                        end: 0,
                         volume,
                     });
                 }
-                continue;
             }
+            Some(Command::Pad(c)) => voices.apply(c),
             None => {}
+        }
+        // The clock (re)starts with the first sound after silence.
+        if idle && !voices.is_empty() {
+            next = Instant::now();
         }
         if voices.is_empty() {
             continue;
         }
-        mix(&mut voices, &mut block);
+        block.clear();
+        voices.mix_into(&mut block);
+        for s in block.l.iter_mut().chain(block.r.iter_mut()) {
+            *s = s.clamp(-1.0, 1.0);
+        }
         out.push(&block);
         next += BLOCK_TIME;
         if let Some(wait) = next.checked_duration_since(Instant::now()) {
             std::thread::sleep(wait);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn voice(frames: usize, value: f32, volume: f32) -> Voice {
-        Voice {
-            samples: Arc::new(vec![value; frames * 2]),
-            frame: 0,
-            volume,
-        }
-    }
-
-    #[test]
-    fn mixes_overlapping_sounds_and_drops_finished_ones() {
-        let mut voices = vec![voice(BLOCK + 10, 0.25, 1.0), voice(5, 0.5, 0.5)];
-        let mut block = Block::default();
-        mix(&mut voices, &mut block);
-        assert!((block.l[0] - 0.5).abs() < 1e-6, "0.25 + 0.5 × 0.5");
-        assert!((block.l[5] - 0.25).abs() < 1e-6, "the short sound ended");
-        assert_eq!(voices.len(), 1);
-        mix(&mut voices, &mut block);
-        assert!((block.r[9] - 0.25).abs() < 1e-6);
-        assert_eq!(block.r[10], 0.0);
-        assert!(voices.is_empty());
-    }
-
-    #[test]
-    fn loud_mixes_are_clamped() {
-        let mut voices = vec![voice(BLOCK, 0.9, 1.0), voice(BLOCK, 0.9, 1.0)];
-        let mut block = Block::default();
-        mix(&mut voices, &mut block);
-        assert_eq!(block.l[0], 1.0);
     }
 }

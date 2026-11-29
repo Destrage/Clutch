@@ -4,7 +4,8 @@
 
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { SceneRow, MixerStrip, LiveRow, AudioInspect, InspectorFolds, CanvasTab } from "types.slint";
+import { SceneRow, MixerStrip, LiveRow, AudioInspect, InspectorFolds, CanvasTab, PadRow } from "types.slint";
+import { SoundboardPanel } from "soundboard.slint";
 import { Button, Icon, IconButton, Hint } from "widgets.slint";
 import { ProgramView } from "panels.slint";
 import { ChatPanel, ChatTabRow, ChatLive, ChatLine, ChatStateRow } from "chat.slint";
@@ -169,6 +170,11 @@ export component LiveDeck inherits Rectangle {
     callback chat-toggle-chime();
     in property <int> chat-emote-ms;
     callback chat-text-width(float);
+    // The soundboard (shown once it has a page).
+    in property <[PadRow]> board-pads;
+    in property <[string]> board-pages;
+    in property <int> board-page;
+    callback board-act(string, string);
 
     /// The F-key label for scene `i` ("" past F9, or when the key is the clip hotkey).
     pure function key-label(i: int) -> string {
@@ -501,6 +507,14 @@ export component LiveDeck inherits Rectangle {
                     toggle-chime => { root.chat-toggle-chime(); }
                     emote-ms: root.chat-emote-ms;
                     text-width(w) => { root.chat-text-width(w); }
+                }
+                if root.board-pages.length > 0: SoundboardPanel {
+                    height: min(self.fit-height, root.height * 0.32);
+                    pads: root.board-pads;
+                    pages: root.board-pages;
+                    page: root.board-page;
+                    tile: 76px;
+                    act(k, v) => { root.board-act(k, v); }
                 }
                 Rectangle {
                     border-radius: Theme.radius-l;

@@ -1,7 +1,7 @@
 //! Automation: macros (steps) started by triggers (hotkeys, window focus, timers, events).
 //! Saved with the scene collection because macros refer to its scenes and sources.
 
-use estream_core::{MacroId, SceneId, SourceId};
+use estream_core::{MacroId, PadId, SceneId, SourceId};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -209,6 +209,12 @@ pub enum Step {
     Action {
         id: String,
     },
+    /// Plays a soundboard pad, as if it had been clicked.
+    PlayPad {
+        pad: PadId,
+    },
+    /// Stops every soundboard sound and visual.
+    StopSounds,
     Wait {
         ms: u32,
     },

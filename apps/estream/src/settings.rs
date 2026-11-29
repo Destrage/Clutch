@@ -75,6 +75,11 @@ impl Paths {
         self.root.join("scenes")
     }
 
+    /// Media of imported soundboards (one folder per import).
+    pub fn soundboard(&self) -> PathBuf {
+        self.root.join("soundboard")
+    }
+
     pub fn default_collection(&self) -> PathBuf {
         self.scenes().join("My setup.json")
     }

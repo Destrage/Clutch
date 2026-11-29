@@ -239,6 +239,8 @@ export component TopBar inherits Rectangle {
     in property <string> vcam-tooltip;
     callback toggle-vcam();
     callback open-automation();
+    callback open-soundboard();
+    in property <bool> soundboard-open;
     callback open-clips();
     in property <string> stream-time;
     callback open-palette();
@@ -406,6 +408,15 @@ export component TopBar inherits Rectangle {
                 icon: Icons.zap;
                 tooltip: "Automation: hotkeys, macros and triggers";
                 clicked => { root.open-automation(); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                icon: Icons.music;
+                toggled: root.soundboard-open;
+                tooltip: "Soundboard";
+                clicked => { root.open-soundboard(); }
             }
         }
         VerticalLayout {

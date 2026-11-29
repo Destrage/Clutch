@@ -8,10 +8,11 @@ pub mod focus;
 pub mod hotkeys;
 
 use estream_api::{Output, Studio};
-use estream_core::{CanvasId, MacroId, SceneId};
+use estream_core::{CanvasId, MacroId, PadId, SceneId};
 use estream_engine::Command;
 use estream_project::{
-    Automation, Chord, GameEventKind, Macro, OutputKind, Project, Step, Transition, Trigger,
+    Automation, Chord, GameEventKind, Macro, OutputKind, Project, Soundboard, Step, Transition,
+    Trigger,
 };
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -40,6 +41,14 @@ pub fn output_of(kind: OutputKind) -> Output {
     }
 }
 
+/// What a registered hotkey does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HotkeyTarget {
+    Macro(MacroId),
+    Pad(PadId),
+    StopPads,
+}
+
 struct Run {
     id: MacroId,
     step: usize,
@@ -49,11 +58,15 @@ struct Run {
 /// Watches triggers and runs macros.
 pub struct Runner {
     hotkeys: Option<Box<dyn hotkeys::GlobalHotkeys>>,
-    /// Hotkey registration id → macro, and its keys.
-    hotkey_ids: HashMap<u32, (MacroId, Chord)>,
+    /// Hotkey registration id → what it does, and its keys.
+    hotkey_ids: HashMap<u32, (HotkeyTarget, Chord)>,
     /// The automation the triggers were set up for.
     current: Option<Arc<Project>>,
     automation: Automation,
+    /// The soundboard whose pad hotkeys are registered.
+    soundboard: Soundboard,
+    /// Pads to play (`None`: stop them all) on the next tick, from hotkeys.
+    pads: Vec<Option<PadId>>,
     running: Vec<Run>,
     starts: HashMap<MacroId, VecDeque<Instant>>,
     errors: HashMap<MacroId, String>,
@@ -73,6 +86,8 @@ impl Runner {
             hotkey_ids: HashMap::new(),
             current: None,
             automation: Automation::default(),
+            soundboard: Soundboard::default(),
+            pads: Vec::new(),
             running: Vec::new(),
             starts: HashMap::new(),
             errors: HashMap::new(),
@@ -153,6 +168,15 @@ impl Runner {
     /// Fires the macros bound to `chord` (in-app key presses, tests).
     /// Fires the macros with this hotkey; `false` if none has it.
     pub fn press(&mut self, chord: &Chord, now: Instant) -> bool {
+        let mut any = false;
+        for pad in self.soundboard.pads().filter(|p| &p.hotkey == chord) {
+            self.pads.push(Some(pad.id));
+            any = true;
+        }
+        if !self.soundboard.stop_hotkey.is_empty() && &self.soundboard.stop_hotkey == chord {
+            self.pads.push(None);
+            any = true;
+        }
         let ids: Vec<MacroId> = self
             .automation
             .macros
@@ -164,7 +188,7 @@ impl Runner {
             })
             .map(|m| m.id)
             .collect();
-        let any = !ids.is_empty();
+        any |= !ids.is_empty();
         for id in ids {
             self.start(id, now, false);
         }
@@ -199,6 +223,16 @@ impl Runner {
         self.sync(host, now);
         self.collect_triggers(host, now);
         self.advance(host, now);
+        for pad in std::mem::take(&mut self.pads) {
+            match pad {
+                Some(pad) => {
+                    if let Err(e) = host.play_pad(&pad.to_string()) {
+                        tracing::warn!(error = %e, "soundboard hotkey");
+                    }
+                }
+                None => host.stop_pads(),
+            }
+        }
     }
 
     /// Picks up automation edits (and collection switches).
@@ -216,7 +250,14 @@ impl Runner {
             return;
         }
         let changed = snapshot.automation != self.automation;
+        let board_changed = snapshot.soundboard != self.soundboard;
         self.current = Some(snapshot.clone());
+        if board_changed {
+            self.soundboard = snapshot.soundboard.clone();
+            if !changed {
+                self.register_hotkeys();
+            }
+        }
         if !changed {
             return;
         }
@@ -246,7 +287,8 @@ impl Runner {
                     && !chord.is_empty()
                 {
                     let id = list.len() as u32 + 1;
-                    self.hotkey_ids.insert(id, (m.id, chord.clone()));
+                    self.hotkey_ids
+                        .insert(id, (HotkeyTarget::Macro(m.id), chord.clone()));
                     list.push(hotkeys::Hotkey {
                         id,
                         chord: chord.clone(),
@@ -254,6 +296,23 @@ impl Runner {
                     });
                 }
             }
+        }
+        let pads = self
+            .soundboard
+            .pads()
+            .filter(|p| !p.hotkey.is_empty())
+            .map(|p| (HotkeyTarget::Pad(p.id), &p.hotkey, p.name.clone()));
+        let stop = Some(&self.soundboard.stop_hotkey)
+            .filter(|c| !c.is_empty())
+            .map(|c| (HotkeyTarget::StopPads, c, "Stop all sounds".to_owned()));
+        for (target, chord, label) in pads.chain(stop) {
+            let id = list.len() as u32 + 1;
+            self.hotkey_ids.insert(id, (target, chord.clone()));
+            list.push(hotkeys::Hotkey {
+                id,
+                chord: chord.clone(),
+                label,
+            });
         }
         if let Some(listener) = &self.hotkeys {
             listener.register(list);
@@ -265,8 +324,11 @@ impl Runner {
 
         if let Some(listener) = &self.hotkeys {
             while let Some(id) = listener.try_press() {
-                if let Some((m, _)) = self.hotkey_ids.get(&id) {
-                    fired.push(*m);
+                match self.hotkey_ids.get(&id) {
+                    Some((HotkeyTarget::Macro(m), _)) => fired.push(*m),
+                    Some((HotkeyTarget::Pad(p), _)) => self.pads.push(Some(*p)),
+                    Some((HotkeyTarget::StopPads, _)) => self.pads.push(None),
+                    None => {}
                 }
             }
         }
@@ -531,6 +593,11 @@ pub fn execute(host: &mut dyn Host, step: &Step) -> Result<(), String> {
             } else {
                 Err(format!("there's no action “{id}”"))
             }
+        }
+        Step::PlayPad { pad } => host.play_pad(&pad.to_string()),
+        Step::StopSounds => {
+            host.stop_pads();
+            Ok(())
         }
         Step::Wait { .. } => Ok(()),
     }

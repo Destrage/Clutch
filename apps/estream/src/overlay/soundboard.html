@@ -1,0 +1,158 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Clutch soundboard effects</title>
+<style>
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; }
+  .effect { position: absolute; opacity: 0; will-change: transform, opacity; }
+  .effect img, .effect video { display: block; width: 100%; height: auto; }
+</style>
+</head>
+<body>
+<script>
+"use strict";
+const params = new URLSearchParams(location.search);
+// Effects on screen by pad key: [{ el, timer }].
+const shown = new Map();
+const MARGIN = 0.03;
+
+function connect() {
+  const ws = new WebSocket(`ws://${location.host}/ws?t=${params.get("t")}&source=${params.get("source")}`);
+  ws.onmessage = (e) => {
+    let msg;
+    try { msg = JSON.parse(e.data); } catch { return; }
+    if (msg.type === "effect") show(msg);
+    if (msg.type === "stop") stop(msg.key);
+  };
+  ws.onclose = () => setTimeout(connect, 2000);
+}
+
+// Smooth curves: entries ease out (fast, then settle), exits ease in.
+const EASE_OUT = "cubic-bezier(0.22, 1, 0.36, 1)";
+const EASE_IN = "cubic-bezier(0.55, 0, 1, 0.45)";
+
+/// The entry of `kind`; `away` is the slide's offset (from outside the nearest edge).
+function entering(kind, away) {
+  switch (kind) {
+    case "pop":
+      return [[
+        { opacity: 0, transform: "scale(0.3)", offset: 0 },
+        { opacity: 1, transform: "scale(1.1)", offset: 0.55 },
+        { opacity: 1, transform: "scale(0.97)", offset: 0.8 },
+        { opacity: 1, transform: "scale(1)", offset: 1 },
+      ], { duration: 520, easing: "ease-out" }];
+    case "slide":
+      return [[
+        { opacity: 1, transform: away },
+        { opacity: 1, transform: "translate(0, 0)" },
+      ], { duration: 600, easing: EASE_OUT }];
+    case "none":
+      return [[{ opacity: 1 }, { opacity: 1 }], { duration: 0 }];
+    default:
+      return [[
+        { opacity: 0, transform: "scale(0.96)" },
+        { opacity: 1, transform: "scale(1)" },
+      ], { duration: 450, easing: EASE_OUT }];
+  }
+}
+
+function leaving(kind, away) {
+  switch (kind) {
+    case "pop":
+      return [[
+        { opacity: 1, transform: "scale(1)" },
+        { opacity: 1, transform: "scale(1.06)", offset: 0.3 },
+        { opacity: 0, transform: "scale(0.4)" },
+      ], { duration: 380, easing: EASE_IN }];
+    case "slide":
+      return [[
+        { opacity: 1, transform: "translate(0, 0)" },
+        { opacity: 1, transform: away },
+      ], { duration: 480, easing: EASE_IN }];
+    default:
+      return [[{ opacity: 1 }, { opacity: 0 }], { duration: 400, easing: "ease-in" }];
+  }
+}
+
+function leave(entry, now) {
+  clearTimeout(entry.timer);
+  const el = entry.el;
+  if (now || entry.kind === "none") { el.remove(); return; }
+  const [frames, timing] = leaving(entry.kind, entry.away);
+  const a = el.animate(frames, { ...timing, fill: "forwards" });
+  a.onfinish = () => el.remove();
+  setTimeout(() => el.remove(), timing.duration + 200);
+}
+
+/// Removes the effects of `key`, or every effect without one, at once.
+function stop(key) {
+  for (const [k, list] of shown) {
+    if (key && k !== key) continue;
+    list.forEach((e) => leave(e, true));
+    shown.delete(k);
+  }
+}
+
+function forget(key, entry) {
+  const list = shown.get(key) || [];
+  const i = list.indexOf(entry);
+  if (i >= 0) list.splice(i, 1);
+  if (!list.length) shown.delete(key);
+}
+
+function show(fx) {
+  const W = window.innerWidth, H = window.innerHeight;
+  const el = document.createElement("div");
+  el.className = "effect";
+  const w = Math.max(0.02, Math.min(1, fx.size || 0.35)) * W;
+  el.style.width = w + "px";
+  const media = document.createElement(fx.video ? "video" : "img");
+  media.src = fx.url;
+  // Videos start when they come in, from their first frame.
+  if (fx.video) { media.muted = true; media.playsInline = true; media.preload = "auto"; }
+  el.appendChild(media);
+  document.body.appendChild(el);
+  const entry = { el, timer: 0, kind: fx.animation || "fade", away: "translate(0, 0)" };
+  if (!shown.has(fx.key)) shown.set(fx.key, []);
+  shown.get(fx.key).push(entry);
+
+  // Placed by its anchor once its height is known: corners and edges keep a small margin.
+  const place = () => {
+    const h = el.getBoundingClientRect().height;
+    const mx = MARGIN * W, my = MARGIN * H;
+    const left = fx.ax * (W - w) + (fx.ax === 0 ? mx : fx.ax === 1 ? -mx : 0);
+    const top = fx.ay * (H - h) + (fx.ay === 0 ? my : fx.ay === 1 ? -my : 0);
+    el.style.left = left + "px";
+    el.style.top = top + "px";
+    // Slides come from just outside the nearest edge: the side for side places, else above
+    // for the top row and below for the rest.
+    entry.away = fx.ax === 0 ? `translate(${-(left + w)}px, 0)`
+      : fx.ax === 1 ? `translate(${W - left}px, 0)`
+      : fx.ay === 0 ? `translate(0, ${-(top + h)}px)`
+      : `translate(0, ${H - top}px)`;
+  };
+  const start = (mediaSeconds) => {
+    place();
+    const [frames, timing] = entering(entry.kind, entry.away);
+    el.animate(frames, { ...timing, fill: "forwards" });
+    if (fx.video) media.play().catch(() => {});
+    const seconds = fx.seconds > 0 ? fx.seconds : mediaSeconds > 0 ? mediaSeconds : 3;
+    entry.timer = setTimeout(() => { forget(fx.key, entry); leave(entry, false); }, seconds * 1000);
+  };
+  if (fx.video) {
+    let started = false;
+    const go = () => { if (!started) { started = true; start(isFinite(media.duration) ? media.duration : 0); } };
+    media.onloadedmetadata = go;
+    media.onerror = go;
+    setTimeout(go, 1500);
+  } else {
+    media.onload = () => start(0);
+    media.onerror = () => start(0);
+  }
+}
+
+connect();
+</script>
+</body>
+</html>

@@ -16,6 +16,7 @@ pub mod mux;
 pub mod output;
 pub mod player;
 pub mod settings;
+pub mod soundboard;
 pub mod sounds;
 pub mod stream;
 pub mod thumbnail;

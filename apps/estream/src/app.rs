@@ -36,6 +36,7 @@ use std::time::{Duration, Instant};
 
 mod mask_ui;
 mod motion_ui;
+mod soundboard_ui;
 
 pub type Shared = Rc<RefCell<App>>;
 
@@ -191,6 +192,10 @@ pub struct App {
     auto_selected: Option<estream_core::MacroId>,
     /// Trigger whose hotkey is being recorded.
     auto_recording: Option<usize>,
+    /// The soundboard: decoded sounds and what is playing.
+    board: crate::soundboard::Runtime,
+    /// The soundboard panel and editor.
+    board_ui: soundboard_ui::BoardUi,
     /// The Automation dialog's lists, kept across refreshes (see [`AutoModels`]).
     auto_models: AutoModels,
     /// The settings form's lists, kept across refreshes (see [`FormModels`]).
@@ -1209,6 +1214,8 @@ impl App {
             runner: Some(new_runner()),
             auto_selected: None,
             auto_recording: None,
+            board: Default::default(),
+            board_ui: Default::default(),
             auto_models: AutoModels::default(),
             form_models: FormModels::default(),
             zoom: Default::default(),
@@ -3176,6 +3183,8 @@ impl App {
         self.start_overlay_server();
         registry.register(crate::overlay::alerts::source_type());
         registry.register(crate::overlay::chat::source_type());
+        registry.register(crate::overlay::soundboard::source_type());
+        registry.register(estream_media::soundboard::source_type());
         if let Some(w) = self.window() {
             w.set_source_types(ModelRc::new(VecModel::from(source_types(&registry))));
         }
@@ -3499,6 +3508,7 @@ impl App {
         self.tick_clips_view();
         self.tick_overlays();
         self.tick_montages();
+        self.tick_soundboard();
         self.tick_automation();
         if self.health_at.elapsed() >= Duration::from_secs(1) {
             self.health_at = Instant::now();
@@ -10205,6 +10215,11 @@ impl App {
             scenes,
             sources,
             actions,
+            pads: snapshot
+                .soundboard
+                .pads()
+                .map(|p| (p.id, p.name.clone()))
+                .collect(),
         }
     }
 
@@ -10351,6 +10366,15 @@ impl App {
                                 row.kind = "wait".into();
                                 row.number = *ms as f32;
                             }
+                            Step::PlayPad { pad } => {
+                                row.kind = "pad".into();
+                                row.index = pickers
+                                    .pads
+                                    .iter()
+                                    .position(|(p, _)| p == pad)
+                                    .map_or(-1, |i| i as i32);
+                            }
+                            Step::StopSounds => row.kind = "stop-sounds".into(),
                         }
                         row
                     })
@@ -10397,6 +10421,10 @@ impl App {
                     .collect(),
             ),
             game_names: strings(&m.games, games.clone()),
+            pad_names: strings(
+                &m.pads,
+                pickers.pads.iter().map(|(_, n)| n.clone()).collect(),
+            ),
             recording: self.auto_recording.map_or(-1, |i| i as i32),
             error: selected
                 .and_then(|m| runner.and_then(|r| r.last_error(m.id)))
@@ -10589,6 +10617,11 @@ impl App {
                         before: 20,
                         after: 5,
                     },
+                    9 => match p.pads.first() {
+                        Some((pad, _)) => Step::PlayPad { pad: *pad },
+                        None => return,
+                    },
+                    10 => Step::StopSounds,
                     _ => Step::Wait { ms: 1000 },
                 });
             }),
@@ -10651,6 +10684,13 @@ impl App {
                     *id = action.clone();
                 }
             }),
+            "step-pad" => self.change_macro(|m, p| {
+                if let (Some(Step::PlayPad { pad }), Some((id, _))) =
+                    (m.steps.get_mut(i), p.pads.get(n))
+                {
+                    *pad = *id;
+                }
+            }),
             "step-ms" => self.change_macro(|m, _| {
                 if let Some(Step::Wait { ms }) = m.steps.get_mut(i) {
                     *ms = value.round().max(0.0) as u32;
@@ -10690,23 +10730,24 @@ impl App {
         }
     }
 
-    /// A key press while recording a hotkey.
-    pub fn automation_key(&mut self, text: &str, ctrl: bool, alt: bool, shift: bool, meta: bool) {
-        use estream_project::Trigger;
-        let Some(index) = self.auto_recording else {
-            return;
-        };
+    /// A key press while a hotkey is being recorded: Esc cancels, a modifier on its own keeps
+    /// listening, and a bare letter is refused (it would block typing everywhere).
+    fn recorded_hotkey(
+        &mut self,
+        text: &str,
+        ctrl: bool,
+        alt: bool,
+        shift: bool,
+        meta: bool,
+    ) -> Recorded {
         if text == "\u{1b}" {
-            self.auto_recording = None;
-            self.refresh_automation();
-            return;
+            return Recorded::Cancelled;
         }
         let Some(chord) =
             estream_automation::hotkeys::chord_from_slint(text, ctrl, alt, shift, meta)
         else {
-            return; // a modifier on its own: keep listening
+            return Recorded::Listening;
         };
-        // A bare letter would steal that key from every program; ask for a modifier.
         let special = chord.key.starts_with('F') && chord.key.len() > 1
             || chord.key.starts_with("Num")
             || chord.key.starts_with("Media")
@@ -10716,8 +10757,26 @@ impl App {
                 "Use Ctrl, Alt or Win with that key (it would block typing everywhere)".into(),
                 false,
             );
-            return;
+            return Recorded::Listening;
         }
+        Recorded::Chord(chord)
+    }
+
+    /// A key press while recording a hotkey.
+    pub fn automation_key(&mut self, text: &str, ctrl: bool, alt: bool, shift: bool, meta: bool) {
+        use estream_project::Trigger;
+        let Some(index) = self.auto_recording else {
+            return;
+        };
+        let chord = match self.recorded_hotkey(text, ctrl, alt, shift, meta) {
+            Recorded::Listening => return,
+            Recorded::Cancelled => {
+                self.auto_recording = None;
+                self.refresh_automation();
+                return;
+            }
+            Recorded::Chord(c) => c,
+        };
         self.auto_recording = None;
         self.change_macro(|m, _| {
             if let Some(Trigger::Hotkey { chord: c }) = m.triggers.get_mut(index) {
@@ -12732,6 +12791,13 @@ impl App {
             Action::SaveReplay => self.save_replay(),
             Action::RevealOutput => self.reveal_output(),
             Action::OpenAutomation => self.open_automation(),
+            Action::ToggleSoundboard => {
+                if let Some(w) = self.window() {
+                    w.set_board_open(!w.get_board_open());
+                }
+            }
+            Action::EditSoundboard => self.open_board_editor(),
+            Action::StopSounds => self.stop_all_pads(),
             Action::OpenStats => self.open_stats(),
             Action::OpenClips => self.open_clips(),
             Action::OpenMontages => self.open_montages(false),
@@ -13088,12 +13154,22 @@ impl App {
     }
 }
 
+/// A key press while a hotkey is being recorded.
+enum Recorded {
+    /// A modifier on its own, or a refused key: keep listening.
+    Listening,
+    Cancelled,
+    Chord(estream_project::Chord),
+}
+
 /// Editor choices with the ids behind them.
 struct AutomationPickers {
     scenes: Vec<(SceneId, String)>,
     sources: Vec<(SourceId, String)>,
     /// (action id, "Category — Title")
     actions: Vec<(String, String)>,
+    /// Soundboard pads.
+    pads: Vec<(estream_core::PadId, String)>,
 }
 
 impl estream_automation::Host for App {
@@ -13401,6 +13477,18 @@ impl estream_api::Studio for App {
         markers.save(path).map_err(|e| e.to_string())
     }
 
+    fn pad_names(&self) -> Vec<String> {
+        self.board_pad_names()
+    }
+
+    fn play_pad(&mut self, pad: &str) -> Result<(), String> {
+        self.play_pad_named(pad)
+    }
+
+    fn stop_pads(&mut self) {
+        self.stop_all_pads();
+    }
+
     fn press_input_button(&mut self, source: SourceId, property: &str) -> Result<(), String> {
         let kind = self
             .engine
@@ -13657,6 +13745,7 @@ struct AutoModels {
     actions: Rc<VecModel<SharedString>>,
     events: Rc<VecModel<SharedString>>,
     games: Rc<VecModel<SharedString>>,
+    pads: Rc<VecModel<SharedString>>,
 }
 
 /// The settings form's lists. The form is rebuilt from background work too (account
@@ -14006,6 +14095,8 @@ fn source_types(registry: &estream_engine::SourceRegistry) -> Vec<SourceType> {
                 .filter(|t| !order.contains(&t.kind.as_str())),
         )
         .filter(|t| t.is_available())
+        // The soundboard adds its own sources.
+        .filter(|t| !t.kind.starts_with("soundboard"))
         .map(|t| SourceType {
             kind: t.kind.clone().into(),
             title: t.name.clone().into(),
@@ -14229,6 +14320,22 @@ pub fn install(app: &Shared, w: &AppWindow) -> Vec<slint::Timer> {
         .automation_text(&f, i, &s));
     on!(on_automation_key, |a, t, c, al, s, m| a
         .automation_key(&t, c, al, s, m));
+    on!(on_board_act, |a, k, v| a.board_act(&k, &v));
+    on!(on_pad_set, |a, k, t, v| a.pad_set(&k, &t, v));
+    on!(on_board_key, |a, t, c, al, s, m| a
+        .board_key(&t, c, al, s, m));
+    // Files dropped on the window become soundboard pads while the soundboard is open.
+    {
+        use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
+        let app = app.clone();
+        w.window().on_winit_window_event(move |_, event| {
+            if let winit::event::WindowEvent::DroppedFile(path) = event {
+                let path = path.clone();
+                with(&app, move |a| a.dropped_file(path));
+            }
+            EventResult::Propagate
+        });
+    }
     on!(on_clips_action, |a, f, i, v| a.clips_action(&f, i, v));
     on!(on_montage_action, |a, f, i, v| a.montage_action(&f, i, v));
     on!(on_montage_text, |a, f, s| a.montage_text(&f, &s));
