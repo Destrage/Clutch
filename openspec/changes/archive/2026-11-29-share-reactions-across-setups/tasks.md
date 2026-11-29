@@ -13,4 +13,4 @@
 - [x] 2.5 Editor: "Only in this setup" switch per page
 
 ## 3. Check
-- [ ] 3.1 A reaction made in one setup plays in another; a setup-only page stays in its setup
+- [x] 3.1 A reaction made in one setup plays in another; a setup-only page stays in its setup
