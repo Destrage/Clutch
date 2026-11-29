@@ -121,7 +121,7 @@ pub trait Studio {
 
     /// Plays the soundboard pad with this name (or id), as if it had been clicked.
     fn play_pad(&mut self, pad: &str) -> Result<(), String> {
-        Err(format!("no soundboard pad named “{pad}”"))
+        Err(format!("no reaction named “{pad}”"))
     }
 
     /// Stops every soundboard sound and visual.

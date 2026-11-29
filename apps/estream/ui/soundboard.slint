@@ -190,7 +190,7 @@ export component SoundboardPanel inherits Rectangle {
             spacing: 8px;
             VerticalLayout { alignment: center; Icon { source: Icons.music; size: 16px; tint: Theme.text-muted; } }
             Text {
-                text: "Soundboard";
+                text: "Reactions";
                 color: Theme.text;
                 font-size: Theme.font-m;
                 font-weight: 700;
@@ -214,7 +214,7 @@ export component SoundboardPanel inherits Rectangle {
                 alignment: center;
                 IconButton {
                     icon: Icons.pencil;
-                    tooltip: "Edit soundboard";
+                    tooltip: "Edit reactions";
                     clicked => { root.act("edit", ""); }
                 }
             }
@@ -400,9 +400,9 @@ export component SoundboardEditor inherits Modal {
             VerticalLayout {
                 spacing: 2px;
                 horizontal-stretch: 1;
-                Text { text: "Soundboard"; color: Theme.text; font-size: Theme.font-l; font-weight: 700; }
+                Text { text: "Reactions"; color: Theme.text; font-size: Theme.font-l; font-weight: 700; }
                 Text {
-                    text: root.form.note != "" ? root.form.note : "Pads are saved with this setup. Drop sound or picture files on Clutch to add pads.";
+                    text: root.form.note != "" ? root.form.note : "Reactions are saved with this setup. Drop sound, picture or video files on Clutch to add them.";
                     color: Theme.text-faint;
                     font-size: Theme.font-s;
                     wrap: word-wrap;
@@ -459,7 +459,7 @@ export component SoundboardEditor inherits Modal {
                     spacing: 6px;
                     Button { text: "Add files…"; has-icon: true; icon: Icons.folder-open; tooltip: "Sounds, pictures or videos: one pad each"; clicked => { root.act("add-files", ""); } }
                     Button { text: "Import…"; tooltip: "Add the pages of a .clutchsound file"; clicked => { root.act("import", ""); } }
-                    Button { text: "Share…"; tooltip: "Save this soundboard as one .clutchsound file"; clicked => { root.act("share", ""); } }
+                    Button { text: "Share…"; tooltip: "Save these reactions as one .clutchsound file"; clicked => { root.act("share", ""); } }
                 }
                 Field {
                     label: "Stop all hotkey";

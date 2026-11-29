@@ -124,7 +124,7 @@ impl App {
                 .any(|s| s.kind == estream_media::soundboard::KIND)
         {
             let mut def = SourceDef::new(
-                "Soundboard",
+                "Reactions",
                 estream_media::soundboard::KIND,
                 serde_json::json!({}),
             );
@@ -163,9 +163,9 @@ impl App {
                 }
                 None => {
                     let name = if p.canvases.len() > 1 {
-                        format!("Soundboard effects ({})", canvas.name)
+                        format!("Reactions on screen ({})", canvas.name)
                     } else {
-                        "Soundboard effects".to_owned()
+                        "Reactions on screen".to_owned()
                     };
                     let def = SourceDef::new(name, effects::KIND, settings);
                     let id = def.id;
@@ -216,7 +216,7 @@ impl App {
             .ok_or("that pad no longer exists")?;
         if pad.sound.is_none() && pad.visual.is_none() {
             return Err(format!(
-                "“{}” has no sound or picture yet: edit the soundboard to add one",
+                "“{}” has no sound or picture yet: edit reactions to add one",
                 pad.name
             ));
         }
@@ -343,7 +343,7 @@ impl App {
             .soundboard()
             .by_name(name)
             .map(|p| p.id)
-            .ok_or_else(|| format!("no soundboard pad named “{name}”"))?;
+            .ok_or_else(|| format!("no reaction named “{name}”"))?;
         self.play_pad_now(id)
     }
 
@@ -765,8 +765,8 @@ impl App {
 
     fn import_board(&mut self) {
         let Some(file) = rfd::FileDialog::new()
-            .set_title("Import a soundboard")
-            .add_filter("Clutch soundboard", &[archive::EXTENSION])
+            .set_title("Import reactions")
+            .add_filter("Clutch reactions", &[archive::EXTENSION])
             .pick_file()
         else {
             return;
@@ -795,20 +795,20 @@ impl App {
                 );
                 self.refresh_board();
             }
-            Err(e) => self.toast(format!("That soundboard couldn't be imported: {e}"), true),
+            Err(e) => self.toast(format!("Those reactions couldn't be imported: {e}"), true),
         }
     }
 
     fn share_board(&mut self) {
         let board = self.soundboard();
         if board.pads().next().is_none() {
-            self.toast("Add a pad before sharing the soundboard".into(), true);
+            self.toast("Add a reaction before sharing".into(), true);
             return;
         }
         let Some(mut file) = rfd::FileDialog::new()
-            .set_title("Share soundboard")
+            .set_title("Share reactions")
             .set_file_name(format!("{}.{}", self.collection_stem(), archive::EXTENSION))
-            .add_filter("Clutch soundboard", &[archive::EXTENSION])
+            .add_filter("Clutch reactions", &[archive::EXTENSION])
             .save_file()
         else {
             return;
@@ -828,7 +828,7 @@ impl App {
                     if missing.len() == 1 { "" } else { "s" }
                 );
             }
-            Err(e) => self.toast(format!("The soundboard couldn't be saved: {e}"), true),
+            Err(e) => self.toast(format!("The reactions couldn't be saved: {e}"), true),
         }
         self.refresh_board();
     }
@@ -838,7 +838,7 @@ impl App {
         self.collection
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "Soundboard".into())
+            .unwrap_or_else(|| "Reactions".into())
     }
 
     /// The editor's fields for the chosen pad.

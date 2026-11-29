@@ -34,8 +34,8 @@ fn page(settings: &Value) -> Value {
 pub fn source_type() -> SourceType {
     estream_capture::media::browser::page_source_type(
         KIND,
-        "Soundboard effects",
-        "Soundboard pictures and videos over every scene",
+        "Reactions on screen",
+        "Reaction pictures and videos over every scene",
         |_| PropertySchema::new(vec![]),
         page,
     )

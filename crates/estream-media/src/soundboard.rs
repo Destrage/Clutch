@@ -1,4 +1,4 @@
-//! Soundboard audio. Pads the stream hears play through the "Soundboard" mixer source (one per
+//! Soundboard audio. Pads the stream hears play through the "Reactions" mixer source (one per
 //! setup, with its own knob, mute and track routing); pads the streamer hears play on the
 //! monitoring device through [`crate::sounds::SoundPlayer`]. Both mix the same keyed voices.
 
@@ -146,8 +146,8 @@ impl AudioSource for SoundboardSource {
 pub fn source_type() -> SourceType {
     SourceType::audio(
         KIND,
-        "Soundboard",
-        "Soundboard pads the stream hears",
+        "Reactions",
+        "Reactions the stream hears",
         |_| PropertySchema::new(vec![]),
         |_| {
             let (tx, rx) = channel();
