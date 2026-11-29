@@ -1016,6 +1016,9 @@ export struct BoardForm {
     open: bool,
     pages: [string],
     page: int,
+    /// The page is kept to the open setup (`setup-name`) rather than shared.
+    page-setup-only: bool,
+    setup-name: string,
     pads: [PadRow],
     colors: [color],
     pad: PadForm,

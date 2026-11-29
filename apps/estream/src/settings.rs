@@ -75,6 +75,11 @@ impl Paths {
         self.root.join("scenes")
     }
 
+    /// Reactions shared by every setup (pages not kept to one setup).
+    pub fn reactions(&self) -> PathBuf {
+        self.root.join("reactions.json")
+    }
+
     /// WebM copies of soundboard videos the browser can't play: the local cache, as they can
     /// be made again.
     pub fn soundboard_videos(&self) -> PathBuf {

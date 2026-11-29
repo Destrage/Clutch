@@ -7,7 +7,7 @@ use crate::overlay::soundboard as effects;
 use crate::soundboard::{Press, VisualFile, file_name};
 use crate::ui::{BoardForm, PadCanvas, PadForm, PadRow};
 use estream_core::PadId;
-use estream_project::soundboard::{COLORS, SOUND_FILES, VISUAL_FILES, archive};
+use estream_project::soundboard::{COLORS, SOUND_FILES, VISUAL_FILES, archive, shared};
 use estream_project::{
     Again, Chord, Hear, Pad, PadAnimation, PadPage, PadSound, PadVisual, Place, Soundboard,
 };
@@ -36,6 +36,8 @@ pub(super) struct BoardUi {
     /// Effects for layers whose page hasn't connected yet (a layer just added): (layer,
     /// message, since).
     pending: Vec<(String, String, Instant)>,
+    /// The shared reactions as last read or written (written again only when they change).
+    shared: Option<Soundboard>,
 }
 
 /// A preview frame made in the background: the visual's file and the JPEG made, if any.
@@ -370,6 +372,7 @@ impl App {
         };
         self.board_ui.seen = Some(snapshot.clone());
         if changed {
+            self.write_shared_reactions(&snapshot.soundboard);
             self.board.preload(&snapshot.soundboard);
             let cache = self.paths.soundboard_videos();
             self.board.prepare_videos(&snapshot.soundboard, &cache);
@@ -377,6 +380,61 @@ impl App {
         let previews = self.take_previews();
         if changed || ended || previews {
             self.refresh_board();
+        }
+    }
+
+    /// The board `project` opens with: the shared reactions, then its own setup-only pages.
+    /// The first time (no shared file yet), every setup's pages become shared.
+    pub(super) fn with_shared_reactions(&mut self, mut project: Project) -> Project {
+        let path = self.paths.reactions();
+        let shared = match shared::read(&path) {
+            Ok(Some(board)) => board,
+            Ok(None) => self.merge_setup_reactions(&project.soundboard, &path),
+            Err(e) => {
+                // Kept aside, and made again from the setups.
+                tracing::warn!(error = %e, "shared reactions couldn't be read");
+                let _ = std::fs::rename(&path, path.with_extension("broken.json"));
+                self.merge_setup_reactions(&project.soundboard, &path)
+            }
+        };
+        project.soundboard = shared::combine(&shared, &project.soundboard);
+        self.board_ui.shared = Some(shared::shared_part(&project.soundboard));
+        project
+    }
+
+    /// Makes the shared file from the pages of the setup being opened and every other setup.
+    fn merge_setup_reactions(&self, opening: &Soundboard, path: &std::path::Path) -> Soundboard {
+        let mut board = Soundboard::default();
+        shared::merge_into(&mut board, opening);
+        for name in self.setup_list() {
+            let file = self.setup_path(&name);
+            if file == self.collection {
+                continue;
+            }
+            match persist::load(&file) {
+                Ok(l) => shared::merge_into(&mut board, &l.project.soundboard),
+                Err(e) => tracing::warn!(setup = %name, error = %e, "setup's reactions not read"),
+            }
+        }
+        match shared::write(path, &board) {
+            Ok(()) => tracing::info!(
+                pads = board.pads().count(),
+                "reactions shared by every setup"
+            ),
+            Err(e) => tracing::warn!(error = %e, "shared reactions couldn't be saved"),
+        }
+        board
+    }
+
+    /// Saves the board's shared pages when they changed.
+    fn write_shared_reactions(&mut self, board: &Soundboard) {
+        let part = shared::shared_part(board);
+        if self.board_ui.shared.as_ref() == Some(&part) {
+            return;
+        }
+        match shared::write(&self.paths.reactions(), &part) {
+            Ok(()) => self.board_ui.shared = Some(part),
+            Err(e) => self.toast(format!("Reactions couldn't be saved: {e}"), true),
         }
     }
 
@@ -516,6 +574,8 @@ impl App {
             open: true,
             pages: ModelRc::new(VecModel::from(pages)),
             page: page as i32,
+            page_setup_only: board.pages.get(page).is_some_and(|p| p.setup_only),
+            setup_name: self.collection_name().into(),
             pads: ModelRc::new(VecModel::from(rows)),
             colors: ModelRc::new(VecModel::from(
                 COLORS.iter().map(|c| color(*c)).collect::<Vec<_>>(),
@@ -709,6 +769,14 @@ impl App {
                     b.pages.remove(page);
                 }
             }),
+            "page-setup-only" => {
+                let on = value == "1";
+                self.change_board(move |b, page| {
+                    if let Some(p) = b.pages.get_mut(page) {
+                        p.setup_only = on;
+                    }
+                });
+            }
             "page-rename" => {
                 let name = value.trim().to_owned();
                 if !name.is_empty() {

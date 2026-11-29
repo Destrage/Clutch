@@ -446,6 +446,26 @@ export component SoundboardEditor inherits Modal {
                     accepted(t) => { root.act("page-rename", t); }
                     edited(t) => { root.act("page-rename", t); }
                 }
+                HorizontalLayout {
+                    spacing: 8px;
+                    VerticalLayout {
+                        alignment: center;
+                        Toggle {
+                            checked: root.form.page-setup-only;
+                            toggled(v) => { root.act("page-setup-only", v ? "1" : "0"); }
+                        }
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.form.page-setup-only
+                            ? "Only in “" + root.form.setup-name + "”"
+                            : "Only in this setup (now in every setup)";
+                        color: Theme.text-muted;
+                        font-size: Theme.font-s;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
                 grid := PadGrid {
                     height: self.needed-height;
                     pads: root.form.pads;
