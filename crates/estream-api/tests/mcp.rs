@@ -18,6 +18,8 @@ struct FakeStudio {
     engine: Engine,
     active: [bool; 4],
     markers: usize,
+    played: Vec<String>,
+    stops: usize,
 }
 
 fn index(o: Output) -> usize {
@@ -105,6 +107,16 @@ impl Studio for FakeStudio {
         self.markers += 1;
         Ok(())
     }
+    fn pad_names(&self) -> Vec<String> {
+        vec!["Bruh".into(), "Airhorn".into()]
+    }
+    fn play_pad(&mut self, pad: &str) -> Result<(), String> {
+        self.played.push(pad.into());
+        Ok(())
+    }
+    fn stop_pads(&mut self) {
+        self.stops += 1;
+    }
 }
 
 /// Scenes "Gameplay" (on air: "Box", "Mic", "Overlay") and "BRB"; a source with a secret in
@@ -138,6 +150,8 @@ fn studio() -> FakeStudio {
         engine,
         active: [false; 4],
         markers: 0,
+        played: Vec::new(),
+        stops: 0,
     }
 }
 
@@ -362,6 +376,9 @@ fn lists_tools_with_safety_annotations() {
         "set_mute",
         "save_replay",
         "add_marker",
+        "list_sounds",
+        "play_sound",
+        "stop_sounds",
         "start_recording",
         "stop_recording",
         "start_streaming",
@@ -489,6 +506,45 @@ fn changes_sources_and_sound() {
     );
     assert!(err);
     assert!(text.contains("isn't a text source"), "{text}");
+}
+
+#[test]
+fn plays_and_stops_soundboard_pads() {
+    let mut s = studio();
+    let mut mcp = Mcp::start(0, TOKEN.into()).unwrap();
+    let session = connect(&mut mcp, &mut s);
+    let (err, text) = tool(&mut mcp, &mut s, false, &session, "list_sounds", json!({}));
+    assert!(!err);
+    assert!(text.contains("Bruh") && text.contains("Airhorn"), "{text}");
+    // Names match without case, and the pad plays under its own name.
+    let (err, _) = tool(
+        &mut mcp,
+        &mut s,
+        false,
+        &session,
+        "play_sound",
+        json!({ "pad": "bruh" }),
+    );
+    assert!(!err);
+    assert_eq!(s.played, ["Bruh"]);
+    let (err, text) = tool(
+        &mut mcp,
+        &mut s,
+        false,
+        &session,
+        "play_sound",
+        json!({ "pad": "Rimshot" }),
+    );
+    assert!(err);
+    // The error names the pads there are.
+    assert!(
+        text.contains("Rimshot") && text.contains("Airhorn"),
+        "{text}"
+    );
+    assert_eq!(s.played.len(), 1);
+    let (err, _) = tool(&mut mcp, &mut s, false, &session, "stop_sounds", json!({}));
+    assert!(!err);
+    assert_eq!(s.stops, 1);
 }
 
 #[test]

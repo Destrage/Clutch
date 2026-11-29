@@ -17,7 +17,7 @@
 ## 4. Control
 - [x] 4.1 Hotkeys per pad and for Stop all
 - [x] 4.2 Macro steps, obs-websocket hotkey list and vendor requests
-- [ ] 4.3 MCP tool (once add-mcp-server is on main)
+- [x] 4.3 MCP tools: `list_sounds`, `play_sound`, `stop_sounds`
 
 ## 5. Check
 - [ ] 5.1 Tests; in-app check: sound only, visual only, both, me only, two canvases, recording track routing
