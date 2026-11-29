@@ -1145,6 +1145,9 @@ export component StatusBar inherits Rectangle {
     in property <string> version;
     callback open-stats();
     callback open-about();
+    /// Names of AI assistants connected over MCP ("" = none).
+    in property <string> mcp-clients;
+    callback open-mcp();
 
     height: 28px * Theme.grow;
     background: Theme.bg;
@@ -1205,6 +1208,27 @@ export component StatusBar inherits Rectangle {
                 color: root.stream-health == 1 ? Theme.text-muted : root.stream-health == 2 ? Theme.warn : Theme.live;
                 font-size: Theme.font-xs;
                 vertical-alignment: center;
+            }
+        }
+        if root.mcp-clients != "": Text {
+            text: "AI assistant connected";
+            color: Theme.accent;
+            font-size: Theme.font-xs;
+            vertical-alignment: center;
+            accessible-role: button;
+            accessible-label: "AI assistant connected: " + root.mcp-clients;
+            TouchArea {
+                mouse-cursor: MouseCursor.pointer;
+                clicked => { root.open-mcp(); }
+                changed has-hover => {
+                    if (self.has-hover) {
+                        Hint.text = "Connected: " + root.mcp-clients + ". Click for AI assistant settings.";
+                        Hint.x = parent.absolute-position.x + parent.width / 2;
+                        Hint.y = parent.absolute-position.y - 28px;
+                    } else {
+                        Hint.text = "";
+                    }
+                }
             }
         }
         Text { text: root.message; color: Theme.text-faint; font-size: Theme.font-xs; vertical-alignment: center; }

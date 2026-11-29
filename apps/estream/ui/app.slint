@@ -103,6 +103,8 @@ export component AppWindow inherits Window {
     in property <bool> browser-selected;
     in property <string> browser-status;
     in property <string> remote-status;
+    in property <string> mcp-status;
+    in property <string> mcp-clients;
     callback browser-reload();
     in property <[string]> video-filter-kinds;
     callback vfilter-add(int);
@@ -791,6 +793,8 @@ export component AppWindow inherits Window {
                 version: root.app-version;
                 open-stats => { root.action("stats"); }
                 open-about => { root.action("about"); }
+                mcp-clients: root.mcp-clients;
+                open-mcp => { root.settings-page = 5; root.action("settings"); }
             }
         }
         }
@@ -991,6 +995,7 @@ export component AppWindow inherits Window {
     if root.settings-open: SettingsDialog {
         form: root.settings-form;
         remote-status: root.remote-status;
+        mcp-status: root.mcp-status;
         page <=> root.settings-page;
         set(k, v) => { root.settings-set(k, v); }
         set-text(k, v) => { root.settings-text(k, v); }

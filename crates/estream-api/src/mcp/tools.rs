@@ -1,0 +1,817 @@
+//! The tools Clutch offers AI assistants. They run on the app thread (from [`super::Mcp::tick`]);
+//! every change goes through the engine's command bus or the same [`Studio`] call the UI uses,
+//! so undo, remote clients and the studio see it as they would a click.
+//!
+//! Results are short JSON with names (not only ids), shaped for a model to read. Nothing here
+//! returns source settings, stream keys, account tokens or passwords.
+
+use crate::studio::{Output, Studio};
+use estream_engine::{Command, Engine, ItemPatch};
+use estream_project::{ItemContent, Project, Scene, SceneItem, SourceDef};
+use serde_json::{Value, json};
+use std::sync::atomic::Ordering::Relaxed;
+
+/// Where the user allows outputs from assistants (used in refusals).
+pub const ALLOW_OUTPUTS_HINT: &str = "Going live and stopping outputs from an AI assistant is off. \
+     The user can allow it in Clutch: Settings → Remote control → AI assistants → \
+     Allow going live and stopping outputs.";
+
+struct Tool {
+    name: &'static str,
+    title: &'static str,
+    description: &'static str,
+    /// JSON schema properties and the required ones.
+    params: fn() -> (Value, &'static [&'static str]),
+    read_only: bool,
+    /// Ends something the user may not want ended, or goes live.
+    destructive: bool,
+}
+
+fn none() -> (Value, &'static [&'static str]) {
+    (json!({}), &[])
+}
+
+const TOOLS: &[Tool] = &[
+    Tool {
+        name: "get_status",
+        title: "Studio status",
+        description: "What Clutch is doing now: the open setup, each canvas and its scene on air, \
+                      whether streaming, recording, the replay buffer and the virtual camera are \
+                      on, dropped frames, CPU and current health alerts.",
+        params: none,
+        read_only: true,
+        destructive: false,
+    },
+    Tool {
+        name: "list_setups",
+        title: "List setups",
+        description: "The user's setups (one per game or kind of stream) and which one is open.",
+        params: none,
+        read_only: true,
+        destructive: false,
+    },
+    Tool {
+        name: "list_canvases",
+        title: "List canvases",
+        description: "The open setup's canvases (output pictures such as 16:9 and 9:16), with size, \
+                      frame rate and the scene each one shows.",
+        params: none,
+        read_only: true,
+        destructive: false,
+    },
+    Tool {
+        name: "list_scenes",
+        title: "List scenes",
+        description: "Scenes in the open setup, which canvas each belongs to, and which are on air.",
+        params: || {
+            (
+                json!({ "canvas": { "type": "string", "description": "Only scenes of this canvas (name)." } }),
+                &[],
+            )
+        },
+        read_only: true,
+        destructive: false,
+    },
+    Tool {
+        name: "list_sources",
+        title: "List sources",
+        description: "Sources in a scene (what it shows, top first, with visibility), or every \
+                      source in the setup when no scene is given. Sources with sound include \
+                      volume and mute.",
+        params: || {
+            (
+                json!({ "scene": { "type": "string", "description": "Scene name. Leave out for all sources." } }),
+                &[],
+            )
+        },
+        read_only: true,
+        destructive: false,
+    },
+    Tool {
+        name: "get_stats",
+        title: "Performance stats",
+        description: "Frame rate, render time, frames dropped while rendering and encoding, CPU, \
+                      memory and free disk space.",
+        params: none,
+        read_only: true,
+        destructive: false,
+    },
+    Tool {
+        name: "get_health",
+        title: "Health alerts",
+        description: "Current problems Clutch has noticed (dropped frames, overloaded encoder, \
+                      network trouble), each with what to do about it.",
+        params: none,
+        read_only: true,
+        destructive: false,
+    },
+    Tool {
+        name: "switch_scene",
+        title: "Switch scene",
+        description: "Puts a scene on air (with the current transition).",
+        params: || {
+            (
+                json!({
+                    "scene": { "type": "string", "description": "Scene name." },
+                    "canvas": { "type": "string", "description": "Canvas name, when several canvases have a scene with this name." },
+                }),
+                &["scene"],
+            )
+        },
+        read_only: false,
+        destructive: false,
+    },
+    Tool {
+        name: "set_source_visible",
+        title: "Show or hide a source",
+        description: "Shows or hides a source in a scene (the scene on air when no scene is given).",
+        params: || {
+            (
+                json!({
+                    "source": { "type": "string", "description": "Source name." },
+                    "visible": { "type": "boolean" },
+                    "scene": { "type": "string", "description": "Scene name. Leave out for the scene on air." },
+                }),
+                &["source", "visible"],
+            )
+        },
+        read_only: false,
+        destructive: false,
+    },
+    Tool {
+        name: "set_text",
+        title: "Set text",
+        description: "Changes what a text source says.",
+        params: || {
+            (
+                json!({
+                    "source": { "type": "string", "description": "Name of a text source." },
+                    "text": { "type": "string" },
+                }),
+                &["source", "text"],
+            )
+        },
+        read_only: false,
+        destructive: false,
+    },
+    Tool {
+        name: "set_volume",
+        title: "Set volume",
+        description: "Sets a sound's volume in decibels (0 = unchanged, -6 about half as loud, \
+                      -60 nearly silent, up to +20).",
+        params: || {
+            (
+                json!({
+                    "source": { "type": "string", "description": "Name of a source with sound." },
+                    "volume_db": { "type": "number", "minimum": -100, "maximum": 20 },
+                }),
+                &["source", "volume_db"],
+            )
+        },
+        read_only: false,
+        destructive: false,
+    },
+    Tool {
+        name: "set_mute",
+        title: "Mute or unmute",
+        description: "Mutes or unmutes a sound (microphone, game, music…).",
+        params: || {
+            (
+                json!({
+                    "source": { "type": "string", "description": "Name of a source with sound." },
+                    "muted": { "type": "boolean" },
+                }),
+                &["source", "muted"],
+            )
+        },
+        read_only: false,
+        destructive: false,
+    },
+    Tool {
+        name: "save_replay",
+        title: "Save a clip",
+        description: "Saves the last moments from the replay buffer as a clip (the replay buffer \
+                      must be running).",
+        params: none,
+        read_only: false,
+        destructive: false,
+    },
+    Tool {
+        name: "add_marker",
+        title: "Add a marker",
+        description: "Marks this moment in the current recording, to find it later in Clips and \
+                      montages (a recording must be running).",
+        params: none,
+        read_only: false,
+        destructive: false,
+    },
+    Tool {
+        name: "start_recording",
+        title: "Start recording",
+        description: "Starts recording.",
+        params: none,
+        read_only: false,
+        destructive: false,
+    },
+    Tool {
+        name: "stop_recording",
+        title: "Stop recording",
+        description: "Stops the recording and returns its file. Needs the user's permission in \
+                      Clutch's settings.",
+        params: none,
+        read_only: false,
+        destructive: true,
+    },
+    Tool {
+        name: "start_streaming",
+        title: "Go live",
+        description: "Goes live on every enabled destination. Needs the user's permission in \
+                      Clutch's settings.",
+        params: none,
+        read_only: false,
+        destructive: true,
+    },
+    Tool {
+        name: "stop_streaming",
+        title: "End the stream",
+        description: "Ends the stream everywhere. Needs the user's permission in Clutch's settings.",
+        params: none,
+        read_only: false,
+        destructive: true,
+    },
+];
+
+/// The `tools/list` entries.
+pub fn definitions() -> Vec<Value> {
+    TOOLS
+        .iter()
+        .map(|t| {
+            let (properties, required) = (t.params)();
+            json!({
+                "name": t.name,
+                "title": t.title,
+                "description": t.description,
+                "inputSchema": {
+                    "type": "object",
+                    "properties": properties,
+                    "required": required,
+                    "additionalProperties": false,
+                },
+                "annotations": {
+                    "title": t.title,
+                    "readOnlyHint": t.read_only,
+                    "destructiveHint": t.destructive,
+                    "idempotentHint": t.read_only,
+                    "openWorldHint": false,
+                },
+            })
+        })
+        .collect()
+}
+
+pub fn exists(name: &str) -> bool {
+    TOOLS.iter().any(|t| t.name == name)
+}
+
+/// Whether the tool changes something (logged as an action).
+pub fn changes_state(name: &str) -> bool {
+    TOOLS.iter().any(|t| t.name == name && !t.read_only)
+}
+
+type R = Result<Value, String>;
+
+fn engine(studio: &dyn Studio) -> Result<&Engine, String> {
+    studio
+        .engine()
+        .ok_or_else(|| "Clutch has no setup open yet".to_owned())
+}
+
+fn arg_str<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
+    args.get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("`{key}` (text) is required"))
+}
+
+fn opt_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
+    args.get(key)
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+}
+
+fn arg_bool(args: &Value, key: &str) -> Result<bool, String> {
+    args.get(key)
+        .and_then(Value::as_bool)
+        .ok_or_else(|| format!("`{key}` (true or false) is required"))
+}
+
+/// "“A”, “B” and “C”", or "none".
+fn names<'a>(list: impl IntoIterator<Item = &'a str>) -> String {
+    let quoted: Vec<String> = list.into_iter().map(|n| format!("“{n}”")).collect();
+    match quoted.split_last() {
+        None => "none".into(),
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+fn ok(message: impl Into<String>) -> R {
+    Ok(json!({ "ok": true, "message": message.into() }))
+}
+
+fn canvas_name(p: &Project, scene: &Scene) -> String {
+    p.canvases
+        .iter()
+        .find(|c| c.id == scene.canvas)
+        .map(|c| c.name.clone())
+        .unwrap_or_default()
+}
+
+fn on_air(p: &Project, scene: &Scene) -> bool {
+    p.canvases
+        .iter()
+        .any(|c| c.id == scene.canvas && c.active_scene == Some(scene.id))
+}
+
+fn find_scene<'p>(p: &'p Project, name: &str, canvas: Option<&str>) -> Result<&'p Scene, String> {
+    let canvas_id = match canvas {
+        Some(c) => Some(
+            p.canvases
+                .iter()
+                .find(|x| x.name.eq_ignore_ascii_case(c))
+                .map(|x| x.id)
+                .ok_or_else(|| {
+                    format!(
+                        "There's no canvas named “{c}”. Canvases: {}.",
+                        names(p.canvases.iter().map(|c| c.name.as_str()))
+                    )
+                })?,
+        ),
+        None => None,
+    };
+    let in_canvas = |s: &&Scene| canvas_id.is_none_or(|c| s.canvas == c);
+    p.scenes
+        .iter()
+        .filter(in_canvas)
+        .find(|s| s.name == name)
+        .or_else(|| {
+            p.scenes
+                .iter()
+                .filter(in_canvas)
+                .find(|s| s.name.eq_ignore_ascii_case(name))
+        })
+        .ok_or_else(|| {
+            format!(
+                "There's no scene named “{name}”. Scenes: {}.",
+                names(p.scenes.iter().filter(in_canvas).map(|s| s.name.as_str()))
+            )
+        })
+}
+
+fn find_source<'p>(p: &'p Project, name: &str) -> Result<&'p SourceDef, String> {
+    p.sources
+        .iter()
+        .find(|s| s.name == name)
+        .or_else(|| p.sources.iter().find(|s| s.name.eq_ignore_ascii_case(name)))
+        .ok_or_else(|| {
+            format!(
+                "There's no source named “{name}”. Sources: {}.",
+                names(p.sources.iter().map(|s| s.name.as_str()))
+            )
+        })
+}
+
+/// What an item shows: its source's name, or the group's.
+fn item_name(p: &Project, item: &SceneItem) -> String {
+    match &item.content {
+        ItemContent::Source { source } => p
+            .source(*source)
+            .map(|s| s.name.clone())
+            .unwrap_or_default(),
+        ItemContent::Group { .. } => item.name.clone().unwrap_or_else(|| "Group".into()),
+    }
+}
+
+fn kind_name(engine: &Engine, kind: &str) -> String {
+    engine
+        .registry()
+        .get(kind)
+        .map_or_else(|| kind.to_owned(), |t| t.name.clone())
+}
+
+fn has_audio(engine: &Engine, s: &SourceDef) -> bool {
+    engine
+        .registry()
+        .get(&s.kind)
+        .is_some_and(|t| t.has_audio())
+}
+
+fn audio_json(s: &SourceDef) -> Value {
+    json!({ "volume_db": (s.audio.volume_db * 10.0).round() / 10.0, "muted": s.audio.muted })
+}
+
+fn output_json(studio: &dyn Studio, output: Output) -> Value {
+    let s = studio.output_status(output);
+    let mut v = json!({ "active": s.active });
+    if s.active {
+        v["seconds"] = json!(s.duration.as_secs());
+        if s.reconnecting {
+            v["reconnecting"] = json!(true);
+        }
+        if s.total_frames > 0 {
+            v["dropped_frames"] = json!(s.skipped_frames);
+            v["total_frames"] = json!(s.total_frames);
+        }
+    }
+    v
+}
+
+fn health_json(studio: &dyn Studio) -> Vec<Value> {
+    studio
+        .health_alerts()
+        .into_iter()
+        .map(|a| {
+            json!({
+                "severity": a.severity,
+                "title": a.title,
+                "detail": a.detail,
+                "advice": a.advice,
+            })
+        })
+        .collect()
+}
+
+fn canvases_json(p: &Project) -> Vec<Value> {
+    p.canvases
+        .iter()
+        .map(|c| {
+            json!({
+                "name": c.name,
+                "size": format!("{} × {}", c.width, c.height),
+                "fps": (c.fps.as_f64() * 100.0).round() / 100.0,
+                "scene_on_air": c.active_scene.and_then(|s| p.scene(s)).map(|s| s.name.clone()),
+                "scenes": p.scenes.iter().filter(|s| s.canvas == c.id).count(),
+            })
+        })
+        .collect()
+}
+
+fn stats_json(studio: &dyn Studio) -> R {
+    let engine = engine(studio)?;
+    let p = engine.snapshot();
+    let main = p.canvases.first();
+    let output = main.and_then(|c| engine.canvas_output(c.id));
+    let (rendered, lagged) = output.map_or((0, 0), |o| {
+        (o.stats.rendered.load(Relaxed), o.stats.lagged.load(Relaxed))
+    });
+    let render_ms = engine
+        .video_timings()
+        .filter(|t| t.frames > 0)
+        .map(|t| (t.total.avg.as_secs_f64() * 1e5).round() / 100.0);
+    let (cpu, memory, disk) = studio.system_stats().unwrap_or_default();
+    Ok(json!({
+        "target_fps": main.map(|c| (c.fps.as_f64() * 100.0).round() / 100.0),
+        "render_ms": render_ms,
+        "frames_rendered": rendered,
+        "frames_dropped_rendering": lagged,
+        "stream": output_json(studio, Output::Stream),
+        "recording": output_json(studio, Output::Record),
+        "cpu_percent": (cpu * 10.0).round() / 10.0,
+        "memory_mb": memory.round(),
+        "free_disk_mb": disk.round(),
+    }))
+}
+
+fn set_output(studio: &mut dyn Studio, output: Output, active: bool, what: &str) -> R {
+    if studio.output_status(output).active == active {
+        return ok(format!(
+            "{what} was already {}",
+            if active { "on" } else { "off" }
+        ));
+    }
+    let file = studio.set_output_active(output, active)?;
+    let mut v = json!({ "ok": true, "message": format!("{what} {}", if active { "started" } else { "stopped" }) });
+    if let Some(f) = file {
+        v["file"] = json!(f.to_string_lossy());
+    }
+    Ok(v)
+}
+
+/// Runs a tool. `allow_outputs` is the user's "Allow going live and stopping outputs".
+pub fn call(studio: &mut dyn Studio, name: &str, args: &Value, allow_outputs: bool) -> R {
+    let empty = json!({});
+    let args = if args.is_object() { args } else { &empty };
+    match name {
+        "get_status" => {
+            let engine = engine(studio)?;
+            let p = engine.snapshot();
+            let mut status = json!({
+                "setup": studio.collection_name(),
+                "canvases": canvases_json(&p),
+                "studio_mode": studio.studio_mode(),
+                "streaming": output_json(studio, Output::Stream),
+                "recording": output_json(studio, Output::Record),
+                "replay_buffer": output_json(studio, Output::ReplayBuffer),
+                "virtual_camera": output_json(studio, Output::VirtualCam),
+                "health": health_json(studio),
+            });
+            if studio.studio_mode() {
+                status["preview_scene"] = json!(
+                    studio
+                        .preview_scene()
+                        .and_then(|s| p.scene(s))
+                        .map(|s| s.name.clone())
+                );
+            }
+            if let Ok(stats) = stats_json(studio) {
+                status["cpu_percent"] = stats["cpu_percent"].clone();
+                status["frames_dropped_rendering"] = stats["frames_dropped_rendering"].clone();
+            }
+            Ok(status)
+        }
+        "list_setups" => Ok(json!({
+            "open": studio.collection_name(),
+            "setups": studio.setups(),
+        })),
+        "list_canvases" => {
+            let p = engine(studio)?.snapshot();
+            Ok(json!({ "canvases": canvases_json(&p) }))
+        }
+        "list_scenes" => {
+            let p = engine(studio)?.snapshot();
+            let canvas = match opt_str(args, "canvas") {
+                Some(c) => Some(
+                    p.canvases
+                        .iter()
+                        .find(|x| x.name.eq_ignore_ascii_case(c))
+                        .ok_or_else(|| {
+                            format!(
+                                "There's no canvas named “{c}”. Canvases: {}.",
+                                names(p.canvases.iter().map(|c| c.name.as_str()))
+                            )
+                        })?
+                        .id,
+                ),
+                None => None,
+            };
+            let preview = studio
+                .studio_mode()
+                .then(|| studio.preview_scene())
+                .flatten();
+            let scenes: Vec<Value> = p
+                .scenes
+                .iter()
+                .filter(|s| canvas.is_none_or(|c| s.canvas == c))
+                .map(|s| {
+                    let mut v = json!({
+                        "name": s.name,
+                        "canvas": canvas_name(&p, s),
+                        "on_air": on_air(&p, s),
+                    });
+                    if preview == Some(s.id) {
+                        v["in_preview"] = json!(true);
+                    }
+                    v
+                })
+                .collect();
+            Ok(json!({ "scenes": scenes }))
+        }
+        "list_sources" => {
+            let engine = engine(studio)?;
+            let p = engine.snapshot();
+            if let Some(scene) = opt_str(args, "scene") {
+                let scene = find_scene(&p, scene, None)?;
+                let mut items = Vec::new();
+                fn walk(
+                    p: &Project,
+                    engine: &Engine,
+                    list: &[SceneItem],
+                    group: Option<&str>,
+                    out: &mut Vec<Value>,
+                ) {
+                    for item in list {
+                        let mut v = json!({
+                            "name": item_name(p, item),
+                            "visible": item.visible,
+                        });
+                        if item.locked {
+                            v["locked"] = json!(true);
+                        }
+                        if let Some(g) = group {
+                            v["in_group"] = json!(g);
+                        }
+                        match &item.content {
+                            ItemContent::Source { source } => {
+                                if let Some(s) = p.source(*source) {
+                                    v["kind"] = json!(kind_name(engine, &s.kind));
+                                    if has_audio(engine, s) {
+                                        v["audio"] = audio_json(s);
+                                    }
+                                }
+                                out.push(v);
+                            }
+                            ItemContent::Group { items } => {
+                                v["kind"] = json!("Group");
+                                let name = item_name(p, item);
+                                out.push(v);
+                                walk(p, engine, items, Some(&name), out);
+                            }
+                        }
+                    }
+                }
+                walk(&p, engine, &scene.items, None, &mut items);
+                Ok(json!({
+                    "scene": scene.name,
+                    "canvas": canvas_name(&p, scene),
+                    "on_air": on_air(&p, scene),
+                    "sources_top_first": items,
+                }))
+            } else {
+                let sources: Vec<Value> = p
+                    .sources
+                    .iter()
+                    .map(|s| {
+                        let mut v = json!({ "name": s.name, "kind": kind_name(engine, &s.kind) });
+                        if has_audio(engine, s) {
+                            v["audio"] = audio_json(s);
+                        }
+                        let mut scenes = Vec::new();
+                        for scene in &p.scenes {
+                            let mut found = false;
+                            scene.walk(&mut |i| {
+                                found |= matches!(i.content, ItemContent::Source { source } if source == s.id);
+                            });
+                            if found {
+                                scenes.push(scene.name.clone());
+                            }
+                        }
+                        v["scenes"] = json!(scenes);
+                        v
+                    })
+                    .collect();
+                Ok(json!({ "sources": sources }))
+            }
+        }
+        "get_stats" => stats_json(studio),
+        "get_health" => {
+            let alerts = health_json(studio);
+            Ok(json!({
+                "healthy": alerts.is_empty(),
+                "alerts": alerts,
+            }))
+        }
+        "switch_scene" => {
+            let engine = engine(studio)?;
+            let p = engine.snapshot();
+            let scene = find_scene(&p, arg_str(args, "scene")?, opt_str(args, "canvas"))?;
+            engine
+                .transition_to(scene.canvas, scene.id, None)
+                .map_err(|e| e.to_string())?;
+            ok(format!("“{}” is on air", scene.name))
+        }
+        "set_source_visible" => {
+            let engine = engine(studio)?;
+            let p = engine.snapshot();
+            let name = arg_str(args, "source")?;
+            let visible = arg_bool(args, "visible")?;
+            let scenes: Vec<&Scene> = match opt_str(args, "scene") {
+                Some(s) => vec![find_scene(&p, s, None)?],
+                None => p
+                    .canvases
+                    .iter()
+                    .filter_map(|c| c.active_scene.and_then(|s| p.scene(s)))
+                    .collect(),
+            };
+            let mut changed = Vec::new();
+            let mut seen: Vec<String> = Vec::new();
+            for scene in &scenes {
+                let mut matches = Vec::new();
+                scene.walk(&mut |item| {
+                    let n = item_name(&p, item);
+                    if n.eq_ignore_ascii_case(name) {
+                        matches.push(item.id);
+                    } else if !seen.contains(&n) {
+                        seen.push(n);
+                    }
+                });
+                for item in matches {
+                    engine
+                        .execute(Command::UpdateItem {
+                            scene: scene.id,
+                            item,
+                            patch: ItemPatch {
+                                visible: Some(visible),
+                                ..Default::default()
+                            },
+                        })
+                        .map_err(|e| e.to_string())?;
+                    changed.push(scene.name.clone());
+                }
+            }
+            if changed.is_empty() {
+                return Err(format!(
+                    "“{name}” isn't in {}. Sources there: {}.",
+                    names(scenes.iter().map(|s| s.name.as_str())),
+                    names(seen.iter().map(String::as_str))
+                ));
+            }
+            changed.dedup();
+            ok(format!(
+                "“{name}” is {} in {}",
+                if visible { "shown" } else { "hidden" },
+                names(changed.iter().map(String::as_str))
+            ))
+        }
+        "set_text" => {
+            let engine = engine(studio)?;
+            let p = engine.snapshot();
+            let s = find_source(&p, arg_str(args, "source")?)?;
+            if s.kind != "text" {
+                return Err(format!(
+                    "“{}” isn't a text source. Text sources: {}.",
+                    s.name,
+                    names(
+                        p.sources
+                            .iter()
+                            .filter(|s| s.kind == "text")
+                            .map(|s| s.name.as_str())
+                    )
+                ));
+            }
+            let text = arg_str(args, "text")?;
+            let mut settings = s.settings.as_object().cloned().unwrap_or_default();
+            settings.insert("text".into(), json!(text));
+            engine
+                .execute(Command::SetSourceSettings {
+                    source: s.id,
+                    settings: Value::Object(settings),
+                })
+                .map_err(|e| e.to_string())?;
+            ok(format!("“{}” now says “{text}”", s.name))
+        }
+        "set_volume" | "set_mute" => {
+            let engine = engine(studio)?;
+            let p = engine.snapshot();
+            let s = find_source(&p, arg_str(args, "source")?)?;
+            if !has_audio(engine, s) {
+                return Err(format!(
+                    "“{}” has no sound. Sources with sound: {}.",
+                    s.name,
+                    names(
+                        p.sources
+                            .iter()
+                            .filter(|s| has_audio(engine, s))
+                            .map(|s| s.name.as_str())
+                    )
+                ));
+            }
+            let mut audio = s.audio.clone();
+            let message = if name == "set_volume" {
+                let db = args
+                    .get("volume_db")
+                    .and_then(Value::as_f64)
+                    .ok_or("`volume_db` (a number) is required")?;
+                if !(-100.0..=20.0).contains(&db) {
+                    return Err("`volume_db` must be between -100 and 20".into());
+                }
+                audio.volume_db = db as f32;
+                format!("“{}” is at {db:.1} dB", s.name)
+            } else {
+                audio.muted = arg_bool(args, "muted")?;
+                format!(
+                    "“{}” is {}",
+                    s.name,
+                    if audio.muted { "muted" } else { "unmuted" }
+                )
+            };
+            engine
+                .execute(Command::UpdateSourceAudio {
+                    source: s.id,
+                    audio,
+                })
+                .map_err(|e| e.to_string())?;
+            ok(message)
+        }
+        "save_replay" => {
+            if !studio.output_status(Output::ReplayBuffer).active {
+                return Err(
+                    "The replay buffer isn't running, so there's nothing to clip. \
+                            The user can start it with the circular-arrow button in Clutch."
+                        .into(),
+                );
+            }
+            studio.save_replay()?;
+            ok("Saving the clip; it shows in Clips when it's written")
+        }
+        "add_marker" => {
+            studio.add_marker()?;
+            ok("Marked this moment in the recording")
+        }
+        "start_recording" => set_output(studio, Output::Record, true, "Recording"),
+        "stop_recording" if !allow_outputs => Err(ALLOW_OUTPUTS_HINT.into()),
+        "stop_recording" => set_output(studio, Output::Record, false, "Recording"),
+        "start_streaming" | "stop_streaming" if !allow_outputs => Err(ALLOW_OUTPUTS_HINT.into()),
+        "start_streaming" => set_output(studio, Output::Stream, true, "The stream"),
+        "stop_streaming" => set_output(studio, Output::Stream, false, "The stream"),
+        other => Err(format!("Clutch has no tool named “{other}”")),
+    }
+}
