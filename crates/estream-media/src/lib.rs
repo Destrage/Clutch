@@ -22,6 +22,7 @@ pub mod stream;
 pub mod thumbnail;
 pub mod trim;
 pub mod vcam;
+pub mod webm;
 
 pub use multistream::{Destination, LiveDestination, MultiStream};
 pub use output::{MAX_REPLAY_SECONDS, OutputStats, Recording, ReplayBuffer, SavedClip};

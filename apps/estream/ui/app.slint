@@ -1126,6 +1126,8 @@ export component AppWindow inherits Window {
     }
 
     if root.board-form.open: SoundboardEditor {
+        // Below the top bar, so Record and Go Live stay in reach.
+        card-top: top-bar.height + 8px;
         form: root.board-form;
         act(k, v) => {
             root.board-act(k, v);

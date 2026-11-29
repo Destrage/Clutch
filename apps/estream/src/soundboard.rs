@@ -8,6 +8,7 @@ use estream_media::soundboard::{self as audio, PadCommand};
 use estream_media::sounds::SoundPlayer;
 use estream_project::{Again, Hear, Pad, Soundboard};
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
@@ -33,10 +34,28 @@ pub enum Press {
     Play { restart: bool },
 }
 
+/// A pad video the browser can't play, being made into a WebM it can.
+enum Video {
+    Converting,
+    Ready(PathBuf),
+    Failed,
+}
+
+/// Where a pad's visual stands for the effects page.
+#[derive(Debug, PartialEq, Eq)]
+pub enum VisualFile {
+    Ready(PathBuf),
+    Preparing,
+    Failed,
+}
+
 pub struct Runtime {
     sounds: HashMap<String, Sound>,
     tx: Sender<(String, Option<Arc<Vec<f32>>>)>,
     rx: Receiver<(String, Option<Arc<Vec<f32>>>)>,
+    videos: HashMap<String, Video>,
+    video_tx: Sender<(String, Option<PathBuf>)>,
+    video_rx: Receiver<(String, Option<PathBuf>)>,
     /// Pads playing, and until when.
     playing: HashMap<PadId, Instant>,
     monitor: Option<SoundPlayer>,
@@ -47,10 +66,14 @@ pub struct Runtime {
 impl Default for Runtime {
     fn default() -> Self {
         let (tx, rx) = channel();
+        let (video_tx, video_rx) = channel();
         Self {
             sounds: HashMap::new(),
             tx,
             rx,
+            videos: HashMap::new(),
+            video_tx,
+            video_rx,
             playing: HashMap::new(),
             monitor: None,
             waiting: Vec::new(),
@@ -90,12 +113,69 @@ impl Runtime {
         }
     }
 
+    /// Makes WebM copies (in `cache`) of the board's videos the browser can't play, on helper
+    /// threads; forgets ones no pad uses.
+    pub fn prepare_videos(&mut self, board: &Soundboard, cache: &Path) {
+        let files: Vec<String> = board
+            .pads()
+            .filter_map(|p| p.visual.as_ref())
+            .map(|v| v.file.clone())
+            .filter(|f| is_video(f) && !estream_media::webm::browser_plays(Path::new(f)))
+            .collect();
+        self.videos.retain(|f, _| files.contains(f));
+        for file in files {
+            if self.videos.contains_key(&file) {
+                continue;
+            }
+            let Some(target) = webm_copy(cache, &file) else {
+                self.videos.insert(file, Video::Failed);
+                continue;
+            };
+            if target.is_file() {
+                self.videos.insert(file, Video::Ready(target));
+                continue;
+            }
+            self.videos.insert(file.clone(), Video::Converting);
+            let tx = self.video_tx.clone();
+            let spawned = std::thread::Builder::new()
+                .name("clutch-soundboard-webm".into())
+                .spawn(move || {
+                    let done = match estream_media::webm::to_webm(Path::new(&file), &target) {
+                        Ok(()) => Some(target),
+                        Err(e) => {
+                            tracing::warn!(file, error = %e, "soundboard video couldn't be converted");
+                            None
+                        }
+                    };
+                    let _ = tx.send((file, done));
+                });
+            if spawned.is_err() {
+                tracing::warn!("soundboard videos couldn't be converted");
+            }
+        }
+    }
+
+    /// The file the effects page shows for a pad visual.
+    pub fn visual_file(&self, file: &str) -> VisualFile {
+        match self.videos.get(file) {
+            Some(Video::Ready(p)) => VisualFile::Ready(p.clone()),
+            Some(Video::Converting) => VisualFile::Preparing,
+            Some(Video::Failed) => VisualFile::Failed,
+            None => VisualFile::Ready(PathBuf::from(file)),
+        }
+    }
+
     /// Takes finished decodes, retries stream commands, forgets pads that ended. Returns
     /// whether which pads play changed.
     pub fn poll(&mut self, now: Instant) -> bool {
         while let Ok((file, samples)) = self.rx.try_recv() {
             if let Some(slot) = self.sounds.get_mut(&file) {
                 *slot = samples.map_or(Sound::Failed, Sound::Ready);
+            }
+        }
+        while let Ok((file, done)) = self.video_rx.try_recv() {
+            if let Some(slot) = self.videos.get_mut(&file) {
+                *slot = done.map_or(Video::Failed, Video::Ready);
             }
         }
         if !self.waiting.is_empty() {
@@ -230,6 +310,26 @@ fn decode(file: &str) -> Option<Arc<Vec<f32>>> {
             None
         }
     }
+}
+
+fn is_video(file: &str) -> bool {
+    Path::new(file)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| ["mp4", "webm"].contains(&e.to_ascii_lowercase().as_str()))
+}
+
+/// Where the WebM copy of `file` goes: named by its path, size and change time, so an edited
+/// file gets a new copy.
+fn webm_copy(cache: &Path, file: &str) -> Option<PathBuf> {
+    use std::hash::{Hash, Hasher};
+    let meta = std::fs::metadata(file).ok()?;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    file.hash(&mut h);
+    meta.len().hash(&mut h);
+    meta.modified().ok().hash(&mut h);
+    let stem = Path::new(file).file_stem()?.to_string_lossy().into_owned();
+    Some(cache.join(format!("{stem}-{:016x}.webm", h.finish())))
 }
 
 pub fn file_name(path: &str) -> String {

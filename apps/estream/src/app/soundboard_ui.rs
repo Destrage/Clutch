@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::overlay::soundboard as effects;
-use crate::soundboard::{Press, file_name};
+use crate::soundboard::{Press, VisualFile, file_name};
 use crate::ui::{BoardForm, PadCanvas, PadForm, PadRow};
 use estream_core::PadId;
 use estream_project::soundboard::{COLORS, SOUND_FILES, VISUAL_FILES, archive};
@@ -270,10 +270,30 @@ impl App {
     }
 
     fn show_effect(&mut self, pad: &Pad, visual: &PadVisual) {
+        let file = match self.board.visual_file(&visual.file) {
+            VisualFile::Ready(f) => f,
+            VisualFile::Preparing => {
+                self.toast(
+                    format!(
+                        "“{}”: its video is still being prepared, try again in a moment",
+                        pad.name
+                    ),
+                    false,
+                );
+                return;
+            }
+            VisualFile::Failed => {
+                self.toast(
+                    format!("“{}”: its video can't be shown (see the log)", pad.name),
+                    true,
+                );
+                return;
+            }
+        };
         let Some(server) = &self.overlay else {
             return;
         };
-        let message = effects::effect_message(pad, visual, server);
+        let message = effects::effect_message(pad, visual, &file, server);
         for (canvas, source) in self.effect_layers() {
             if !canvas.is_some_and(|c| visual.shows_on(c)) {
                 continue;
@@ -351,6 +371,8 @@ impl App {
         self.board_ui.seen = Some(snapshot.clone());
         if changed {
             self.board.preload(&snapshot.soundboard);
+            let cache = self.paths.soundboard_videos();
+            self.board.prepare_videos(&snapshot.soundboard, &cache);
         }
         let previews = self.take_previews();
         if changed || ended || previews {

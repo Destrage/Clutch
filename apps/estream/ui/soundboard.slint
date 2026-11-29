@@ -371,7 +371,9 @@ export component SoundboardEditor inherits Modal {
     property <PadForm> pad: root.form.pad;
     property <bool> listening: root.pad.recording || root.form.recording-stop;
 
-    card-width: 900px;
+    // A panel at the right edge, so the canvas stays in view while pads are tried.
+    card-width: 440px;
+    docked: true;
     dismiss => { root.act("close", ""); }
 
     keys := FocusScope {
@@ -413,11 +415,10 @@ export component SoundboardEditor inherits Modal {
                 IconButton { icon: Icons.x; tooltip: "Close (Esc)"; clicked => { root.act("close", ""); } }
             }
         }
-        HorizontalLayout {
-            spacing: 18px;
+        VerticalLayout {
+            spacing: 14px;
             // Pages and pads.
             VerticalLayout {
-                width: 330px;
                 spacing: 10px;
                 alignment: start;
                 HorizontalLayout {
@@ -446,7 +447,6 @@ export component SoundboardEditor inherits Modal {
                     edited(t) => { root.act("page-rename", t); }
                 }
                 grid := PadGrid {
-                    width: 330px;
                     height: self.needed-height;
                     pads: root.form.pads;
                     tile: 74px;
@@ -478,11 +478,12 @@ export component SoundboardEditor inherits Modal {
                     }
                 }
             }
-            Rectangle { width: 1px; background: Theme.border; }
+            Rectangle { height: 1px; background: Theme.border; }
             // The chosen pad.
             if root.pad.id == "": VerticalLayout {
-                horizontal-stretch: 1;
                 alignment: center;
+                padding-top: 8px;
+                padding-bottom: 8px;
                 Text {
                     text: "Pick a pad to change it, or add one with +.";
                     color: Theme.text-muted;
@@ -618,42 +619,37 @@ export component SoundboardEditor inherits Modal {
                             suffix: "% wide";
                             changed(v) => { root.pad-set("size", "", v); }
                         }
-                        HorizontalLayout {
-                            spacing: 8px;
-                            Field {
-                                label: "On screen (0: its length)";
-                                horizontal-stretch: 1;
-                                NumberField {
-                                    label: "";
-                                    value: root.pad.seconds;
-                                    step: 0.5;
-                                    decimals: 1;
-                                    minimum: 0;
-                                    maximum: 120;
-                                    suffix: " s";
-                                    changed(v) => { root.pad-set("seconds", "", v); }
-                                }
+                        Field {
+                            label: "On screen (0: its length)";
+                            NumberField {
+                                label: "";
+                                value: root.pad.seconds;
+                                step: 0.5;
+                                decimals: 1;
+                                minimum: 0;
+                                maximum: 120;
+                                suffix: " s";
+                                changed(v) => { root.pad-set("seconds", "", v); }
                             }
-                            Field {
+                        }
+                        Field {
+                            label: "Animation";
+                            Select {
                                 label: "Animation";
-                                Select {
-                                    label: "Animation";
-                                    options: ["No animation", "Fade", "Pop", "Slide"];
-                                    current-index: root.pad.animation;
-                                    selected(i) => { root.pad-set("animation", "", i); }
-                                }
+                                options: ["No animation", "Fade", "Pop", "Slide"];
+                                current-index: root.pad.animation;
+                                selected(i) => { root.pad-set("animation", "", i); }
                             }
                         }
                     }
                 }
-                if root.pad.visual != "" && root.pad.canvases.length > 1: HorizontalLayout {
-                    spacing: 14px;
-                    alignment: start;
-                    Text { text: "Shows on"; color: Theme.text-muted; font-size: Theme.font-s; vertical-alignment: center; }
+                if root.pad.visual != "" && root.pad.canvases.length > 1: VerticalLayout {
+                    spacing: 6px;
+                    Text { text: "Shows on"; color: Theme.text-muted; font-size: Theme.font-s; }
                     for c[i] in root.pad.canvases: HorizontalLayout {
-                        spacing: 6px;
+                        spacing: 8px;
                         VerticalLayout { alignment: center; Toggle { checked: c.on; toggled(v) => { root.pad-set("canvas", "", v ? i + 1 : -(i + 1)); } } }
-                        Text { text: c.name; color: Theme.text; font-size: Theme.font-s; vertical-alignment: center; }
+                        Text { text: c.name; color: Theme.text; font-size: Theme.font-s; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
                     }
                 }
 
