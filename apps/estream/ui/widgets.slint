@@ -189,12 +189,24 @@ export component TextField inherits Rectangle {
 
     ta := TouchArea { mouse-cursor: MouseCursor.text; }
 
-    HorizontalLayout {
-        padding-left: 8px;
-        padding-right: 8px;
+    // The text scrolls sideways to keep the cursor in view, so the end of a long value
+    // (a path, a long name) shows while typing or after pressing End.
+    Rectangle {
+        x: 8px;
+        width: parent.width - 16px;
+        clip: true;
         input := TextInput {
-            min-width: 0px;
-            horizontal-stretch: 1;
+            property <length> scroll-x;
+            x: min(0px, max(parent.width - self.width - self.text-cursor-width, self.scroll-x));
+            width: max(parent.width - self.text-cursor-width, self.preferred-width);
+            height: parent.height;
+            cursor-position-changed(cpos) => {
+                if (cpos.x + self.scroll-x < 0px) {
+                    self.scroll-x = -cpos.x;
+                } else if (cpos.x + self.scroll-x > parent.width - self.text-cursor-width) {
+                    self.scroll-x = parent.width - self.text-cursor-width - cpos.x;
+                }
+            }
             enabled: root.enabled;
             input-type: root.input-type;
             single-line: true;
@@ -446,6 +458,82 @@ export component Slider inherits Rectangle {
             }
         }
         moved => { if (self.pressed) { self.set(self.mouse-x); } }
+    }
+}
+
+// A span on one track with a handle at each end (a trim's start and end). A press moves the
+// nearer handle and dragging keeps moving it; the part between the handles is highlighted.
+export component RangeSlider inherits Rectangle {
+    in property <float> low;
+    in property <float> high;
+    in property <float> minimum: 0;
+    in property <float> maximum: 1;
+    in property <string> label;
+    callback low-changed(float);
+    callback high-changed(float);
+    callback committed();
+
+    property <float> span: max(root.maximum - root.minimum, 0.000001);
+    property <float> low-ratio: clamp((root.low - root.minimum) / root.span, 0, 1);
+    property <float> high-ratio: clamp((root.high - root.minimum) / root.span, 0, 1);
+    // The handle being dragged: 0 none, 1 start, 2 end.
+    property <int> dragging;
+    property <length> handle: 12px;
+    height: 24px;
+    accessible-role: slider;
+    accessible-label: label;
+    accessible-value: round(root.low * 10) / 10 + " to " + round(root.high * 10) / 10;
+
+    Rectangle {
+        x: root.handle / 2;
+        width: parent.width - root.handle;
+        y: (parent.height - self.height) / 2;
+        height: 4px;
+        border-radius: 2px;
+        background: Theme.surface-3;
+        Rectangle {
+            x: parent.width * root.low-ratio;
+            width: parent.width * (root.high-ratio - root.low-ratio);
+            border-radius: 2px;
+            background: Theme.accent;
+        }
+    }
+    for end[i] in [root.low-ratio, root.high-ratio]: Rectangle {
+        x: (parent.width - root.handle) * end;
+        y: (parent.height - self.height) / 2;
+        width: root.handle;
+        height: 20px;
+        border-radius: 3px;
+        background: #ffffff;
+        border-width: 2px;
+        border-color: Theme.accent;
+        drop-shadow-blur: 4px;
+        drop-shadow-color: #00000040;
+    }
+    TouchArea {
+        mouse-cursor: MouseCursor.ew-resize;
+        function value-at(x: length) -> float {
+            return root.minimum + clamp((x - root.handle / 2) / max(root.width - root.handle, 1px), 0, 1) * root.span;
+        }
+        function move(x: length) {
+            if (root.dragging == 1) {
+                root.low-changed(self.value-at(x));
+            } else if (root.dragging == 2) {
+                root.high-changed(self.value-at(x));
+            }
+        }
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                // The nearer handle; on a tie, the side of the press decides.
+                let v = self.value-at(self.mouse-x);
+                root.dragging = abs(v - root.low) < abs(v - root.high) || (v < root.low) ? 1 : 2;
+                self.move(self.mouse-x);
+            } else if (e.kind == PointerEventKind.up && root.dragging != 0) {
+                root.dragging = 0;
+                root.committed();
+            }
+        }
+        moved => { if (self.pressed) { self.move(self.mouse-x); } }
     }
 }
 

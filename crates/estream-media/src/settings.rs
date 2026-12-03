@@ -159,8 +159,12 @@ pub enum AudioCodec {
 #[serde(default)]
 pub struct RecordingSettings {
     pub folder: PathBuf,
-    /// `strftime`-style pattern for file names (without extension).
+    /// File name pattern (without extension): `strftime` date codes, plus `{setup}` and
+    /// `{canvas}` for the setup's and the recorded canvas's names.
     pub filename: String,
+    /// The open setup's name, for `{setup}` in the file name. Set by the app.
+    #[serde(skip)]
+    pub setup: String,
     pub container: Container,
     pub codec: VideoCodec,
     /// `"auto"` or an FFmpeg encoder name such as `h264_nvenc`.
@@ -197,7 +201,8 @@ impl Default for RecordingSettings {
         let folder = dirs_video().join("Clutch");
         Self {
             folder,
-            filename: "Clutch %Y-%m-%d %H-%M-%S".into(),
+            filename: DEFAULT_FILENAME.into(),
+            setup: String::new(),
             container: Container::Mkv,
             codec: VideoCodec::H264,
             encoder: "auto".into(),
@@ -222,6 +227,56 @@ impl Default for RecordingSettings {
     }
 }
 
+/// The file name pattern new settings start with.
+pub const DEFAULT_FILENAME: &str = "{setup} - {canvas} - Clutch %Y-%m-%d %H-%M-%S";
+/// The pattern before setup and canvas names were part of it.
+pub const OLD_DEFAULT_FILENAME: &str = "Clutch %Y-%m-%d %H-%M-%S";
+
+/// A file name from `pattern`: date codes filled from `now`, then `{setup}` and `{canvas}`
+/// (after the date codes, so a `%` in a name stays as typed). Characters files can't hold
+/// become `-`, and separators left around an empty name are dropped.
+pub fn file_stem(
+    pattern: &str,
+    setup: &str,
+    canvas: &str,
+    now: chrono::DateTime<chrono::Local>,
+) -> String {
+    use std::fmt::Write;
+    let mut dated = String::new();
+    // An invalid date code would make `format` fail; keep the pattern as typed then.
+    if write!(dated, "{}", now.format(pattern)).is_err() {
+        dated = pattern.to_owned();
+    }
+    let stem = dated
+        .replace("{setup}", &safe_name(setup))
+        .replace("{canvas}", &safe_name(canvas));
+    // "{setup} - {canvas} - …" with no setup name: no stray " - " left over.
+    let mut stem = stem.trim().to_owned();
+    while stem.contains(" -  - ") {
+        stem = stem.replace(" -  - ", " - ");
+    }
+    let stem = stem
+        .trim_start_matches(|c: char| c == '-' || c.is_whitespace())
+        .trim_end_matches(|c: char| c == '-' || c == '.' || c.is_whitespace());
+    if stem.is_empty() {
+        "Clutch".into()
+    } else {
+        stem.to_owned()
+    }
+}
+
+/// `name` with the characters Windows, macOS and Linux file names can't hold replaced.
+fn safe_name(name: &str) -> String {
+    name.trim()
+        .chars()
+        .map(|c| match c {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '-',
+            c if c.is_control() => ' ',
+            c => c,
+        })
+        .collect()
+}
+
 fn dirs_video() -> PathBuf {
     std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
@@ -240,9 +295,9 @@ impl RecordingSettings {
         }
     }
 
-    /// A new, unused file path for a recording started now.
-    pub fn next_path(&self, suffix: &str, container: Container) -> PathBuf {
-        let stem = chrono::Local::now().format(&self.filename).to_string();
+    /// A new, unused file path for a recording of `canvas` started now.
+    pub fn next_path(&self, canvas: &str, suffix: &str, container: Container) -> PathBuf {
+        let stem = file_stem(&self.filename, &self.setup, canvas, chrono::Local::now());
         let stem = format!("{stem}{suffix}");
         let mut path = self
             .folder
@@ -674,6 +729,35 @@ fn percent_encode(s: &str) -> String {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_names_carry_setup_and_canvas() {
+        use chrono::TimeZone;
+        let now = chrono::Local
+            .with_ymd_and_hms(2026, 12, 2, 18, 20, 5)
+            .unwrap();
+        assert_eq!(
+            file_stem(DEFAULT_FILENAME, "Gaming", "Vertical", now),
+            "Gaming - Vertical - Clutch 2026-12-02 18-20-05"
+        );
+        // Names can't break the path or the date codes.
+        assert_eq!(
+            file_stem(DEFAULT_FILENAME, "a/b: 100%", "Main", now),
+            "a-b- 100% - Main - Clutch 2026-12-02 18-20-05"
+        );
+        // No setup name: no stray separators.
+        assert_eq!(
+            file_stem(DEFAULT_FILENAME, "", "Main", now),
+            "Main - Clutch 2026-12-02 18-20-05"
+        );
+        assert_eq!(
+            file_stem("{setup} - {canvas} - %Y", "Gaming", "", now),
+            "Gaming - 2026"
+        );
+        assert_eq!(file_stem("{setup}", "", "", now), "Clutch");
+        // An invalid date code doesn't panic.
+        assert!(!file_stem("Clutch %Q", "", "", now).is_empty());
+    }
 
     #[test]
     fn half_fps_never_drops_below_24() {

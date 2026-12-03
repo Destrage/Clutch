@@ -916,6 +916,10 @@ impl Settings {
         if let Some(rest) = settings.recording.filename.strip_prefix("eStream ") {
             settings.recording.filename = format!("Clutch {rest}");
         }
+        // The old default gains the setup's and canvas's names; a pattern of one's own stays.
+        if settings.recording.filename == estream_media::OLD_DEFAULT_FILENAME {
+            settings.recording.filename = estream_media::DEFAULT_FILENAME.into();
+        }
         for d in &mut settings.destinations {
             d.stream.key = crate::secret::unprotect(&d.key_protected);
             // A custom server on Kick's own ingest is Kick (set up before the Kick preset, or by

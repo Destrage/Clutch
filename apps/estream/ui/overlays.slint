@@ -1631,7 +1631,7 @@ export component SettingsDialog inherits Modal {
                     }
                     SettingRow {
                         label: "File name";
-                        hint: "Date codes like %Y-%m-%d %H-%M-%S";
+                        hint: "{setup} and {canvas} for their names, date codes like %Y-%m-%d %H-%M-%S";
                         TextField { text: root.form.filename; label: "File name pattern"; accepted(t) => { root.set-text("filename", t); } }
                     }
                     if root.form.canvas-names.length > 1: SettingRow {

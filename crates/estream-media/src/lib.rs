@@ -27,8 +27,8 @@ pub mod webm;
 pub use multistream::{Destination, LiveDestination, MultiStream};
 pub use output::{MAX_REPLAY_SECONDS, OutputStats, Recording, ReplayBuffer, SavedClip};
 pub use settings::{
-    AudioCodec, Container, OutputSize, Preset, Protocol, RateControl, RecordingSettings, Service,
-    StreamSettings, VideoCodec, halves, redact,
+    AudioCodec, Container, DEFAULT_FILENAME, OLD_DEFAULT_FILENAME, OutputSize, Preset, Protocol,
+    RateControl, RecordingSettings, Service, StreamSettings, VideoCodec, file_stem, halves, redact,
 };
 pub use stream::{DestinationStats, StreamState};
 
