@@ -15,6 +15,7 @@
 ## 4. Threads above 5% of a core
 - [ ] 4.1 Fix each thread group the measurement puts above 5% of a core (audio, encoder, file writer, UI); one task per item found
 - [x] 4.2 UI thread: femtovg rebuilt its render pipelines every frame; patched to keep them across flushes (`vendor/femtovg`)
+- [x] 4.4 UI thread: Slint's winit backend drew every requested frame twice; patched its frame throttle to ask winit once per frame (`vendor/i-slint-backend-winit`)
 - [ ] 4.3 Encoder thread (64 ms/s, about 1 ms per frame): find and cut the per-frame cost
 
 ## 5. Devices and GPU memory

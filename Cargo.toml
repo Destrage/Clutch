@@ -80,3 +80,6 @@ opt-level = 2
 # the UI thread's time. Patched to drop a pipeline only after 300 unused flushes.
 [patch.crates-io]
 femtovg = { path = "vendor/femtovg" }
+# Slint's winit backend drew every requested frame twice on Windows and X11 (see
+# vendor/i-slint-backend-winit/CLUTCH-PATCH.md).
+i-slint-backend-winit = { path = "vendor/i-slint-backend-winit" }

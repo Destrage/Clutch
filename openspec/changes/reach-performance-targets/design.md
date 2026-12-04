@@ -54,3 +54,17 @@ Renderer alternatives checked first: Slint's Skia renderer was about 17% cheaper
 than FemtoVG before this fix (see `improve-pipeline-performance` design), and partial
 rendering is not available on Skia's wgpu surface, which clears every frame and reports a
 buffer age of 0.
+
+### One draw per requested frame
+With pipelines cached, each preview picture still cost two redraws: 5 pictures a second gave
+9.7 redraws, 28 gave 51. Meters, stats and animations were ruled out. The cause is Slint's
+timer-based frame throttle (Windows and X11): its timer asked winit for a redraw, then checked
+whether a redraw was still pending. winit delivers `RedrawRequested` later, so it still was, the
+timer ran one more tick and asked again, and `RedrawRequested` always draws. Clutch patches
+`i-slint-backend-winit` (`vendor/i-slint-backend-winit`, through `[patch.crates-io]`) so the
+timer checks before asking and stops once the frame is drawn.
+
+Debug build, off-screen 1920×1009 window in background mode: 28.4 redraws a second for 28.6
+pictures (was 51), and the UI thread at 131 ms/s (was about 254). Letting the meters and stats
+wait for the next picture's redraw saved under one redraw a second once each request drew once,
+so it was not kept.
