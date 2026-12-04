@@ -1,5 +1,8 @@
 //! Automation: macros (steps) started by triggers (hotkeys, window focus, timers, events).
-//! Saved with the scene collection because macros refer to its scenes and sources.
+//! Shared by every setup (see [`shared`]) unless kept to one; macros made before sharing
+//! existed stay with their setup.
+
+pub mod shared;
 
 use estream_core::{MacroId, PadId, SceneId, SourceId};
 use serde::{Deserialize, Serialize};
@@ -30,6 +33,10 @@ pub struct Macro {
     pub triggers: Vec<Trigger>,
     #[serde(default)]
     pub steps: Vec<Step>,
+    /// Kept with one setup instead of shared. Missing in files saved before sharing, whose
+    /// macros point at that setup's scenes, so it reads as `true`.
+    #[serde(default = "yes")]
+    pub setup_only: bool,
 }
 
 fn yes() -> bool {
@@ -44,6 +51,7 @@ impl Macro {
             enabled: true,
             triggers: Vec::new(),
             steps: Vec::new(),
+            setup_only: false,
         }
     }
 }

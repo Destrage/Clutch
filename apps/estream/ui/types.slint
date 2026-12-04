@@ -585,6 +585,8 @@ export struct MacroRow {
     /// Its triggers in words ("Ctrl+F9 · When stream starts").
     summary: string,
     running: bool,
+    /// What it needs that this setup lacks ("Needs scene “BRB”"), or "".
+    needs: string,
 }
 
 /// One trigger of the selected macro.
@@ -626,6 +628,9 @@ export struct AutomationForm {
     selected: int,
     name: string,
     enabled: bool,
+    /// The selected macro is kept to this setup (else shared by every setup).
+    setup-only: bool,
+    setup-name: string,
     triggers: [TriggerRow],
     steps: [StepRow],
     scene-names: [string],

@@ -80,6 +80,11 @@ impl Paths {
         self.root.join("reactions.json")
     }
 
+    /// Macros shared by every setup (those not kept to one setup).
+    pub fn macros(&self) -> PathBuf {
+        self.root.join("macros.json")
+    }
+
     /// WebM copies of soundboard videos the browser can't play: the local cache, as they can
     /// be made again.
     pub fn soundboard_videos(&self) -> PathBuf {

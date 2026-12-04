@@ -36,6 +36,7 @@ use std::time::{Duration, Instant};
 
 mod mask_ui;
 mod motion_ui;
+mod shared_macros;
 mod soundboard_ui;
 
 pub type Shared = Rc<RefCell<App>>;
@@ -196,6 +197,8 @@ pub struct App {
     board: crate::soundboard::Runtime,
     /// The soundboard panel and editor.
     board_ui: soundboard_ui::BoardUi,
+    /// Macros shared by every setup, as last read or written.
+    macros_shared: shared_macros::SharedMacrosState,
     /// The Automation dialog's lists, kept across refreshes (see [`AutoModels`]).
     auto_models: AutoModels,
     /// The settings form's lists, kept across refreshes (see [`FormModels`]).
@@ -1216,6 +1219,7 @@ impl App {
             auto_recording: None,
             board: Default::default(),
             board_ui: Default::default(),
+            macros_shared: Default::default(),
             auto_models: AutoModels::default(),
             form_models: FormModels::default(),
             zoom: Default::default(),
@@ -3170,6 +3174,7 @@ impl App {
 
     fn start(&mut self, project: Project) {
         let project = self.with_shared_reactions(project);
+        let project = self.with_shared_macros(project);
         let mut registry = estream_engine::SourceRegistry::with_builtins();
         estream_capture::register_all(&mut registry);
         estream_media::media_source::register(&mut registry);
@@ -3511,6 +3516,7 @@ impl App {
         self.tick_montages();
         self.tick_soundboard();
         self.tick_automation();
+        self.tick_shared_macros();
         if self.health_at.elapsed() >= Duration::from_secs(1) {
             self.health_at = Instant::now();
             self.sample_health();
@@ -10252,6 +10258,7 @@ impl App {
                 enabled: m.enabled,
                 summary: estream_automation::trigger_summary(m, &snapshot).into(),
                 running: runner.is_some_and(|r| r.is_running(m.id)),
+                needs: self.macro_needs(m, &snapshot).into(),
             })
             .collect();
         let selected = self.auto_selected.and_then(|id| auto.find(id));
@@ -10396,6 +10403,8 @@ impl App {
                 .map_or(-1, |i| i as i32),
             name: selected.map(|m| m.name.clone()).unwrap_or_default().into(),
             enabled: selected.is_some_and(|m| m.enabled),
+            setup_only: selected.is_some_and(|m| m.setup_only),
+            setup_name: self.collection_name().into(),
             triggers: keep(&m.triggers, triggers),
             steps: keep(&m.steps, steps),
             scene_names: strings(
@@ -10506,6 +10515,8 @@ impl App {
                     m.enabled = value > 0.5;
                 }
             }),
+            // Shared macros are saved to the shared file by `tick_shared_macros`.
+            "setup-only" => self.change_macro(|m, _| m.setup_only = value > 0.5),
             "run" => {
                 if let (Some(id), Some(mut runner)) = (self.auto_selected, self.runner.take()) {
                     runner.run(self, id, Instant::now());
