@@ -84,13 +84,28 @@ impl Nv12Target {
     }
 }
 
-/// Bind group for one canvas texture; create once per canvas texture and reuse.
+/// What a conversion reads: a canvas texture ([`OutputConverter::create_input`]) or one
+/// source frame over the canvas background ([`OutputConverter::create_source_input`]).
+/// Create once per texture and reuse.
 #[derive(Debug)]
-pub struct ConvertInput(wgpu::BindGroup);
+pub struct ConvertInput {
+    group: wgpu::BindGroup,
+    /// The source input's background (`None` for a canvas).
+    params: Option<(wgpu::Buffer, [f32; 4])>,
+}
+
+/// The `Input` uniform of `convert.wgsl`: background (premultiplied, linear), straight flag.
+fn input_params(background: [f32; 4], straight: bool) -> Vec<u8> {
+    let mut v = background.to_vec();
+    v.extend([if straight { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0]);
+    v.iter().flat_map(|f| f.to_le_bytes()).collect()
+}
 
 #[derive(Debug)]
 pub struct OutputConverter {
     layout: wgpu::BindGroupLayout,
+    /// The `Input` uniform shared by every canvas input.
+    canvas_params: wgpu::Buffer,
     srgb: wgpu::RenderPipeline,
     y: wgpu::RenderPipeline,
     uv: wgpu::RenderPipeline,
@@ -112,17 +127,30 @@ impl OutputConverter {
         let shader = device.create_shader_module(wgpu::include_wgsl!("shaders/convert.wgsl"));
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("convert"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
                 },
-                count: None,
-            }],
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
         });
+        let canvas_params = params_buffer(gpu, &input_params([0.0; 4], false));
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("convert"),
             bind_group_layouts: &[Some(&layout)],
@@ -210,20 +238,66 @@ impl OutputConverter {
             y: make("fs_y", wgpu::TextureFormat::R8Unorm),
             uv: make("fs_uv", wgpu::TextureFormat::Rg8Unorm),
             y_srgb,
+            canvas_params,
             layout,
         })
     }
 
     pub fn create_input(&self, gpu: &GpuContext, canvas: &wgpu::TextureView) -> ConvertInput {
         debug_assert_eq!(canvas.texture().format(), CANVAS_FORMAT);
-        ConvertInput(gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        ConvertInput {
+            group: self.input_group(gpu, canvas, &self.canvas_params),
+            params: None,
+        }
+    }
+
+    /// An input that reads one source frame (straight alpha, linear when loaded, at the size
+    /// of the canvas) drawn over `background` (premultiplied, linear), as the compositor would
+    /// draw it alone at full size: conversions then skip the composite.
+    pub fn create_source_input(
+        &self,
+        gpu: &GpuContext,
+        source: &wgpu::TextureView,
+        background: [f32; 4],
+    ) -> ConvertInput {
+        let buffer = params_buffer(gpu, &input_params(background, true));
+        ConvertInput {
+            group: self.input_group(gpu, source, &buffer),
+            params: Some((buffer, background)),
+        }
+    }
+
+    /// Changes a source input's background.
+    pub fn set_background(&self, gpu: &GpuContext, input: &mut ConvertInput, background: [f32; 4]) {
+        if let Some((buffer, current)) = &mut input.params
+            && *current != background
+        {
+            gpu.queue
+                .write_buffer(buffer, 0, &input_params(background, true));
+            *current = background;
+        }
+    }
+
+    fn input_group(
+        &self,
+        gpu: &GpuContext,
+        view: &wgpu::TextureView,
+        params: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
+        gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("convert input"),
             layout: &self.layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(canvas),
-            }],
-        }))
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: params.as_entire_binding(),
+                },
+            ],
+        })
     }
 
     /// Writes the canvas into a same-size preview texture via [`preview_target_view`].
@@ -277,7 +351,7 @@ impl OutputConverter {
                 multiview_mask: None,
             });
             pass.set_pipeline(&self.y_srgb);
-            pass.set_bind_group(0, &input.0, &[]);
+            pass.set_bind_group(0, &input.group, &[]);
             pass.draw(0..3, 0..1);
         }
         Self::pass(encoder, &self.uv, input, &target.uv_view);
@@ -362,10 +436,21 @@ impl OutputConverter {
             multiview_mask: None,
         });
         pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, &input.0, &[]);
+        pass.set_bind_group(0, &input.group, &[]);
         if let Some(scale) = scale {
             pass.set_bind_group(1, &scale.0, &[]);
         }
         pass.draw(0..3, 0..1);
     }
+}
+
+fn params_buffer(gpu: &GpuContext, bytes: &[u8]) -> wgpu::Buffer {
+    let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("convert input"),
+        size: bytes.len() as u64,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    gpu.queue.write_buffer(&buffer, 0, bytes);
+    buffer
 }

@@ -30,9 +30,9 @@
 
 ## 5. Skip unseen work
 - [x] 5.1 UI publishes preview demand (one engine-wide flag); the video thread skips the sRGB preview conversion and the studio Preview render while no view shows them
-- [ ] 5.2 Single-source pass-through when the program scene is one opaque, unfiltered, full-canvas item with no transition
+- [x] 5.2 Single-source pass-through when the program scene is one unfiltered item drawing its whole source over the whole canvas at 1:1 with no transition, gradient background or effects: conversions read the capture texture (window, game and display capture, SDR) and blend its alpha over the background as the composite would, so games that leave alpha unset still match; anything else composites on the next frame
 - [x] 5.3 Fused NV12 + sRGB preview conversion: when a full-size encoder conversion and the preview are due in the same frame, one pass writes the Y plane and the preview (one canvas read instead of two), then the UV pass; otherwise the preview is drawn on its own as before
-- [ ] 5.4 Golden-image tests: pass-through vs composite, fused vs separate conversion
+- [x] 5.4 Golden-image tests: pass-through vs composite (within one 8-bit step, see-through pixels included; in the engine, an overlay switches back to the composite), fused vs separate conversion (byte for byte)
 - [ ] 5.5 Measure an 8-bit sRGB canvas against the 16-bit float canvas; record the result and decision in design.md
 
 ## 6. UI loop

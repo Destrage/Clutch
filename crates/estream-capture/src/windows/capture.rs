@@ -277,6 +277,10 @@ impl VideoSource for CaptureSource {
         self.reader.frame()
     }
 
+    fn direct_view(&self) -> Option<&wgpu::TextureView> {
+        self.reader.direct_view()
+    }
+
     fn status(&self) -> SourceStatus {
         self.status.clone()
     }

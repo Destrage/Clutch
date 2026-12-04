@@ -483,3 +483,91 @@ fn fused_nv12_and_preview_match_separate_passes() {
     // Not trivially equal: the picture has detail.
     assert!(a.0.iter().any(|&v| v != a.0[0]));
 }
+
+/// Converting one full-canvas source directly (pass-through) gives the composited result:
+/// straight alpha over the canvas background, within one step of 8-bit rounding.
+#[test]
+fn pass_through_matches_the_composite() {
+    let h = Harness::new();
+    let (w, h_) = (32u32, 16u32);
+    let mut rgba = Vec::new();
+    for i in 0..w * h_ {
+        rgba.extend_from_slice(&[
+            (i * 37 % 256) as u8,
+            (i * 91 % 256) as u8,
+            (i * 13 % 256) as u8,
+            // Mostly opaque, some see-through pixels (games don't always write alpha).
+            match i % 7 {
+                0 => 0,
+                1 => 77,
+                _ => 255,
+            },
+        ]);
+    }
+    let tex = source_texture(&h.gpu, w, h_, &rgba);
+    let view = tex.create_view(&Default::default());
+    let binding = h.compositor.create_source_binding(&h.gpu, &view);
+    // A dark blue background, premultiplied linear like the canvas.
+    let bg = [0.01f32, 0.02, 0.2, 1.0];
+    let canvas = h.gpu.create_render_texture("canvas", w, h_, CANVAS_FORMAT);
+    let mut renderer = CanvasRenderer::new(&h.gpu, h.compositor.clone());
+    let mut enc = h.gpu.device.create_command_encoder(&Default::default());
+    let full = ItemTransform {
+        scale: Vec2::ONE,
+        ..Default::default()
+    };
+    renderer.render(
+        &h.gpu,
+        &mut enc,
+        &canvas.create_view(&Default::default()),
+        Vec2::new(w as f32, h_ as f32),
+        wgpu::Color {
+            r: bg[0] as f64,
+            g: bg[1] as f64,
+            b: bg[2] as f64,
+            a: bg[3] as f64,
+        },
+        &[item(
+            &binding,
+            full,
+            Crop::NONE,
+            Size::new(w as f32, h_ as f32),
+            1.0,
+            BlendMode::Normal,
+        )],
+    );
+    h.gpu.queue.submit([enc.finish()]);
+
+    let composite = h
+        .converter
+        .create_input(&h.gpu, &canvas.create_view(&Default::default()));
+    let direct = h.converter.create_source_input(&h.gpu, &view, bg);
+    let convert = |input: &estream_gpu::ConvertInput| {
+        let target = Nv12Target::new(&h.gpu, w, h_);
+        let preview = estream_gpu::create_preview_texture(&h.gpu, w, h_);
+        let mut enc = h.gpu.device.create_command_encoder(&Default::default());
+        h.converter.to_nv12_and_srgb(
+            &mut enc,
+            input,
+            &target,
+            &estream_gpu::preview_target_view(&preview),
+        );
+        h.gpu.queue.submit([enc.finish()]);
+        [
+            readback::read_texture(&h.gpu, &target.y).unwrap(),
+            readback::read_texture(&h.gpu, &target.uv).unwrap(),
+            readback::read_texture(&h.gpu, &preview).unwrap(),
+        ]
+    };
+    let a = convert(&composite);
+    let b = convert(&direct);
+    for (what, (x, y)) in ["Y", "UV", "preview"].iter().zip(a.iter().zip(&b)) {
+        let worst = x
+            .iter()
+            .zip(y)
+            .map(|(p, q)| (*p as i32 - *q as i32).abs())
+            .max()
+            .unwrap();
+        assert!(worst <= 1, "{what} differs by up to {worst}");
+    }
+}
