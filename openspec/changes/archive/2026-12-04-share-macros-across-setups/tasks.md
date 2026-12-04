@@ -15,5 +15,5 @@
 
 ## 3. Check
 - [x] 3.1 Tests: name matching, setup-only round trip, old setup files load as setup-only; clippy
-- [ ] 3.2 In-app: a shared macro made in one setup runs in another; a setup-only macro stays in
+- [x] 3.2 In-app: a shared macro made in one setup runs in another; a setup-only macro stays in
       its setup; a step for a missing scene is skipped with the warning shown
