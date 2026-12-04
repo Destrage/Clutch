@@ -17,7 +17,11 @@ const FRAMES: usize = 30;
 
 /// The common test-pattern engine, with GPU frames enabled.
 fn engine() -> Option<Engine> {
-    let gpu = common::gpu();
+    engine_on(common::gpu())
+}
+
+/// [`engine`] compositing on `gpu`.
+fn engine_on(gpu: estream_gpu::GpuContext) -> Option<Engine> {
     let export: Arc<dyn GpuExport> = estream_media::gpu_frames::export(&gpu)?;
     let template = common::engine();
     let project = template.snapshot().as_ref().clone();
@@ -201,6 +205,45 @@ fn gpu_frames_encode_like_cpu_frames() {
         return;
     };
     let (a, b) = encode_both(&engine, nvenc.name);
+    assert_same_pictures(&a, &b);
+}
+
+/// QuickSync takes GPU frames (mapped to QSV surfaces) when the engine composites on the
+/// Intel GPU, with the same picture as CPU frames.
+#[test]
+fn quicksync_takes_gpu_frames_on_intel() {
+    use estream_gpu::adapters::{AdapterPick, INTEL};
+    estream_media::init();
+    if !encode::available(VideoCodec::H264)
+        .iter()
+        .any(|e| e.name == "h264_qsv")
+    {
+        eprintln!("skipping: no QuickSync");
+        return;
+    }
+    let Some(intel) = estream_gpu::adapters::list()
+        .into_iter()
+        .find(|g| g.vendor == INTEL && !g.software)
+    else {
+        eprintln!("skipping: no Intel GPU");
+        return;
+    };
+    let gpu = estream_gpu::GpuContext::new_headless(&estream_gpu::GpuOptions {
+        adapter: Some(AdapterPick::of(&intel)),
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(gpu.info.vendor, INTEL, "composites on the Intel GPU");
+    let Some(engine) = engine_on(gpu) else {
+        eprintln!("skipping: GPU frames unavailable on the Intel GPU");
+        return;
+    };
+    let (a, b) = encode_both(&engine, "h264_qsv");
+    assert_same_pictures(&a, &b);
+}
+
+/// CPU-fed and GPU-fed encodes decode to the same pictures, frame by frame.
+fn assert_same_pictures(a: &[Vec<u8>], b: &[Vec<u8>]) {
     assert_eq!(a.len(), FRAMES);
     assert_eq!(b.len(), FRAMES);
     let mean_diff = |x: &[u8], y: &[u8]| {
@@ -214,7 +257,7 @@ fn gpu_frames_encode_like_cpu_frames() {
     // up there clearly even though it barely moves the whole-frame average.
     let (w, h) = (640, 360);
     let band = (h * 80 / 100) * w..(h * 95 / 100) * w;
-    for (i, (x, y)) in a.iter().zip(&b).enumerate() {
+    for (i, (x, y)) in a.iter().zip(b).enumerate() {
         let all = mean_diff(x, y);
         let marker = mean_diff(&x[band.clone()], &y[band.clone()]);
         assert!(all < 1.5, "frame {i}: mean luma difference {all:.2}");

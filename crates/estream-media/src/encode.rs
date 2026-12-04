@@ -304,9 +304,10 @@ fn takes_nv12(name: &str) -> bool {
     matches!(family(name), "nvenc" | "amf" | "qsv")
 }
 
-/// Encoders that can take frames on the GPU (D3D11 textures) on this platform.
+/// Encoders that can take frames on the GPU (D3D11 textures; QuickSync through QSV surfaces
+/// mapped from them) on this platform.
 pub fn takes_gpu_frames(name: &str) -> bool {
-    cfg!(windows) && matches!(family(name), "nvenc" | "amf")
+    cfg!(windows) && matches!(family(name), "nvenc" | "amf" | "qsv")
 }
 
 /// The PCI vendor id of the GPU maker whose GPUs run this hardware encoder.
@@ -368,7 +369,7 @@ impl VideoEncoder {
                 "{name} can't take GPU frames"
             )));
         }
-        let input = GpuInput::new(first, width, height)?;
+        let input = GpuInput::new(first, width, height, family(name) == "qsv")?;
         Self::open_with(name, width, height, fps, settings, Some(input))
     }
 
@@ -403,7 +404,11 @@ impl VideoEncoder {
         enc.set_format(pixel);
         #[cfg(windows)]
         if let Some(input) = &gpu {
-            enc.set_format(format::Pixel::D3D11);
+            enc.set_format(if family(name) == "qsv" {
+                format::Pixel::QSV
+            } else {
+                format::Pixel::D3D11
+            });
             // SAFETY: the context is not open yet; it takes ownership of the new reference.
             unsafe {
                 (*enc.as_mut_ptr()).hw_frames_ctx = input.frames_ref();

@@ -484,6 +484,12 @@ impl GpuExport for D3D11Frames {
 pub struct GpuInput {
     inner: Arc<Inner>,
     frames: HwRef,
+    /// QuickSync: a QSV device and frames context derived from ours; each texture is mapped
+    /// to a QSV surface before it is sent. (The device is kept alive with the frames.)
+    qsv: Option<(HwRef, HwRef)>,
+    /// QuickSync's pool is a decoder-bound texture array (drivers refuse NV12 render-target
+    /// arrays): frames are drawn into this texture, then copied into the pool's slice.
+    staging: Option<ID3D11Texture2D>,
     /// Plane render targets per pooled texture (keyed by its pointer).
     targets: HashMap<usize, [ID3D11RenderTargetView; 2]>,
     width: u32,
@@ -494,8 +500,9 @@ pub struct GpuInput {
 unsafe impl Send for GpuInput {}
 
 impl GpuInput {
-    /// Sets up an NV12 frames pool for frames like `frame` (`width × height`).
-    pub fn new(frame: &GpuFrame, width: u32, height: u32) -> Result<Self, MediaError> {
+    /// Sets up an NV12 frames pool for frames like `frame` (`width × height`); `qsv` also
+    /// derives QuickSync frames from it.
+    pub fn new(frame: &GpuFrame, width: u32, height: u32, qsv: bool) -> Result<Self, MediaError> {
         let planes = frame
             .planes
             .downcast_ref::<Planes>()
@@ -513,19 +520,34 @@ impl GpuInput {
             (*ctx).sw_format = ffi::AVPixelFormat::AV_PIX_FMT_NV12;
             (*ctx).width = width as i32;
             (*ctx).height = height as i32;
-            // 0: textures are made one by one as the pool needs them, then reused.
-            (*ctx).initial_pool_size = 0;
+            // 0: textures are made one by one as the pool needs them, then reused. QuickSync
+            // maps a fixed pool (one texture array) to its surfaces up front.
+            (*ctx).initial_pool_size = if qsv { QSV_POOL } else { 0 };
             let d3d = (*ctx).hwctx as *mut ffi::AVD3D11VAFramesContext;
-            (*d3d).BindFlags = D3D11_BIND_RENDER_TARGET.0 as u32;
+            (*d3d).BindFlags = if qsv {
+                D3D11_BIND_DECODER.0 as u32
+            } else {
+                D3D11_BIND_RENDER_TARGET.0 as u32
+            };
             let ret = ffi::av_hwframe_ctx_init(buf);
             if ret < 0 {
                 return Err(err(format!("av_hwframe_ctx_init: {}", ffmpeg_error(ret))));
             }
             frames
         };
+        let (qsv, staging) = if qsv {
+            (
+                Some(derive_qsv(&inner, &frames)?),
+                Some(nv12_target(&inner.device, width, height)?),
+            )
+        } else {
+            (None, None)
+        };
         Ok(Self {
             inner,
             frames,
+            qsv,
+            staging,
             targets: HashMap::new(),
             width,
             height,
@@ -534,8 +556,9 @@ impl GpuInput {
 
     /// The frames context to set on the encoder (a new reference the caller owns).
     pub fn frames_ref(&self) -> *mut ffi::AVBufferRef {
+        let frames = self.qsv.as_ref().map_or(&self.frames, |(_, f)| f);
         // SAFETY: `frames` is a valid buffer reference.
-        unsafe { ffi::av_buffer_ref(self.frames.0) }
+        unsafe { ffi::av_buffer_ref(frames.0) }
     }
 
     /// Copies `frame`'s planes into a pooled encoder texture, ordered on the GPU, and
@@ -559,11 +582,16 @@ impl GpuInput {
                 .clone();
             (texture, index)
         };
-        let key = texture.as_raw() as usize ^ ((index as usize) << 48);
+        // Where the planes are drawn: the pool texture, or QuickSync's staging texture.
+        let (drawn, drawn_index) = match &self.staging {
+            Some(s) => (s.clone(), 0),
+            None => (texture.clone(), index),
+        };
+        let key = drawn.as_raw() as usize ^ ((drawn_index as usize) << 48);
         if !self.targets.contains_key(&key) {
             let targets = [
-                self.plane_target(&texture, index, 0, DXGI_FORMAT_R8_UNORM)?,
-                self.plane_target(&texture, index, 1, DXGI_FORMAT_R8G8_UNORM)?,
+                self.plane_target(&drawn, drawn_index, 0, DXGI_FORMAT_R8_UNORM)?,
+                self.plane_target(&drawn, drawn_index, 1, DXGI_FORMAT_R8G8_UNORM)?,
             ];
             self.targets.insert(key, targets);
         }
@@ -610,6 +638,10 @@ impl GpuInput {
                 );
                 ctx.PSSetShaderResources(0, Some(&[None]));
                 ctx.OMSetRenderTargets(None, None);
+                if self.staging.is_some() {
+                    // An NV12 subresource holds both planes in D3D11.
+                    ctx.CopySubresourceRegion(&texture, index, 0, 0, 0, &drawn, 0, None);
+                }
                 let mut released = inner.released.lock().map_err(|_| err("lock poisoned"))?;
                 *released += 1;
                 inner
@@ -620,7 +652,10 @@ impl GpuInput {
                 ctx.Flush();
             }
         }
-        Ok(out)
+        match &self.qsv {
+            Some((_, qsv)) => map_qsv(qsv, &out),
+            None => Ok(out),
+        }
     }
 
     fn plane_target(
@@ -654,4 +689,88 @@ impl GpuInput {
             .cast()
             .map_err(err)
     }
+}
+
+/// Textures in a QuickSync input pool: the encoder's async depth plus frames in flight.
+const QSV_POOL: i32 = 20;
+
+/// A QSV device and frames context derived from `inner`'s D3D11 device and `frames`.
+fn derive_qsv(inner: &Inner, frames: &HwRef) -> Result<(HwRef, HwRef), MediaError> {
+    // SAFETY: both source contexts are initialised; on success FFmpeg hands us new references.
+    unsafe {
+        let mut device = std::ptr::null_mut();
+        let ret = ffi::av_hwdevice_ctx_create_derived(
+            &mut device,
+            ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_QSV,
+            inner.hw_device.0,
+            0,
+        );
+        if ret < 0 {
+            return Err(err(format!("QSV device: {}", ffmpeg_error(ret))));
+        }
+        let device = HwRef(device);
+        let mut derived = std::ptr::null_mut();
+        let ret = ffi::av_hwframe_ctx_create_derived(
+            &mut derived,
+            ffi::AVPixelFormat::AV_PIX_FMT_QSV,
+            device.0,
+            frames.0,
+            0,
+        );
+        if ret < 0 {
+            return Err(err(format!("QSV frames: {}", ffmpeg_error(ret))));
+        }
+        Ok((device, HwRef(derived)))
+    }
+}
+
+/// `frame` (a texture of the pool `qsv` derives from) as a QSV surface.
+fn map_qsv(
+    qsv: &HwRef,
+    frame: &crate::ffmpeg::frame::Video,
+) -> Result<crate::ffmpeg::frame::Video, MediaError> {
+    let mut mapped = crate::ffmpeg::frame::Video::empty();
+    // SAFETY: `mapped` is empty; it gets the QSV format and a new frames reference, and the
+    // mapping keeps a reference to `frame`'s texture until it is released.
+    unsafe {
+        let m = mapped.as_mut_ptr();
+        (*m).format = ffi::AVPixelFormat::AV_PIX_FMT_QSV as i32;
+        (*m).hw_frames_ctx = ffi::av_buffer_ref(qsv.0);
+        let ret = ffi::av_hwframe_map(m, frame.as_ptr(), 0);
+        if ret < 0 {
+            return Err(err(format!("mapping to QSV: {}", ffmpeg_error(ret))));
+        }
+    }
+    Ok(mapped)
+}
+
+/// A single NV12 texture the plane copy can draw into.
+fn nv12_target(
+    device: &ID3D11Device,
+    width: u32,
+    height: u32,
+) -> Result<ID3D11Texture2D, MediaError> {
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: width,
+        Height: height,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_NV12,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+        CPUAccessFlags: 0,
+        MiscFlags: 0,
+    };
+    let mut texture = None;
+    // SAFETY: a valid descriptor on our device.
+    unsafe {
+        device
+            .CreateTexture2D(&desc, None, Some(&mut texture))
+            .map_err(err)?;
+    }
+    texture.ok_or_else(|| err("staging texture not created"))
 }

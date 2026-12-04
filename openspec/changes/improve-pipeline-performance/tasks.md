@@ -16,7 +16,7 @@
 - [x] 3.2 Shared R8/RG8 plane slots per canvas (created on D3D12 with simultaneous access, opened in D3D11, rendered by wgpu), copied by a D3D11 pass-through shader into FFmpeg NV12 textures after a shared fence
 - [x] 3.3 FFmpeg D3D11VA device context over our D3D11 device and a frames context per encoder (FFmpeg's own pool, render-target bind flag); slots are reused once every frame holding them is dropped and the copy's release fence passed
 - [x] 3.4 Video consumers receive GPU frames (planes handle + fence value) when their encoder takes D3D11 frames; NVENC and AMF
-- [ ] 3.5 QuickSync through a derived QSV frames context, CPU fallback when that fails (QSV keeps CPU frames for now)
+- [x] 3.5 QuickSync through a derived QSV device and frames context (CPU fallback when that fails): drivers refuse NV12 render-target texture arrays, so the planes are drawn into one NV12 texture and copied into the decoder-bound pool slice that is mapped to a QSV surface; tested on an Intel GPU against CPU frames
 - [x] 3.6 Fallback to CPU frames (logged) when planes can't be created or the GPU encoder won't open; a GPU encoder that later gets CPU frames fails loudly; hidden `gpu_encode` setting
 - [x] 3.7 Tests: the same frames through the GPU and CPU paths with NVENC decode to the same picture (marker band checked, off-by-one verified to fail); NVENC recording from GPU frames; engine fallback, ordering and held-slot tests with a fake export
 
