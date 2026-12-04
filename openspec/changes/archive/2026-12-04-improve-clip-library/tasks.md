@@ -1,7 +1,7 @@
 # Tasks: improve-clip-library
 
 ## 0. Before
-- [ ] 0.1 Finish and archive `add-recordings-view` (its last task is the in-app check)
+- [x] 0.1 Finish and archive `add-recordings-view` (its last task is the in-app check)
 
 ## 1. Tabs
 - [x] 1.1 Clips | Recordings switch at the top of the view; remembered in settings
@@ -29,5 +29,5 @@
 
 ## 5. Check
 - [x] 5.1 Tests: tags round-trip in the sidecar, tag listing, strip cache keys; clippy
-- [ ] 5.2 In-app: tabs, tag filter, multi-delete of clips and recordings, montage from a
+- [x] 5.2 In-app: tabs, tag filter, multi-delete of clips and recordings, montage from a
       selection, list view, scrub preview
