@@ -117,3 +117,18 @@ Benchmark scene (one 1080p canvas, a full-screen game capture), GPU allocations 
 - Capture ring: four slots stay. With a game keeping the GPU busy, release fences lag and the
   spare slot avoids skipped frames.
 - Preview textures are made at the canvas size; sizing them to the shown preview is task 5.6.
+
+### Preview size (task 5.6, not done)
+Sizing the preview textures to the shown preview would save about 20 MB in the benchmark
+scene, but the preview is drawn as a second target of the full-size encoder conversion (one
+pass for both). A smaller preview needs its own pass every frame, and the color picker's
+magnifier reads preview pixels. Left open until memory elsewhere is exhausted.
+
+### Benchmark, 2026-12-05 1:27 AM
+Release build at 7ee568c (one draw per frame, Windows AAC, smaller descriptor heaps; not yet
+the deferred canvas textures). Apex, Discord and other apps open. CPU 1.52% (p95 1.93%),
+private memory 661 MB, 0 of 22,291 frames skipped. Per thread: UI 161 ms/s (196 before),
+encoder 49 (69), video 41 (13), NVIDIA driver threads 26 (18), capture 19 (18). Memory fell
+11 MB against the 50 MB the descriptor heaps saved in isolation, and the video thread rose;
+both fit a run without pass-through at a larger capture size, which the log could not show
+then (now logged at info level).
