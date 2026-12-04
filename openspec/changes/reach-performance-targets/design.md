@@ -103,3 +103,17 @@ second +68 MB, each Direct3D 11 device (encoder, capture interop) +12–13 MB.
   and the GPU and engine test suites ran at 4,096 without an error, so 131,072 leaves wide
   headroom.
 - Merging the capture and encoder D3D11 devices (5.1) would save about 13 MB.
+
+### Rings and canvases (task 5.3)
+Benchmark scene (one 1080p canvas, a full-screen game capture), GPU allocations by item:
+- Canvas textures: three `Rgba16Float` canvases per canvas, 47 MB at 1080p, even though a
+  lone full-canvas source is converted straight from the capture (pass-through) and never
+  composited. They now live with the video thread's canvas state and are made on the first
+  composited frame, then kept for the canvas's life (like transition targets and readback
+  rings, made once on the video thread when first needed; nothing is allocated per frame).
+  `CanvasFrame` no longer exposes the canvas texture; nothing outside the video thread read it.
+- Capture frame pool: three buffers stay. Frames go back to the pool once their copy is
+  queued, not finished, so with two Windows could draw into a buffer still being copied.
+- Capture ring: four slots stay. With a game keeping the GPU busy, release fences lag and the
+  spare slot avoids skipped frames.
+- Preview textures are made at the canvas size; sizing them to the shown preview is task 5.6.

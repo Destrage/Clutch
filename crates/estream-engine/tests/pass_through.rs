@@ -140,8 +140,8 @@ fn project(direct: bool, overlay: bool) -> Project {
     project
 }
 
-/// The preview and the canvas texture after one frame.
-fn render(project: &Project) -> (Vec<u8>, Vec<u8>) {
+/// The preview after one frame, and whether the canvas was composited.
+fn render(project: &Project) -> (Vec<u8>, bool) {
     let gpu = gpu();
     let mut core = VideoCore::new(gpu.clone(), registry());
     core.sync(Arc::new(RenderGraph::build(project, 1)), Timestamp::ZERO);
@@ -149,7 +149,7 @@ fn render(project: &Project) -> (Vec<u8>, Vec<u8>) {
     let frame = outputs[0].latest().unwrap();
     (
         readback::read_texture(&gpu, frame.preview).unwrap(),
-        readback::read_texture(&gpu, frame.canvas).unwrap(),
+        core.is_composited(outputs[0].id),
     )
 }
 
@@ -163,15 +163,12 @@ fn worst(a: &[u8], b: &[u8]) -> i32 {
 
 #[test]
 fn a_lone_full_canvas_source_skips_the_composite_with_the_same_picture() {
-    let (composited, canvas) = render(&project(false, false));
-    let (direct, direct_canvas) = render(&project(true, false));
+    let (composited, was_composited) = render(&project(false, false));
+    let (direct, direct_composited) = render(&project(true, false));
+    assert!(was_composited, "the composite drew the canvas");
     assert!(
-        canvas.iter().any(|&b| b != 0),
-        "the composite drew the canvas"
-    );
-    assert!(
-        direct_canvas.iter().all(|&b| b == 0),
-        "pass-through leaves the canvas undrawn"
+        !direct_composited,
+        "pass-through never makes the 16-bit canvases"
     );
     let diff = worst(&composited, &direct);
     assert!(diff <= 1, "previews differ by up to {diff}");
@@ -180,10 +177,7 @@ fn a_lone_full_canvas_source_skips_the_composite_with_the_same_picture() {
 #[test]
 fn an_overlay_brings_the_composite_back() {
     let (composited, _) = render(&project(false, true));
-    let (direct, canvas) = render(&project(true, true));
-    assert!(
-        canvas.iter().any(|&b| b != 0),
-        "composited with the overlay"
-    );
+    let (direct, composited_now) = render(&project(true, true));
+    assert!(composited_now, "composited with the overlay");
     assert_eq!(composited, direct);
 }

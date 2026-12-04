@@ -29,7 +29,6 @@ const NO_FRAME: u64 = u64::MAX;
 
 #[derive(Debug)]
 struct OutputSlot {
-    canvas: wgpu::Texture,
     preview: wgpu::Texture,
     /// The preview as the UI's device sees it, when the UI has its own device.
     ui_preview: Option<wgpu::Texture>,
@@ -68,10 +67,7 @@ pub struct CanvasOutput {
 /// A finished canvas frame.
 #[derive(Clone, Copy, Debug)]
 pub struct CanvasFrame<'a> {
-    /// Linear-light `Rgba16Float` canvas. Left undrawn for frames converted straight from a
-    /// single source (pass-through): read the preview for the picture.
-    pub canvas: &'a wgpu::Texture,
-    /// sRGB 8-bit preview of the same frame.
+    /// The frame as an sRGB 8-bit picture.
     pub preview: &'a wgpu::Texture,
     pub sequence: u64,
     pub timestamp: Timestamp,
@@ -93,7 +89,6 @@ impl CanvasOutput {
                 ),
             };
             OutputSlot {
-                canvas: gpu.create_render_texture("canvas", width, height, CANVAS_FORMAT),
                 preview,
                 ui_preview,
                 ready: AtomicU64::new(0),
@@ -132,7 +127,6 @@ impl CanvasOutput {
         let index = (packed & 0xff) as usize;
         let slot = &self.slots[index];
         Some(CanvasFrame {
-            canvas: &slot.canvas,
             preview: &slot.preview,
             sequence: packed >> 8,
             timestamp: Timestamp(self.timestamp.load(Ordering::Acquire)),
@@ -243,9 +237,10 @@ struct CanvasSlot {
     output: Arc<CanvasOutput>,
     renderer: CanvasRenderer,
     clock: FrameClock,
-    canvas_views: [wgpu::TextureView; OUTPUT_RING],
+    /// The 16-bit canvases, made on the first frame that is composited: a canvas that only
+    /// ever passes one source through never needs them.
+    composite: Option<Composite>,
     preview_views: [wgpu::TextureView; OUTPUT_RING],
-    inputs: [ConvertInput; OUTPUT_RING],
     sequence: u64,
     background: wgpu::Color,
     /// The gradient background, drawn under every item (`None` when solid).
@@ -278,16 +273,35 @@ struct CanvasSlot {
 /// Conversion inputs kept per canvas for pass-through (a capture ring has four textures).
 const DIRECT_INPUTS: usize = 4;
 
+/// One linear-light `Rgba16Float` canvas per output slot, with the conversion inputs that
+/// read them.
+struct Composite {
+    views: [wgpu::TextureView; OUTPUT_RING],
+    inputs: [ConvertInput; OUTPUT_RING],
+}
+
+impl Composite {
+    fn new(gpu: &GpuContext, converter: &OutputConverter, width: u32, height: u32) -> Self {
+        let views: [wgpu::TextureView; OUTPUT_RING] = std::array::from_fn(|_| {
+            gpu.create_render_texture("canvas", width, height, CANVAS_FORMAT)
+                .create_view(&Default::default())
+        });
+        let inputs = std::array::from_fn(|i| converter.create_input(gpu, &views[i]));
+        Self { views, inputs }
+    }
+}
+
 /// What a canvas frame's conversions read: the source frame in pass-through, else the canvas.
+/// `None` only if neither exists, which a rendered frame rules out.
 fn convert_input<'a>(
     direct: Option<usize>,
     direct_inputs: &'a [(wgpu::TextureView, ConvertInput)],
-    inputs: &'a [ConvertInput],
+    composite: Option<&'a Composite>,
     slot: usize,
-) -> &'a ConvertInput {
+) -> Option<&'a ConvertInput> {
     match direct.and_then(|i| direct_inputs.get(i)) {
-        Some((_, input)) => input,
-        None => &inputs[slot],
+        Some((_, input)) => Some(input),
+        None => composite.map(|c| &c.inputs[slot]),
     }
 }
 
@@ -313,9 +327,8 @@ fn covers_canvas(item: &DrawItem<'_>, size: Vec2) -> bool {
 struct StudioPreview {
     output: Arc<CanvasOutput>,
     renderer: CanvasRenderer,
-    canvas_views: [wgpu::TextureView; OUTPUT_RING],
+    composite: Composite,
     preview_views: [wgpu::TextureView; OUTPUT_RING],
-    inputs: [ConvertInput; OUTPUT_RING],
     sequence: u64,
     /// Slot rendered this frame, published with the program frame, and whether its preview
     /// was drawn.
@@ -1038,18 +1051,13 @@ impl VideoCore {
 
     fn create_preview(&self, cg: &CanvasGraph) -> StudioPreview {
         let output = Arc::new(CanvasOutput::new(&self.gpu, cg.id, cg.width, cg.height));
-        let canvas_views =
-            std::array::from_fn(|i| output.slots[i].canvas.create_view(&Default::default()));
         let preview_views =
             std::array::from_fn(|i| estream_gpu::preview_target_view(&output.slots[i].preview));
-        let inputs =
-            std::array::from_fn(|i| self.converter.create_input(&self.gpu, &canvas_views[i]));
         StudioPreview {
             renderer: CanvasRenderer::new(&self.gpu, self.compositor.clone()),
             output,
-            canvas_views,
+            composite: Composite::new(&self.gpu, &self.converter, cg.width, cg.height),
             preview_views,
-            inputs,
             sequence: 0,
             pending: None,
         }
@@ -1057,19 +1065,14 @@ impl VideoCore {
 
     fn create_canvas(&self, cg: &CanvasGraph, now: Timestamp) -> CanvasSlot {
         let output = Arc::new(CanvasOutput::new(&self.gpu, cg.id, cg.width, cg.height));
-        let canvas_views =
-            std::array::from_fn(|i| output.slots[i].canvas.create_view(&Default::default()));
         let preview_views =
             std::array::from_fn(|i| estream_gpu::preview_target_view(&output.slots[i].preview));
-        let inputs =
-            std::array::from_fn(|i| self.converter.create_input(&self.gpu, &canvas_views[i]));
         CanvasSlot {
             renderer: CanvasRenderer::new(&self.gpu, self.compositor.clone()),
             clock: FrameClock::new(cg.fps, now),
             output,
-            canvas_views,
+            composite: None,
             preview_views,
-            inputs,
             sequence: 0,
             background: background(cg),
             paint: None,
@@ -1265,8 +1268,17 @@ impl VideoCore {
         if was_direct != canvas.direct.is_some() {
             tracing::debug!(canvas = ?canvas.output.id, direct = canvas.direct.is_some(), "single-source pass-through");
         }
-        match running {
-            Some((t, progress)) => {
+        // The 16-bit canvases are made the first time this canvas is composited.
+        let composite = match canvas.direct {
+            Some(_) => None,
+            None => Some(
+                &*canvas
+                    .composite
+                    .get_or_insert_with(|| Composite::new(gpu, converter, cg.width, cg.height)),
+            ),
+        };
+        match (running, composite) {
+            (Some((t, progress)), Some(composite)) => {
                 // Outgoing scene → scratch A, program scene → scratch B, then blend.
                 let targets = match &mut canvas.transition_targets {
                     Some(targets) if targets.width == cg.width && targets.height == cg.height => {
@@ -1304,7 +1316,7 @@ impl VideoCore {
                     gpu,
                     encoder,
                     targets,
-                    &canvas.canvas_views[slot],
+                    &composite.views[slot],
                     &shader,
                     &params,
                 );
@@ -1312,18 +1324,19 @@ impl VideoCore {
                     canvas
                         .over_renderer
                         .get_or_insert_with(|| CanvasRenderer::new(gpu, compositor.clone()))
-                        .render_over(gpu, encoder, &canvas.canvas_views[slot], size, &over);
+                        .render_over(gpu, encoder, &composite.views[slot], size, &over);
                 }
             }
-            None if canvas.direct.is_some() => {}
-            None => canvas.renderer.render(
+            (None, Some(composite)) => canvas.renderer.render(
                 gpu,
                 encoder,
-                &canvas.canvas_views[slot],
+                &composite.views[slot],
                 size,
                 canvas.background,
                 &items,
             ),
+            // Pass-through: the conversions read the source frame.
+            _ => {}
         }
         recycle(over, scratch_over);
         // Left alone while no UI shows it, or while the UI is still copying this slot.
@@ -1342,7 +1355,7 @@ impl VideoCore {
             preview.renderer.render(
                 gpu,
                 encoder,
-                &preview.canvas_views[pslot],
+                &preview.composite.views[pslot],
                 size,
                 canvas.background,
                 &items,
@@ -1352,13 +1365,21 @@ impl VideoCore {
             if drawn {
                 converter.to_srgb(
                     encoder,
-                    &preview.inputs[pslot],
+                    &preview.composite.inputs[pslot],
                     &preview.preview_views[pslot],
                 );
             }
             preview.pending = Some((pslot, drawn));
         }
         slot
+    }
+
+    /// Whether canvas `id` has been composited (and so holds its 16-bit canvases): false while
+    /// it only ever passed one source through.
+    pub fn is_composited(&self, id: CanvasId) -> bool {
+        self.canvases
+            .iter()
+            .any(|c| c.output.id == id && c.composite.is_some())
     }
 
     /// Renders every canvas once at `now` (ignoring frame clocks) and waits for the GPU.
@@ -1443,7 +1464,14 @@ impl VideoCore {
                 canvas.readbacks.push(ring);
             }
         }
-        let input = convert_input(canvas.direct, &canvas.direct_inputs, &canvas.inputs, slot);
+        let Some(input) = convert_input(
+            canvas.direct,
+            &canvas.direct_inputs,
+            canvas.composite.as_ref(),
+            slot,
+        ) else {
+            return;
+        };
         let mut preview = canvas.preview_due.then(|| &canvas.preview_views[slot]);
         for ring in &mut canvas.readbacks {
             let size = (ring.width, ring.height);
@@ -1527,7 +1555,14 @@ impl VideoCore {
                 }
             }
         }
-        let input = convert_input(canvas.direct, &canvas.direct_inputs, &canvas.inputs, slot);
+        let Some(input) = convert_input(
+            canvas.direct,
+            &canvas.direct_inputs,
+            canvas.composite.as_ref(),
+            slot,
+        ) else {
+            return;
+        };
         let mut preview = canvas.preview_due.then(|| &canvas.preview_views[slot]);
         for ring in &mut canvas.gpu_rings {
             let size = (ring.width, ring.height);
@@ -1561,7 +1596,14 @@ impl VideoCore {
     fn finish_preview(&mut self, i: usize, slot: usize, encoder: &mut wgpu::CommandEncoder) {
         let canvas = &mut self.canvases[i];
         if std::mem::take(&mut canvas.preview_due) {
-            let input = convert_input(canvas.direct, &canvas.direct_inputs, &canvas.inputs, slot);
+            let Some(input) = convert_input(
+                canvas.direct,
+                &canvas.direct_inputs,
+                canvas.composite.as_ref(),
+                slot,
+            ) else {
+                return;
+            };
             self.converter
                 .to_srgb(encoder, input, &canvas.preview_views[slot]);
         }

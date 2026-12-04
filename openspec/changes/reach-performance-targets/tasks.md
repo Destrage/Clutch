@@ -23,8 +23,10 @@
 ## 5. Devices and GPU memory
 - [ ] 5.1 Capture and encoding share one D3D11 device on the engine's adapter
 - [x] 5.2 Measure each GPU device's own memory cost; decide whether the UI and engine devices stay separate when the window is hidden
-- [ ] 5.3 Size texture rings and pools from use
+- [x] 5.3 Size texture rings and pools from use (capture pool and ring reviewed: both kept, see design)
 - [x] 5.4 Smaller descriptor heap: `max_non_sampler_bindings` 131,072 instead of wgpu's 1,000,000 (about 25 MB per device)
+- [x] 5.5 Canvas textures made on a canvas's first composited frame: a canvas that only passes one source through (a full-screen game) never holds its three 16-bit canvases (47 MB at 1080p)
+- [ ] 5.6 Preview textures at the size the preview is shown, capped at the canvas size
 
 ## 6. Verify
 - [ ] 6.1 `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`
