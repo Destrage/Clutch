@@ -33,7 +33,7 @@
 - [x] 5.2 Single-source pass-through when the program scene is one unfiltered item drawing its whole source over the whole canvas at 1:1 with no transition, gradient background or effects: conversions read the capture texture (window, game and display capture, SDR) and blend its alpha over the background as the composite would, so games that leave alpha unset still match; anything else composites on the next frame
 - [x] 5.3 Fused NV12 + sRGB preview conversion: when a full-size encoder conversion and the preview are due in the same frame, one pass writes the Y plane and the preview (one canvas read instead of two), then the UV pass; otherwise the preview is drawn on its own as before
 - [x] 5.4 Golden-image tests: pass-through vs composite (within one 8-bit step, see-through pixels included; in the engine, an overlay switches back to the composite), fused vs separate conversion (byte for byte)
-- [ ] 5.5 Measure an 8-bit sRGB canvas against the 16-bit float canvas; record the result and decision in design.md
+- [x] 5.5 Measure an 8-bit sRGB canvas against the 16-bit float canvas; record the result and decision in design.md (about 20% of the draw + read work: 0.016 ms per 1080p frame on an RTX 4070 Ti SUPER, 0.25 ms on an Intel UHD 770; kept at 16-bit)
 
 ## 6. UI loop
 Measured first (per-thread CPU and a tick profile, your setup, 2026-10-25): the UI thread was ~31% of a core while visible and ~42% focused, but the 4 ms tick itself was under 1%. The cost was Slint redrawing the whole window for every preview picture, and handing it a new image per frame cost as much again as the redraw.

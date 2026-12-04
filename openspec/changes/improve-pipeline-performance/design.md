@@ -142,6 +142,22 @@ documentation.
 - The 16-bit float canvas stays the default (it keeps blending and filters accurate). Task 5.5
   measures an 8-bit sRGB canvas; it's only switched if the gain is significant and golden-image
   tests still pass.
+- Measured 2026-12-04 (`estream-gpu/tests/canvas_format_bench.rs`: one 1080p frame drawn
+  into the canvas and read three times, as the composite and conversions do): RTX 4070 Ti
+  SUPER 0.072 ms with 16-bit float against 0.056 ms with 8-bit sRGB; Intel UHD 770 1.27 ms
+  against 1.02 ms. About 20% of that work, which is 0.016 ms per frame on the discrete GPU and
+  0.25 ms on the integrated one. Decision: keep the 16-bit canvas. The saving is small, the
+  heaviest common case (a lone full-screen game) already skips the canvas through
+  pass-through, and 8-bit storage would add banding to gradients and rounding to every
+  blended layer.
+- Pass-through reads the capture texture through a second kind of conversion input: the
+  source frame blended over the canvas background with straight alpha, which is what the
+  composite would store. So the result matches even when a game leaves alpha unset, and only
+  coverage (one item, whole source, whole canvas, 1:1, nothing else) has to be checked.
+- Fused conversion: when the preview is due and a full-size NV12 output is recorded in the
+  same frame, one render pass writes the Y plane and the preview (two render targets of the
+  same size); UV stays a separate half-size pass. Smaller outputs keep their own scaled
+  passes.
 
 ### 6. UI loop
 - The 4 ms repeating timer is replaced by: a wake when the engine publishes a new canvas frame
