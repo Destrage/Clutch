@@ -316,6 +316,8 @@ pub struct App {
     /// Settings → Performance: what the background probe found (`None` until it finishes),
     /// the profile waiting for confirmation, and the settings from before the last change.
     hardware: Arc<Mutex<Option<crate::performance::Hardware>>>,
+    /// A new encoder probe result waiting to be saved in settings.
+    encoder_probe: Arc<Mutex<Option<crate::settings::EncoderProbe>>>,
     perf_pending: Option<crate::performance::Profile>,
     perf_revert: Option<crate::performance::Covered>,
     /// Low-end PC's optional changes the user ticked, by position in the list.
@@ -1283,6 +1285,7 @@ impl App {
             clip_rule_game: 0,
             montage_ui: crate::montage::MontageUi::default(),
             hardware: Arc::default(),
+            encoder_probe: Arc::default(),
             perf_pending: None,
             perf_ticked: Vec::new(),
             perf_revert: None,
@@ -1352,6 +1355,16 @@ impl App {
         let info = &self.gpu.info;
         let gpu = info.name.clone();
         let integrated = info.device_type == estream_gpu::wgpu::DeviceType::IntegratedGpu;
+        let probed = self.encoder_probe.clone();
+        crate::encoder_probe::start(
+            self.settings.encoder_probe.as_ref(),
+            crate::settings::EncoderProbe::key(&self.gpu.gpus),
+            move |p| {
+                if let Ok(mut slot) = probed.lock() {
+                    *slot = Some(p);
+                }
+            },
+        );
         let gpus = self.gpu.gpus.clone();
         let slot = self.hardware.clone();
         let _ = std::thread::Builder::new()
@@ -10032,6 +10045,11 @@ impl App {
     fn sample_health(&mut self) {
         use estream_health::{CanvasCounters, DestCounters, OutputCounters, Sample};
         use std::sync::atomic::Ordering::Relaxed;
+        // A finished encoder probe is kept, so later starts skip it.
+        if let Some(probe) = self.encoder_probe.lock().ok().and_then(|mut p| p.take()) {
+            self.settings.encoder_probe = Some(probe);
+            self.settings.save(&self.paths.settings());
+        }
         let Some(engine) = &self.engine else { return };
         let snapshot = engine.snapshot();
         self.system

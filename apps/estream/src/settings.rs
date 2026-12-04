@@ -230,6 +230,29 @@ impl From<UiZoom> for u16 {
     }
 }
 
+/// Video encoders that opened in the last probe, and what they were probed with (Clutch
+/// version and every GPU's ids and driver), so later starts skip probing.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EncoderProbe {
+    pub key: String,
+    pub encoders: Vec<String>,
+}
+
+impl EncoderProbe {
+    /// What a probe result depends on: the Clutch build (its FFmpeg) and the GPUs' drivers.
+    pub fn key(gpus: &[estream_gpu::GpuInfo]) -> String {
+        let mut key = env!("CARGO_PKG_VERSION").to_owned();
+        for g in gpus.iter().filter(|g| !g.software) {
+            key.push_str(&format!("|{:04x}:{:04x}:{}", g.vendor, g.device, g.driver));
+        }
+        if estream_media::encode::hardware_hidden() {
+            key.push_str("|no-hw");
+        }
+        key
+    }
+}
+
 /// The graphics card the user picked on Settings → Performance, by name and PCI ids.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GraphicsCard {
@@ -412,6 +435,8 @@ pub struct Settings {
     pub preview_live_fps: u32,
     /// The graphics card Clutch composites on (`None` = Automatic). Applies after a restart.
     pub graphics_card: Option<GraphicsCard>,
+    /// The last encoder probe (see [`EncoderProbe`]).
+    pub encoder_probe: Option<EncoderProbe>,
     /// The share message and the Discord webhooks that announce the stream.
     pub share: ShareSettings,
     /// Single-stream settings from before multistream; read once, migrated, never written.
@@ -891,6 +916,7 @@ impl Default for Settings {
             gpu_encode: true,
             preview_live_fps: 0,
             graphics_card: None,
+            encoder_probe: None,
             share: ShareSettings::default(),
             legacy_stream: None,
             legacy_key: None,

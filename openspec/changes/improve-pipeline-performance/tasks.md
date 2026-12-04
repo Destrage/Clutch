@@ -44,7 +44,7 @@ Measured first (per-thread CPU and a tick profile, your setup, 2026-10-25): the 
 - [ ] 6.5 Look into the cost of one full redraw (~4 ms of CPU for a maximized window with the femtovg renderer): renderer options, or the preview in its own swap chain
 
 ## 7. Memory
-- [ ] 7.1 Encoder probing in a child process (`--probe-encoders`), cached in settings per GPU driver version
+- [x] 7.1 Encoder probing in a child process (`--probe-encoders`), cached in settings per Clutch version and GPU ids + driver version; callers wait for the child instead of probing in Clutch, which probes itself only if the child fails or takes over 25 s
 - [ ] 7.2 Re-run the memory breakdown; open tasks here for anything else over 50 MB
 
 ## 8. Verify

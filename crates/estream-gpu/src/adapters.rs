@@ -16,6 +16,8 @@ pub struct GpuInfo {
     pub software: bool,
     /// It drives the main display (Windows only; `false` when unknown).
     pub main_display: bool,
+    /// The driver version, when the graphics API reports it.
+    pub driver: String,
 }
 
 impl GpuInfo {
@@ -27,6 +29,7 @@ impl GpuInfo {
             integrated: info.device_type == wgpu::DeviceType::IntegratedGpu,
             software: info.device_type == wgpu::DeviceType::Cpu,
             main_display: false,
+            driver: info.driver.clone(),
         }
     }
 
@@ -215,6 +218,7 @@ mod tests {
             integrated,
             software: false,
             main_display: display,
+            ..Default::default()
         }
     }
 
