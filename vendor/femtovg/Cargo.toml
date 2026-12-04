@@ -327,3 +327,9 @@ features = ["webgl"]
 
 [profile.release]
 debug = 2
+
+# Clutch: upstream code compiles with two warnings for the features Clutch uses; a crates.io
+# copy would not show them, so they are silenced here.
+[lints.rust]
+unused_imports = "allow"
+dead_code = "allow"

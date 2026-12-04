@@ -15,3 +15,6 @@ per redraw went from 16.6 ms to 2.5 ms, and the UI thread from 757 to 254 ms of 
 
 Remove this patch (the `[patch.crates-io]` entry in the workspace `Cargo.toml` and this
 folder) once Slint uses a femtovg release that keeps pipelines across flushes.
+
+`Cargo.toml` also allows the `unused_imports` and `dead_code` lints, which upstream code
+triggers with Clutch's features (a crates.io copy wouldn't print them).
