@@ -9,6 +9,9 @@ description = "Stats, history and health alerts for eStream"
 [lints]
 workspace = true
 
+[dependencies]
+tracing.workspace = true
+
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
     "Win32_Foundation",
@@ -17,6 +20,7 @@ windows = { version = "0.62", features = [
     "Win32_System_ProcessStatus",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
+    "Wdk_Graphics_Direct3D",
 ] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

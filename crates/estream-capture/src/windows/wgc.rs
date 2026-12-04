@@ -101,6 +101,21 @@ impl FrameRing {
         self.skipped.load(Ordering::Relaxed)
     }
 
+    /// Whether the next frame would be copied as far as the rate cap goes; counts it as
+    /// skipped when not. Lets the callback drop a frame before touching its surface.
+    fn copy_due(&self) -> bool {
+        let min = Duration::from_nanos(self.min_copy_interval.load(Ordering::Relaxed));
+        let due = self
+            .state
+            .lock()
+            .map(|s| s.last_copy.is_none_or(|t| t.elapsed() >= min))
+            .unwrap_or(true);
+        if !due {
+            self.skipped.fetch_add(1, Ordering::Relaxed);
+        }
+        due
+    }
+
     /// Copies a captured texture into a free slot and publishes it. Never waits for the GPU
     /// (unless the driver lacks fences): drops the frame when it isn't needed yet or every
     /// slot is still in use.
@@ -122,7 +137,7 @@ impl FrameRing {
                 .first()
                 .is_none_or(|t| t.width != width || t.height != height || t.hdr != hdr);
             if size_changed {
-                tracing::debug!(width, height, hdr, "wgc: creating shared slots");
+                tracing::info!(width, height, hdr, "capture frame size");
                 let slots = (0..RING)
                     .map(|_| interop.create_shared_as(width, height, hdr).map(Arc::new))
                     .collect::<Result<Vec<_>, _>>()?;
@@ -511,6 +526,11 @@ impl WgcCapture {
                         move |pool, _| {
                             let Ok(pool) = pool.ok() else { return Ok(()) };
                             let frame = pool.TryGetNextFrame()?;
+                            // Not needed yet: release it before reading its surface. Size and
+                            // HDR changes are picked up at the next frame that is copied.
+                            if !ring.copy_due() {
+                                return Ok(());
+                            }
                             let content = frame.ContentSize()?;
                             let access: IDirect3DDxgiInterfaceAccess = frame.Surface()?.cast()?;
                             let texture: ID3D11Texture2D = access.GetInterface()?;
