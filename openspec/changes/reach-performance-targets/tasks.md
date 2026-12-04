@@ -1,6 +1,6 @@
 ## 1. Measure
 - [ ] 1.1 Per-thread CPU recorder (`threads.ps1`) in `clutch-bench`: CPU per thread name, unnamed threads grouped by start module
-- [ ] 1.2 Benchmark run with the recorder alongside (Firing Range); note each thread group's cost in design.md
+- [x] 1.2 Benchmark run with the recorder alongside (Firing Range); note each thread group's cost in design.md
 - [ ] 1.3 Memory breakdown in the benchmark scene (address space by type, GPU counters, wgpu allocator report per device); note the largest items
 
 ## 2. GPU load without the wildcard counter
@@ -14,6 +14,8 @@
 
 ## 4. Threads above 5% of a core
 - [ ] 4.1 Fix each thread group the measurement puts above 5% of a core (audio, encoder, file writer, UI); one task per item found
+- [x] 4.2 UI thread: femtovg rebuilt its render pipelines every frame; patched to keep them across flushes (`vendor/femtovg`)
+- [ ] 4.3 Encoder thread (64 ms/s, about 1 ms per frame): find and cut the per-frame cost
 
 ## 5. Devices and GPU memory
 - [ ] 5.1 Capture and encoding share one D3D11 device on the engine's adapter

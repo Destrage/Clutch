@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "apps/*", "xtask"]
+# Patched third-party crates (see [patch.crates-io] at the end).
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.13.1"
@@ -72,3 +74,9 @@ opt-level = 2
 # DeepFilterNet3 on a debug build cannot keep up with real time.
 [profile.dev.package.estream-denoise]
 opt-level = 2
+
+# femtovg 0.27's wgpu renderer drops every pipeline a flush didn't use. Slint flushes more than
+# once per frame (layers, then the window), so each frame rebuilt its pipelines, about half of
+# the UI thread's time. Patched to drop a pipeline only after 300 unused flushes.
+[patch.crates-io]
+femtovg = { path = "vendor/femtovg" }
