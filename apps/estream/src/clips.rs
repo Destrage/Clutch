@@ -957,15 +957,77 @@ pub struct TrimDone {
     pub result: Result<estream_media::trim::Trimmed, String>,
 }
 
-/// The Show filter choice that lists recordings instead of clips.
-pub const SHOW_RECORDINGS: usize = 4;
+/// A finished scrub strip: the clip and its frame files.
+type ScrubDone = (PathBuf, Result<Vec<PathBuf>, String>);
+
+/// Frames in a clip's scrub preview strip.
+pub const SCRUB_FRAMES: usize = 12;
+/// Width of a scrub preview frame.
+const SCRUB_WIDTH: u32 = 320;
+
+/// The folder a clip's scrub frames are kept in: one per file version (path, size, modified
+/// time), so a trimmed or replaced clip gets new frames.
+pub fn scrub_dir(cache: &Path, clip: &Path) -> Option<PathBuf> {
+    use std::hash::{Hash, Hasher};
+    let meta = std::fs::metadata(clip).ok()?;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    clip.hash(&mut h);
+    meta.len().hash(&mut h);
+    meta.modified().ok()?.hash(&mut h);
+    Some(cache.join(format!("{:016x}", h.finish())))
+}
+
+/// The frame files of a strip in `dir`, in order.
+fn scrub_files(dir: &Path) -> Vec<PathBuf> {
+    (0..SCRUB_FRAMES)
+        .map(|i| dir.join(format!("{i:02}.jpg")))
+        .collect()
+}
+
+/// Makes the strip for `clip` (`duration` seconds long) in `dir`. Frames already there are
+/// kept, so a strip cut short is finished next time.
+fn make_scrub_strip(clip: &Path, duration: f64, dir: &Path) -> Result<Vec<PathBuf>, String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let files = scrub_files(dir);
+    for (i, file) in files.iter().enumerate() {
+        if file.is_file() {
+            continue;
+        }
+        let at = duration * (i as f64 + 0.5) / SCRUB_FRAMES as f64;
+        // Written next to the frame first, so a half-written JPEG never counts as done.
+        let part = file.with_extension("part.jpg");
+        estream_media::thumbnail::thumbnail(clip, at, SCRUB_WIDTH, &part)
+            .map_err(|e| e.to_string())?;
+        std::fs::rename(&part, file).map_err(|e| e.to_string())?;
+    }
+    Ok(files)
+}
 
 /// State of the Clips view (filters, selection, trim, frame preview, thumbnail cache).
 pub struct ClipsUi {
+    /// The Recordings tab is open (else the Clips tab).
+    pub recordings: bool,
+    /// List rows instead of the grid.
+    pub list: bool,
     pub game_filter: usize,
+    /// Clips: 0 all, 1 automatic, 2 manual, 3 favorites. Recordings: 0 all, 1 favorites.
     pub kind_filter: usize,
+    /// 0 = any tag, else the tag at `index - 1` of the shown library's tags.
+    pub tag_filter: usize,
     pub search: String,
     pub selected: Option<PathBuf>,
+    /// Entries picked with Ctrl/Shift+click or Ctrl+A, in the order picked. Holds the selected
+    /// one too; more than one is a multi-selection.
+    pub picked: Vec<PathBuf>,
+    /// The entry the pointer rests on in the grid.
+    pub hovered: Option<PathBuf>,
+    /// The clip being scrubbed and its frames once loaded.
+    pub scrub: Option<(PathBuf, Vec<slint::Image>)>,
+    scrub_rx: Option<Receiver<ScrubDone>>,
+    /// The clip the pointer rests on whose strip is wanted next.
+    scrub_wanted: Option<(PathBuf, f64)>,
+    /// Strips that couldn't be made (not retried).
+    scrub_failed: std::collections::HashSet<PathBuf>,
     /// Clips shown, in grid order.
     pub visible: Vec<PathBuf>,
     pub trim_in: f64,
@@ -1112,10 +1174,19 @@ fn upload_picture(
 impl Default for ClipsUi {
     fn default() -> Self {
         Self {
+            recordings: false,
+            list: false,
             game_filter: 0,
             kind_filter: 0,
+            tag_filter: 0,
             search: String::new(),
             selected: None,
+            picked: Vec::new(),
+            hovered: None,
+            scrub: None,
+            scrub_rx: None,
+            scrub_wanted: None,
+            scrub_failed: Default::default(),
             visible: Vec::new(),
             trim_in: 0.0,
             trim_out: 0.0,
@@ -1142,6 +1213,137 @@ impl Default for ClipsUi {
 static PREVIEW_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 impl ClipsUi {
+    /// The pointer rests on `clip` (`None`: on none): its scrub strip is made if needed.
+    /// Returns whether the shown frames changed.
+    pub fn hover(&mut self, clip: Option<(&Path, f64)>, cache: &Path) -> bool {
+        let Some((path, duration)) = clip else {
+            self.scrub_wanted = None;
+            return false;
+        };
+        if self.scrub.as_ref().is_some_and(|(p, _)| p == path) {
+            return false;
+        }
+        if duration <= 0.0 || self.scrub_failed.contains(path) {
+            return false;
+        }
+        let Some(dir) = scrub_dir(cache, path) else {
+            return false;
+        };
+        // Made before: shown at once.
+        let files = scrub_files(&dir);
+        if files.iter().all(|f| f.is_file()) {
+            let frames: Vec<slint::Image> = files
+                .iter()
+                .filter_map(|f| slint::Image::load_from_path(f).ok())
+                .collect();
+            if frames.len() == SCRUB_FRAMES {
+                self.scrub = Some((path.to_path_buf(), frames));
+                return true;
+            }
+        }
+        self.scrub_wanted = Some((path.to_path_buf(), duration));
+        self.start_scrub(cache);
+        false
+    }
+
+    /// Starts making the wanted strip unless one is being made.
+    fn start_scrub(&mut self, cache: &Path) {
+        if self.scrub_rx.is_some() {
+            return;
+        }
+        let Some((clip, duration)) = self.scrub_wanted.take() else {
+            return;
+        };
+        let Some(dir) = scrub_dir(cache, &clip) else {
+            return;
+        };
+        let (tx, rx) = channel();
+        let spawned = std::thread::Builder::new()
+            .name("clutch-scrub".into())
+            .spawn(move || {
+                let r = make_scrub_strip(&clip, duration, &dir);
+                let _ = tx.send((clip, r));
+            });
+        if spawned.is_ok() {
+            self.scrub_rx = Some(rx);
+        }
+    }
+
+    /// A strip finished: shows it if the pointer is still there, and starts the next wanted
+    /// one. Returns whether the shown frames changed.
+    pub fn poll_scrub(&mut self, cache: &Path, hovered: Option<&Path>) -> bool {
+        let Some(rx) = &self.scrub_rx else {
+            return false;
+        };
+        let Ok((clip, result)) = rx.try_recv() else {
+            return false;
+        };
+        self.scrub_rx = None;
+        let mut changed = false;
+        match result {
+            Ok(files) if hovered == Some(clip.as_path()) => {
+                let frames: Vec<slint::Image> = files
+                    .iter()
+                    .filter_map(|f| slint::Image::load_from_path(f).ok())
+                    .collect();
+                if frames.len() == SCRUB_FRAMES {
+                    self.scrub = Some((clip, frames));
+                    changed = true;
+                }
+            }
+            Ok(_) => {}
+            Err(e) => {
+                tracing::debug!(error = %e, clip = %clip.display(), "no scrub preview");
+                self.scrub_failed.insert(clip);
+            }
+        }
+        self.start_scrub(cache);
+        changed
+    }
+
+    /// Whether more than one entry is picked.
+    pub fn multi(&self) -> bool {
+        self.picked.len() > 1
+    }
+
+    /// A click on the entry at `index` of the shown list: plain picks only it, Ctrl adds or
+    /// removes it, Shift picks the range from the selected one.
+    pub fn pick(&mut self, index: usize, ctrl: bool, shift: bool) -> Option<PathBuf> {
+        let path = self.visible.get(index)?.clone();
+        if shift && let Some(anchor) = self.selected.as_ref() {
+            let from = self
+                .visible
+                .iter()
+                .position(|p| p == anchor)
+                .unwrap_or(index);
+            let (a, b) = (from.min(index), from.max(index));
+            self.picked = self.visible[a..=b].to_vec();
+            return None; // the selected one stays the anchor
+        }
+        if ctrl {
+            if self.picked.is_empty()
+                && let Some(s) = &self.selected
+            {
+                self.picked.push(s.clone());
+            }
+            if let Some(i) = self.picked.iter().position(|p| *p == path) {
+                self.picked.remove(i);
+                // The details follow the last one still picked.
+                return self.picked.last().cloned();
+            }
+            self.picked.push(path.clone());
+            return Some(path);
+        }
+        self.picked = vec![path.clone()];
+        Some(path)
+    }
+
+    /// Keeps only picked entries that are still shown.
+    pub fn retain_picked(&mut self) {
+        let visible = &self.visible;
+        self.picked.retain(|p| visible.contains(p));
+    }
+
     /// A clip's thumbnail as an image (cached until the file changes).
     pub fn thumb(&mut self, path: &Path) -> Option<slint::Image> {
         let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok()?;
@@ -1743,5 +1945,52 @@ mod tests {
         let mut ui = ui_with("missing-d.mp4");
         ui.set_trim(false, 5.0, 30.0);
         assert!((ui.position() - 5.0).abs() < 1e-6);
+    }
+
+    fn listing(n: usize) -> ClipsUi {
+        ClipsUi {
+            visible: (0..n).map(|i| PathBuf::from(format!("c{i}.mp4"))).collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn ctrl_and_shift_clicks_pick_entries() {
+        let mut ui = listing(5);
+        let p = |i: usize| PathBuf::from(format!("c{i}.mp4"));
+        // A plain click picks one.
+        assert_eq!(ui.pick(1, false, false), Some(p(1)));
+        ui.selected = Some(p(1));
+        assert!(!ui.multi());
+        // Ctrl adds, and removes again (the details follow the last one picked).
+        assert_eq!(ui.pick(3, true, false), Some(p(3)));
+        assert_eq!(ui.picked, [p(1), p(3)]);
+        assert!(ui.multi());
+        assert_eq!(ui.pick(3, true, false), Some(p(1)));
+        assert_eq!(ui.picked, [p(1)]);
+        // Shift picks the range from the selected one, either way.
+        ui.selected = Some(p(3));
+        assert_eq!(ui.pick(1, false, true), None);
+        assert_eq!(ui.picked, [p(1), p(2), p(3)]);
+        // Entries no longer shown drop out.
+        ui.visible.remove(2);
+        ui.retain_picked();
+        assert_eq!(ui.picked, [p(1), p(3)]);
+    }
+
+    #[test]
+    fn scrub_frames_are_kept_per_file_version() {
+        let dir = std::env::temp_dir().join(format!("clutch-scrub-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let clip = dir.join("a.mp4");
+        assert_eq!(scrub_dir(&dir, &clip), None, "no file, no folder");
+        let _ = std::fs::write(&clip, b"one");
+        let first = scrub_dir(&dir, &clip);
+        assert!(first.is_some());
+        assert_eq!(scrub_dir(&dir, &clip), first);
+        // Replaced by a trim: other frames.
+        let _ = std::fs::write(&clip, b"longer");
+        assert_ne!(scrub_dir(&dir, &clip), first);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

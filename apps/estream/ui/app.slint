@@ -5,7 +5,7 @@ import "fonts/Figtree.ttf";
 import "fonts/Jost.ttf";
 import { Theme, Platform } from "theme.slint";
 import { Icons } from "icons.slint";
-import { CanvasTab, SceneRow, LayerRow, CanvasBox, Guide, Inspect, PaletteEntry, Preset, SetupLine, SourceType, PropRow, MixerStrip, AudioInspect, SettingsForm, LiveRow, DestinationRow, VideoFilterRow, MediaInspect, AutomationForm, MacroRow, TriggerRow, StepRow, ClipsForm, ClipRow, ClipPlayerState, MontageForm, StatsForm, StatTile, StatRow, AlertRow, InspectorFolds, CanvasForm, CanvasSize, ShareForm, MaskEditView, MaskInspect, ObsImportForm, PadRow, BoardForm } from "types.slint";
+import { CanvasTab, SceneRow, LayerRow, CanvasBox, Guide, Inspect, PaletteEntry, Preset, SetupLine, SourceType, PropRow, MixerStrip, AudioInspect, SettingsForm, LiveRow, DestinationRow, VideoFilterRow, MediaInspect, AutomationForm, MacroRow, TriggerRow, StepRow, ClipsForm, ClipRow, ClipPlayerState, ClipScrub, MontageForm, StatsForm, StatTile, StatRow, AlertRow, InspectorFolds, CanvasForm, CanvasSize, ShareForm, MaskEditView, MaskInspect, ObsImportForm, PadRow, BoardForm } from "types.slint";
 import { VSplitter, HSplitter, TooltipLayer, Hint } from "widgets.slint";
 import { Preview } from "preview.slint";
 import { InspectorPanel } from "inspector.slint";
@@ -265,6 +265,7 @@ export component AppWindow inherits Window {
     in-out property <bool> clips-open;
     in property <ClipsForm> clips-form;
     in property <ClipPlayerState> clip-player;
+    in property <ClipScrub> clip-scrub;
     callback clips-action(string, int, float);
     callback clips-text(string, string);
     in-out property <bool> montage-open;
@@ -974,6 +975,7 @@ export component AppWindow inherits Window {
         width: root.width - root.sidebar-width;
         form: root.clips-form;
         player: root.clip-player;
+        scrub: root.clip-scrub;
         action(f, i, v) => { root.clips-action(f, i, v); }
         text(f, s) => { root.clips-text(f, s); }
         dismiss => {

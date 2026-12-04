@@ -7093,7 +7093,63 @@ impl App {
 
     /// Whether the Clips view lists recordings rather than clips.
     fn showing_recordings(&self) -> bool {
-        self.clips_ui.kind_filter == crate::clips::SHOW_RECORDINGS
+        self.clips_ui.recordings
+    }
+
+    /// Deletes a clip or recording of the shown library with its sidecar, thumbnail, scrub
+    /// frames and (for a recording) its marker file.
+    fn delete_entry(&mut self, path: &std::path::Path) -> Result<(), String> {
+        // Found before the file goes: the folder name comes from its size and date.
+        let frames = crate::clips::scrub_dir(&self.paths.clip_previews(), path);
+        self.shown_library_mut()
+            .delete(path)
+            .map_err(|e| e.to_string())?;
+        if self.showing_recordings() {
+            let _ = std::fs::remove_file(estream_clips::markers::markers_path(path));
+        }
+        if let Some(dir) = frames {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        if self.clips_ui.scrub.as_ref().is_some_and(|(p, _)| p == path) {
+            self.clips_ui.scrub = None;
+        }
+        Ok(())
+    }
+
+    /// Opens the Montage wizard with `clips` already picked.
+    fn open_montage_with(&mut self, clips: Vec<PathBuf>) {
+        let ctx = crate::montage::Ctx {
+            gpu: &self.gpu,
+            montages: self.settings.recording.folder.join("Montages"),
+            recordings: self.settings.recording.folder.clone(),
+            library: &self.clipper.library,
+        };
+        self.montage_ui.new_with_clips(&ctx, clips);
+        self.refresh_montages();
+        if let Some(w) = self.window() {
+            w.set_clips_open(false);
+            w.set_montage_open(true);
+        }
+    }
+
+    /// Sends the grid's scrub preview: the hovered entry's frames once they are made.
+    fn push_clip_scrub(&self) {
+        let Some(w) = self.window() else { return };
+        let (index, frames) = match (&self.clips_ui.hovered, &self.clips_ui.scrub) {
+            (Some(h), Some((p, frames))) if h == p => (
+                self.clips_ui
+                    .visible
+                    .iter()
+                    .position(|v| v == p)
+                    .map_or(-1, |i| i as i32),
+                frames.clone(),
+            ),
+            _ => (-1, Vec::new()),
+        };
+        w.set_clip_scrub(crate::ui::ClipScrub {
+            index,
+            frames: ModelRc::new(VecModel::from(frames)),
+        });
     }
 
     /// The library the Clips view is listing.
@@ -7187,6 +7243,8 @@ impl App {
     }
 
     fn open_clips(&mut self) {
+        self.clips_ui.recordings = self.settings.clips.library_recordings;
+        self.clips_ui.list = self.settings.clips.library_list;
         self.clipper.library.refresh();
         self.refresh_recordings();
         self.clips_ui.refreshed_at = Instant::now();
@@ -7221,6 +7279,11 @@ impl App {
         }
         if self.showing_recordings() {
             changed |= self.tick_recording_details();
+        }
+        let cache = self.paths.clip_previews();
+        let hovered = self.clips_ui.hovered.clone();
+        if self.clips_ui.poll_scrub(&cache, hovered.as_deref()) {
+            self.push_clip_scrub();
         }
         if changed {
             self.refresh_clips();
@@ -7303,18 +7366,28 @@ impl App {
         let recordings = self.showing_recordings();
         // Recordings aren't sorted by game; the game filter is hidden for them.
         let game = game.filter(|_| !recordings);
+        let all_tags = self.shown_library().tags();
+        if self.clips_ui.tag_filter > all_tags.len() {
+            self.clips_ui.tag_filter = 0;
+        }
+        let tag = self
+            .clips_ui
+            .tag_filter
+            .checked_sub(1)
+            .and_then(|i| all_tags.get(i));
         let shown: Vec<estream_clips::Clip> = self
             .shown_library()
             .clips()
             .iter()
             .filter(|c| !self.recording_in_progress(&c.path))
             .filter(|c| game.is_none_or(|g| c.meta.game.as_deref() == Some(g.as_str())))
-            .filter(|c| match kind {
-                1 => c.meta.trigger == Trigger::Auto,
-                2 => c.meta.trigger == Trigger::Manual,
-                3 => c.meta.favorite,
+            .filter(|c| match (recordings, kind) {
+                (false, 1) => c.meta.trigger == Trigger::Auto,
+                (false, 2) => c.meta.trigger == Trigger::Manual,
+                (false, 3) | (true, 1) => c.meta.favorite,
                 _ => true,
             })
+            .filter(|c| tag.is_none_or(|t| c.meta.has_tag(t)))
             .filter(|c| search.is_empty() || self.entry_title(c).to_lowercase().contains(&search))
             .cloned()
             .collect();
@@ -7327,7 +7400,16 @@ impl App {
             self.clips_ui.select(None);
         }
         self.clips_ui.visible = shown.iter().map(|c| c.path.clone()).collect();
+        self.clips_ui.retain_picked();
         let titles: Vec<String> = shown.iter().map(|c| self.entry_title(c)).collect();
+        let picked = self.clips_ui.picked.clone();
+        let size = |b: u64| {
+            if b >= 1_000_000_000 {
+                format!("{:.1} GB", b as f64 / 1e9)
+            } else {
+                format!("{:.0} MB", b as f64 / 1e6)
+            }
+        };
         let rows: Vec<ClipRow> = shown
             .iter()
             .zip(titles)
@@ -7348,6 +7430,9 @@ impl App {
                     thumb: thumb.unwrap_or_default(),
                     favorite: c.meta.favorite,
                     auto: c.meta.trigger == Trigger::Auto,
+                    tags: c.meta.tags.join(" · ").into(),
+                    size: size(c.size).into(),
+                    picked: picked.len() > 1 && picked.contains(&c.path),
                 }
             })
             .collect();
@@ -7358,13 +7443,15 @@ impl App {
             .map_or(-1, |i| i as i32);
         let clip = selected.as_ref().and_then(|p| self.shown_library().get(p));
         let lib = self.shown_library();
-        let size = |b: u64| {
-            if b >= 1_000_000_000 {
-                format!("{:.1} GB", b as f64 / 1e9)
-            } else {
-                format!("{:.0} MB", b as f64 / 1e6)
-            }
-        };
+        // Tags to offer: in use elsewhere, not on the selected entry (all of them for a
+        // selection), a few at most.
+        let multi = self.clips_ui.multi();
+        let suggestions: Vec<String> = all_tags
+            .iter()
+            .filter(|t| multi || clip.is_none_or(|c| !c.meta.has_tag(t)))
+            .take(8)
+            .cloned()
+            .collect();
         let summary = if recordings {
             let count = match self.clips_ui.visible.len() {
                 1 => "1 recording".to_owned(),
@@ -7432,8 +7519,18 @@ impl App {
             games: strings(games),
             game_filter: self.clips_ui.game_filter as i32,
             kind_filter: self.clips_ui.kind_filter as i32,
+            list: self.clips_ui.list,
+            tags: strings(
+                std::iter::once("All tags".to_owned())
+                    .chain(all_tags.iter().cloned())
+                    .collect(),
+            ),
+            tag_filter: self.clips_ui.tag_filter as i32,
             search: self.clips_ui.search.clone().into(),
             selected: index,
+            picked_count: self.clips_ui.picked.len() as i32,
+            clip_tags: strings(clip.map(|c| c.meta.tags.clone()).unwrap_or_default()),
+            tag_suggestions: strings(suggestions),
             title: clip.map(|c| self.entry_title(c)).unwrap_or_default().into(),
             recordings,
             subtitle: subtitle.into(),
@@ -7469,19 +7566,119 @@ impl App {
                 self.clips_ui.cancel_trim();
                 self.clips_ui.stop_playback();
             }
+            // value: 0 plain click, 1 Ctrl (add or remove), 2 Shift (range from the selected).
             "select" => {
-                if let Some(p) = at(self) {
+                let (ctrl, shift) = (value.round() as i32 == 1, value.round() as i32 == 2);
+                let next = self.clips_ui.pick(i, ctrl, shift);
+                if !shift {
+                    match next {
+                        Some(p) => {
+                            let d = duration(self, &p);
+                            self.clips_ui.select(Some((&p, d)));
+                        }
+                        None => self.clips_ui.select(None),
+                    }
+                }
+            }
+            "pick-all" => {
+                self.clips_ui.picked = self.clips_ui.visible.clone();
+                if self.clips_ui.selected.is_none()
+                    && let Some(p) = self.clips_ui.visible.first().cloned()
+                {
                     let d = duration(self, &p);
                     self.clips_ui.select(Some((&p, d)));
                 }
             }
-            "filter-game" => self.clips_ui.game_filter = i,
-            "filter-kind" => {
-                self.clips_ui.kind_filter = i;
-                if self.showing_recordings() {
-                    self.refresh_recordings();
+            "pick-clear" => {
+                self.clips_ui.picked = self.clips_ui.selected.iter().cloned().collect();
+            }
+            "pick-favorite" => {
+                let on = value > 0.5;
+                for p in self.clips_ui.picked.clone() {
+                    if let Err(e) = self.shown_library_mut().update(&p, |m| m.favorite = on) {
+                        self.toast(format!("Couldn't save: {e}"), true);
+                        break;
+                    }
                 }
             }
+            "pick-montage" => {
+                let clips: Vec<PathBuf> = self
+                    .clips_ui
+                    .picked
+                    .iter()
+                    .filter(|p| self.clipper.library.get(p).is_some())
+                    .cloned()
+                    .collect();
+                self.open_montage_with(clips);
+                return;
+            }
+            "pick-delete" => {
+                let picked = std::mem::take(&mut self.clips_ui.picked);
+                if picked.iter().any(|p| self.clips_ui.playing_file(p)) {
+                    self.clips_ui.stop_playback();
+                }
+                let (mut deleted, mut failed) = (0, Vec::new());
+                for p in &picked {
+                    match self.delete_entry(p) {
+                        Ok(()) => deleted += 1,
+                        Err(e) => failed.push(format!(
+                            "{}: {e}",
+                            p.file_name().unwrap_or_default().to_string_lossy()
+                        )),
+                    }
+                }
+                self.clips_ui.select(None);
+                if failed.is_empty() {
+                    self.toast(format!("Deleted {deleted} {noun}s"), false);
+                } else {
+                    self.toast(
+                        format!(
+                            "Deleted {deleted}; couldn't delete {}: {}",
+                            failed.len(),
+                            failed.join("; ")
+                        ),
+                        true,
+                    );
+                }
+            }
+            "hover" => {
+                let path = at(self);
+                if value > 0.5 {
+                    let d = path.as_ref().map_or(0.0, |p| duration(self, p));
+                    self.clips_ui.hovered = path.clone();
+                    let cache = self.paths.clip_previews();
+                    self.clips_ui.hover(path.as_deref().map(|p| (p, d)), &cache);
+                } else if path.is_some() && self.clips_ui.hovered == path {
+                    // Leaving this entry (an enter on the next may already have come).
+                    self.clips_ui.hovered = None;
+                    self.clips_ui.hover(None, &self.paths.clip_previews());
+                }
+                self.push_clip_scrub();
+                return; // no rebuild: it would recreate the tiles under the pointer
+            }
+            "tab" => {
+                let recordings = i == 1;
+                if recordings != self.clips_ui.recordings {
+                    self.clips_ui.recordings = recordings;
+                    self.clips_ui.kind_filter = 0;
+                    self.clips_ui.tag_filter = 0;
+                    self.clips_ui.picked.clear();
+                    self.clips_ui.select(None);
+                    if recordings {
+                        self.refresh_recordings();
+                    }
+                    self.settings.clips.library_recordings = recordings;
+                    self.settings.save(&self.paths.settings());
+                }
+            }
+            "view" => {
+                self.clips_ui.list = i == 1;
+                self.settings.clips.library_list = self.clips_ui.list;
+                self.settings.save(&self.paths.settings());
+            }
+            "filter-game" => self.clips_ui.game_filter = i,
+            "filter-kind" => self.clips_ui.kind_filter = i,
+            "filter-tag" => self.clips_ui.tag_filter = i,
             "play" => {
                 // Double-click on a tile: select it and play it here.
                 if let Some(p) = at(self) {
@@ -7532,13 +7729,10 @@ impl App {
                     if self.clips_ui.playing_file(&p) {
                         self.clips_ui.stop_playback();
                     }
-                    match self.shown_library_mut().delete(&p) {
+                    match self.delete_entry(&p) {
                         Ok(()) => {
-                            if self.showing_recordings() {
-                                let markers = estream_clips::markers::markers_path(&p);
-                                let _ = std::fs::remove_file(markers);
-                            }
                             self.clips_ui.select(None);
+                            self.clips_ui.picked.clear();
                             self.toast(format!("Deleted the {noun}"), false);
                         }
                         Err(e) => self.toast(format!("Couldn't delete the {noun}: {e}"), true),
@@ -7618,6 +7812,31 @@ impl App {
                         m.title = (!title.is_empty()).then_some(title);
                     }) {
                         self.toast(format!("Couldn't rename it: {e}"), true);
+                    }
+                }
+            }
+            "tag-add" | "tag-remove" | "pick-tag-add" | "pick-tag-remove" => {
+                let tag = text.trim().to_owned();
+                if tag.is_empty() {
+                    return;
+                }
+                let add = field.ends_with("add");
+                let targets: Vec<PathBuf> = if field.starts_with("pick-") {
+                    self.clips_ui.picked.clone()
+                } else {
+                    self.clips_ui.selected.iter().cloned().collect()
+                };
+                for p in targets {
+                    let result = self.shown_library_mut().update(&p, |m| {
+                        if add {
+                            m.add_tag(&tag);
+                        } else {
+                            m.remove_tag(&tag);
+                        }
+                    });
+                    if let Err(e) = result {
+                        self.toast(format!("Couldn't save the tag: {e}"), true);
+                        break;
                     }
                 }
             }
