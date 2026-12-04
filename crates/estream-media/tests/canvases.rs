@@ -81,8 +81,11 @@ fn recording_all_canvases_writes_one_file_per_canvas() {
     let vertical = probe(&paths[1]).video.unwrap();
     assert_eq!((main.1, main.2), (640, 360));
     assert_eq!((vertical.1, vertical.2), (360, 640));
+    // Each file carries its canvas's name (the default pattern has `{canvas}`).
+    let name = paths[0].file_name().unwrap().to_string_lossy().into_owned();
+    assert!(name.starts_with("Main - Clutch "), "{name}");
     let name = paths[1].file_name().unwrap().to_string_lossy().into_owned();
-    assert!(name.contains("(Vertical)"), "{name}");
+    assert!(name.starts_with("Vertical - Clutch "), "{name}");
 }
 
 #[test]

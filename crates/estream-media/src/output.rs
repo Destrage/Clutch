@@ -227,6 +227,7 @@ impl Session {
 
         let thread = {
             let (settings, stats, stop) = (settings.clone(), stats.clone(), stop.clone());
+            let canvas_name = canvas.name.clone();
             let encoder_name = encoder.name;
             let source_names = sources.into_iter().map(|(_, name)| name).collect();
             std::thread::Builder::new()
@@ -234,6 +235,7 @@ impl Session {
                 .spawn(move || {
                     let result = run(Run {
                         settings,
+                        canvas_name,
                         encoder_name,
                         fps,
                         gpu_frames,
@@ -325,6 +327,8 @@ impl Session {
 
 struct Run {
     settings: RecordingSettings,
+    /// The recorded canvas's name, for replay file names.
+    canvas_name: String,
     encoder_name: &'static str,
     fps: Rational,
     /// Set while this output asks the engine for GPU frames; cleared to fall back. Only
@@ -470,7 +474,7 @@ fn run(r: Run) -> Result<Vec<usize>, MediaError> {
                     let result = match &state.target {
                         Target::Replay(ring) => {
                             let container = replay_container(&r.settings);
-                            let path = r.settings.next_path(" Replay", container);
+                            let path = r.settings.next_path(&r.canvas_name, " Replay", container);
                             ring.save(&path, container).map(|_| path)
                         }
                         _ => Err(MediaError::Io("not a replay buffer".into())),
@@ -762,12 +766,14 @@ impl Recording {
         }
         let mut sessions = Vec::new();
         for (i, canvas) in canvases.into_iter().enumerate() {
-            // Extra canvases get their name in the file name.
-            let suffix = match (i, snapshot.canvas(canvas)) {
-                (0, _) | (_, None) => String::new(),
-                (_, Some(c)) => format!(" ({})", c.name),
+            let name = snapshot.canvas(canvas).map_or("", |c| c.name.as_str());
+            // Extra canvases get their name in the file name when the pattern leaves it out.
+            let suffix = if i == 0 || name.is_empty() || settings.filename.contains("{canvas}") {
+                String::new()
+            } else {
+                format!(" ({name})")
             };
-            let path = settings.next_path(&suffix, settings.container);
+            let path = settings.next_path(name, &suffix, settings.container);
             let per_canvas = RecordingSettings {
                 canvas: Some(canvas),
                 ..settings.clone()

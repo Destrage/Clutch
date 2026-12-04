@@ -6770,6 +6770,8 @@ impl App {
                 }
             }
         } else {
+            // Recordings are named after the open setup.
+            self.settings.recording.setup = self.collection_name();
             match estream_media::Recording::start(engine, &self.settings.recording) {
                 Ok(rec) => {
                     self.markers = Some((
@@ -6795,6 +6797,7 @@ impl App {
             let _ = replay.stop(engine);
             self.toast("Replay buffer stopped".into(), false);
         } else {
+            self.settings.recording.setup = self.collection_name();
             match estream_media::ReplayBuffer::start(engine, &self.settings.recording) {
                 Ok(r) => {
                     self.replay = Some(r);

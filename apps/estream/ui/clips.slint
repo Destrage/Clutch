@@ -3,7 +3,7 @@
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { ClipsForm, ClipRow, ClipPlayerState } from "types.slint";
-import { Button, IconButton, TextField, NumberField, Select, Slider, SectionTitle, EmptyState, Badge } from "widgets.slint";
+import { Button, IconButton, TextField, NumberField, Select, Slider, RangeSlider, SectionTitle, EmptyState, Badge } from "widgets.slint";
 import { Modal } from "overlays.slint";
 
 component ClipTile inherits Rectangle {
@@ -369,16 +369,18 @@ export component ClipsDialog inherits Modal {
                 font-size: Theme.font-xs;
                 wrap: word-wrap;
             }
+            RangeSlider {
+                label: "Trim";
+                low: root.form.trim-in;
+                high: root.form.trim-out;
+                minimum: 0;
+                maximum: max(root.form.duration, 0.1);
+                low-changed(v) => { root.action("trim-in", root.form.selected, v); }
+                high-changed(v) => { root.action("trim-out", root.form.selected, v); }
+            }
             HorizontalLayout {
                 spacing: 8px;
-                Text { text: "In"; width: 28px; color: Theme.text-muted; font-size: Theme.font-s; vertical-alignment: center; }
-                Slider {
-                    label: "Trim start";
-                    value: root.form.trim-in;
-                    minimum: 0;
-                    maximum: max(root.form.duration, 0.1);
-                    changed(v) => { root.action("trim-in", root.form.selected, v); }
-                }
+                Text { text: "In"; color: Theme.text-muted; font-size: Theme.font-s; vertical-alignment: center; }
                 NumberField {
                     width: 90px;
                     label: "";
@@ -391,17 +393,8 @@ export component ClipsDialog inherits Modal {
                     changed(v) => { root.action("trim-in", root.form.selected, v); }
                 }
                 Button { text: "Set"; kind: "ghost"; tooltip: "Start the trim at the playback position"; clicked => { root.action("trim-in", root.form.selected, root.player.position); } }
-            }
-            HorizontalLayout {
-                spacing: 8px;
-                Text { text: "Out"; width: 28px; color: Theme.text-muted; font-size: Theme.font-s; vertical-alignment: center; }
-                Slider {
-                    label: "Trim end";
-                    value: root.form.trim-out;
-                    minimum: 0;
-                    maximum: max(root.form.duration, 0.1);
-                    changed(v) => { root.action("trim-out", root.form.selected, v); }
-                }
+                Rectangle { horizontal-stretch: 1; }
+                Text { text: "Out"; color: Theme.text-muted; font-size: Theme.font-s; vertical-alignment: center; }
                 NumberField {
                     width: 90px;
                     label: "";
