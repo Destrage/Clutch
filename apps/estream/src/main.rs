@@ -8,6 +8,7 @@ mod app;
 mod chat;
 mod clips;
 mod emotes;
+mod encoder_probe;
 mod golive;
 mod http;
 mod interact;
@@ -158,6 +159,10 @@ fn main() -> anyhow::Result<()> {
     // An MCP server over stdio that relays to the running Clutch: no window, no lock.
     if std::env::args().any(|a| a == "--mcp-stdio") {
         std::process::exit(mcp_bridge::run());
+    }
+    // Opens each video encoder once and prints those that work (see `encoder_probe`).
+    if std::env::args().any(|a| a == encoder_probe::FLAG) {
+        std::process::exit(encoder_probe::run_child());
     }
     let paths = Paths::new();
     // Clutch was called eStream up to 0.2: take its settings folder over on the first start.

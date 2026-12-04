@@ -1,7 +1,7 @@
 //! The video pipeline: keeps runtime sources in sync with the render graph,
 //! renders each canvas on its own frame clock, and publishes the results.
 
-use crate::feed::{GpuRing, ReadbackRing, VideoConsumer};
+use crate::feed::{ConvertFrom, GpuRing, ReadbackRing, VideoConsumer};
 use crate::filters::Filters;
 use crate::frame_clock::{FrameClock, FrameTick, wait_until};
 use crate::gpu_export::GpuExport;
@@ -68,7 +68,8 @@ pub struct CanvasOutput {
 /// A finished canvas frame.
 #[derive(Clone, Copy, Debug)]
 pub struct CanvasFrame<'a> {
-    /// Linear-light `Rgba16Float` canvas.
+    /// Linear-light `Rgba16Float` canvas. Left undrawn for frames converted straight from a
+    /// single source (pass-through): read the preview for the picture.
     pub canvas: &'a wgpu::Texture,
     /// sRGB 8-bit preview of the same frame.
     pub preview: &'a wgpu::Texture,
@@ -264,6 +265,48 @@ struct CanvasSlot {
     preview: Option<StudioPreview>,
     /// Whether this frame drew the preview (it is left alone while the UI copies it).
     drawn: bool,
+    /// The preview is still to be drawn this frame: a full-size encoder conversion draws it in
+    /// the same pass, otherwise [`VideoCore::finish_preview`] does.
+    preview_due: bool,
+    /// Single-source pass-through: conversion inputs that read a source's frames directly,
+    /// one per texture (cleared while the canvas is composited).
+    direct_inputs: Vec<(wgpu::TextureView, ConvertInput)>,
+    /// This frame was not composited: conversions read `direct_inputs[i]`.
+    direct: Option<usize>,
+}
+
+/// Conversion inputs kept per canvas for pass-through (a capture ring has four textures).
+const DIRECT_INPUTS: usize = 4;
+
+/// What a canvas frame's conversions read: the source frame in pass-through, else the canvas.
+fn convert_input<'a>(
+    direct: Option<usize>,
+    direct_inputs: &'a [(wgpu::TextureView, ConvertInput)],
+    inputs: &'a [ConvertInput],
+    slot: usize,
+) -> &'a ConvertInput {
+    match direct.and_then(|i| direct_inputs.get(i)) {
+        Some((_, input)) => input,
+        None => &inputs[slot],
+    }
+}
+
+/// Whether `item` draws its whole source over the whole canvas at 1:1, as it is: then the
+/// canvas is exactly that source over the background.
+fn covers_canvas(item: &DrawItem<'_>, size: Vec2) -> bool {
+    let m = item.matrix;
+    let close = |a: Vec2, b: Vec2| (a - b).abs().max_element() < 1e-3;
+    close(m.matrix2.x_axis, Vec2::new(size.x, 0.0))
+        && close(m.matrix2.y_axis, Vec2::new(0.0, size.y))
+        && close(m.translation, Vec2::ZERO)
+        && item.uv_min == Vec2::ZERO
+        && item.uv_max == Vec2::ONE
+        && item.opacity >= 1.0
+        && item.blend == estream_core::BlendMode::Normal
+        && item.mask.is_none()
+        && item.clip == estream_gpu::DrawItem::FULL
+        && item.morph.is_none()
+        && item.border.is_none()
 }
 
 /// A second render of the canvas showing the studio Preview scene. UI only; never encoded.
@@ -1037,6 +1080,9 @@ impl VideoCore {
             transition_targets: None,
             preview: None,
             drawn: false,
+            preview_due: false,
+            direct_inputs: Vec::new(),
+            direct: None,
         }
     }
 
@@ -1178,6 +1224,47 @@ impl VideoCore {
             },
         }
         let running = if stinger.is_some() { None } else { running };
+        // Single-source pass-through: one source frame covering the whole canvas 1:1 with nothing
+        // else and no transition is converted directly (over the background, as the composite
+        // would draw it), skipping the composite into the 16-bit canvas.
+        let was_direct = canvas.direct.take().is_some();
+        if running.is_none()
+            && stinger.is_none()
+            && canvas.paint.is_none()
+            && let [only] = cg.items.as_slice()
+            && let [drawn] = items.as_slice()
+            && covers_canvas(drawn, size)
+            && filters.output(only.source).is_none()
+            && let Some(view) = sources
+                .get(&only.source)
+                .and_then(|s| s.instance.as_deref())
+                .and_then(|s| s.direct_view())
+            && (view.texture().width(), view.texture().height()) == (cg.width, cg.height)
+        {
+            let c = canvas.background;
+            let bg = [c.r as f32, c.g as f32, c.b as f32, c.a as f32];
+            let index = match canvas.direct_inputs.iter().position(|(v, _)| v == view) {
+                Some(i) => {
+                    converter.set_background(gpu, &mut canvas.direct_inputs[i].1, bg);
+                    i
+                }
+                None => {
+                    // A capture ring has a few textures; older ones (from a resized ring) go.
+                    if canvas.direct_inputs.len() >= DIRECT_INPUTS {
+                        canvas.direct_inputs.remove(0);
+                    }
+                    let input = converter.create_source_input(gpu, view, bg);
+                    canvas.direct_inputs.push((view.clone(), input));
+                    canvas.direct_inputs.len() - 1
+                }
+            };
+            canvas.direct = Some(index);
+        } else {
+            canvas.direct_inputs.clear();
+        }
+        if was_direct != canvas.direct.is_some() {
+            tracing::debug!(canvas = ?canvas.output.id, direct = canvas.direct.is_some(), "single-source pass-through");
+        }
         match running {
             Some((t, progress)) => {
                 // Outgoing scene → scratch A, program scene → scratch B, then blend.
@@ -1228,6 +1315,7 @@ impl VideoCore {
                         .render_over(gpu, encoder, &canvas.canvas_views[slot], size, &over);
                 }
             }
+            None if canvas.direct.is_some() => {}
             None => canvas.renderer.render(
                 gpu,
                 encoder,
@@ -1240,9 +1328,7 @@ impl VideoCore {
         recycle(over, scratch_over);
         // Left alone while no UI shows it, or while the UI is still copying this slot.
         canvas.drawn = preview_wanted && canvas.output.preview_free(slot);
-        if canvas.drawn {
-            converter.to_srgb(encoder, &canvas.inputs[slot], &canvas.preview_views[slot]);
-        }
+        canvas.preview_due = canvas.drawn;
         recycle(items, scratch);
 
         // Studio Preview (UI only).
@@ -1287,7 +1373,11 @@ impl VideoCore {
             std::time::Duration::from_secs(10),
         );
         let slots: Vec<usize> = (0..self.canvases.len())
-            .map(|i| self.render_canvas(i, &mut encoder, now))
+            .map(|i| {
+                let slot = self.render_canvas(i, &mut encoder, now);
+                self.finish_preview(i, slot, &mut encoder);
+                slot
+            })
             .collect();
         self.gpu.queue.submit([encoder.finish()]);
         let frame = self.frame_submitted();
@@ -1353,12 +1443,24 @@ impl VideoCore {
                 canvas.readbacks.push(ring);
             }
         }
+        let input = convert_input(canvas.direct, &canvas.direct_inputs, &canvas.inputs, slot);
+        let mut preview = canvas.preview_due.then(|| &canvas.preview_views[slot]);
         for ring in &mut canvas.readbacks {
             let size = (ring.width, ring.height);
             let due = consumers
                 .iter()
                 .any(|c| c.wants(id, source, size, false, export) && c.format.takes(tick));
-            if due && !ring.record(converter, &canvas.inputs[slot], encoder, tick) {
+            if due
+                && !ring.record(
+                    converter,
+                    ConvertFrom {
+                        input,
+                        preview: &mut preview,
+                    },
+                    encoder,
+                    tick,
+                )
+            {
                 canvas
                     .output
                     .stats
@@ -1366,6 +1468,7 @@ impl VideoCore {
                     .fetch_add(1, Ordering::Relaxed);
             }
         }
+        canvas.preview_due = preview.is_some();
     }
 
     /// Records NV12 conversion into GPU ring slots for the GPU consumers attached to canvas
@@ -1424,18 +1527,43 @@ impl VideoCore {
                 }
             }
         }
+        let input = convert_input(canvas.direct, &canvas.direct_inputs, &canvas.inputs, slot);
+        let mut preview = canvas.preview_due.then(|| &canvas.preview_views[slot]);
         for ring in &mut canvas.gpu_rings {
             let size = (ring.width, ring.height);
             let due = consumers
                 .iter()
                 .any(|c| c.wants(id, source, size, true, Some(export)) && c.format.takes(tick));
-            if due && !ring.record(gpu, export, converter, &canvas.inputs[slot], encoder, tick) {
+            if due
+                && !ring.record(
+                    gpu,
+                    export,
+                    converter,
+                    ConvertFrom {
+                        input,
+                        preview: &mut preview,
+                    },
+                    encoder,
+                    tick,
+                )
+            {
                 canvas
                     .output
                     .stats
                     .encoder_dropped
                     .fetch_add(1, Ordering::Relaxed);
             }
+        }
+        canvas.preview_due = preview.is_some();
+    }
+
+    /// Draws canvas `i`'s preview if no encoder conversion drew it this frame.
+    fn finish_preview(&mut self, i: usize, slot: usize, encoder: &mut wgpu::CommandEncoder) {
+        let canvas = &mut self.canvases[i];
+        if std::mem::take(&mut canvas.preview_due) {
+            let input = convert_input(canvas.direct, &canvas.direct_inputs, &canvas.inputs, slot);
+            self.converter
+                .to_srgb(encoder, input, &canvas.preview_views[slot]);
         }
     }
 
@@ -1456,6 +1584,7 @@ impl VideoCore {
                 self.progress.enter(Stage::Convert);
                 self.record_readback(i, slot, consumers, &mut encoder, tick);
                 self.record_gpu(i, slot, consumers, &mut encoder, tick);
+                self.finish_preview(i, slot, &mut encoder);
                 self.progress.enter(Stage::Render);
             }
         }

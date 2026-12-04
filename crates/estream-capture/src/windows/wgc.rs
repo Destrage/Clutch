@@ -199,6 +199,8 @@ pub struct RingReader {
     generation: u64,
     slots: Vec<Arc<SharedTexture>>,
     bindings: Vec<wgpu::BindGroup>,
+    /// sRGB views of the slots (SDR only), for single-source pass-through.
+    views: Vec<wgpu::TextureView>,
     mapped: Option<Mapped>,
     current: Option<usize>,
     pub sequence: u64,
@@ -239,19 +241,19 @@ impl RingReader {
             self.generation = s.generation;
             self.slots = s.slots.clone();
             let hdr = self.slots.first().is_some_and(|t| t.hdr);
-            self.bindings = if hdr {
+            self.views = if hdr {
                 Vec::new()
             } else {
                 self.slots
                     .iter()
-                    .map(|t| {
-                        ctx.compositor.create_source_binding(
-                            ctx.gpu,
-                            &t.texture.create_view(&Default::default()),
-                        )
-                    })
+                    .map(|t| t.texture.create_view(&Default::default()))
                     .collect()
             };
+            self.bindings = self
+                .views
+                .iter()
+                .map(|v| ctx.compositor.create_source_binding(ctx.gpu, v))
+                .collect();
             self.mapped = self
                 .slots
                 .first()
@@ -340,6 +342,15 @@ impl RingReader {
             binding,
             size: Size::new(slot.width as f32, slot.height as f32),
         })
+    }
+
+    /// The current SDR frame's texture (see `VideoSource::direct_view`). HDR frames are mapped
+    /// first, so they stay composited.
+    pub fn direct_view(&self) -> Option<&wgpu::TextureView> {
+        if self.mapped.is_some() {
+            return None;
+        }
+        self.views.get(self.current?)
     }
 
     pub fn clear(&mut self) {

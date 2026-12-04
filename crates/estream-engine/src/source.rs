@@ -53,6 +53,15 @@ pub trait VideoSource: Send {
     /// The most recent frame, or `None` if no frame has been produced yet.
     fn frame(&self) -> Option<SourceFrame<'_>>;
 
+    /// The current frame's texture, for reading it straight into the encoder's conversion when
+    /// it is the only thing on a canvas (single-source pass-through). Only frames the converter
+    /// can read as they are qualify: straight alpha, linear when loaded (an sRGB view), the
+    /// same picture as [`Self::frame`] with no other processing. `None` (the default) keeps
+    /// the source composited.
+    fn direct_view(&self) -> Option<&wgpu::TextureView> {
+        None
+    }
+
     fn status(&self) -> SourceStatus {
         SourceStatus::Active
     }

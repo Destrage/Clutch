@@ -1131,6 +1131,7 @@ mod tests {
             integrated,
             software: false,
             main_display: display,
+            ..Default::default()
         }
     }
 

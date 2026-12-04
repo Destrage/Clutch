@@ -160,6 +160,22 @@ impl PacketRing {
         }
     }
 
+    /// A copy that shares the packets' data (no payload is copied), for saving on another
+    /// thread while this ring keeps filling.
+    pub fn snapshot(&self) -> Self {
+        Self {
+            specs: self.specs.clone(),
+            seconds: self.seconds,
+            packets: self
+                .packets
+                .iter()
+                .map(|(s, p, t)| (*s, crate::stream::share(p), *t))
+                .collect(),
+            heard: self.heard.clone(),
+            bytes: self.bytes,
+        }
+    }
+
     /// Notes that stream `stream`'s source made sound from `from` to `to` (seconds).
     pub fn mark_heard(&mut self, stream: usize, from: f64, to: f64) {
         let Some(spans) = self.heard.get_mut(stream) else {

@@ -6,8 +6,8 @@ use crate::settings::{AudioCodec, Preset, RateControl, RecordingSettings, VideoC
 use estream_audio::{BLOCK, Block, SAMPLE_RATE};
 use estream_core::Rational;
 use estream_engine::VideoFrame;
-use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
+use std::time::Duration;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct EncoderInfo {
@@ -48,13 +48,103 @@ const CANDIDATES: &[(&str, &str, VideoCodec, bool)] = &[
     ),
 ];
 
+/// Probe results, filled by [`seed`] (from a probe process or a cache) or by probing here.
+struct Probed {
+    /// A probe process is running: wait for its [`seed`] instead of probing here.
+    external: bool,
+    found: Vec<(VideoCodec, Vec<EncoderInfo>)>,
+}
+
+static PROBED: Mutex<Probed> = Mutex::new(Probed {
+    external: false,
+    found: Vec::new(),
+});
+static PROBED_READY: Condvar = Condvar::new();
+/// The longest [`available`] waits for a probe process before probing here.
+const EXTERNAL_WAIT: Duration = Duration::from_secs(30);
+
+fn probed() -> MutexGuard<'static, Probed> {
+    PROBED.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// A probe process has started: [`available`] waits for [`seed`] (or [`external_probe_failed`])
+/// instead of loading every encoder runtime into this process.
+pub fn external_probe_started() {
+    probed().external = true;
+}
+
+/// The probe process failed: [`available`] probes in this process.
+pub fn external_probe_failed() {
+    probed().external = false;
+    PROBED_READY.notify_all();
+}
+
+/// Sets the encoders that open here from a list of encoder names (a probe process's output or
+/// a cached result) for every codec.
+pub fn seed(names: &[String]) {
+    let hide_hardware = hardware_hidden();
+    let mut p = probed();
+    p.found = VideoCodec::ALL
+        .iter()
+        .map(|&codec| {
+            let list = CANDIDATES
+                .iter()
+                .filter(|(name, _, c, hardware)| {
+                    *c == codec && !(hide_hardware && *hardware) && names.iter().any(|n| n == name)
+                })
+                .map(|&(name, label, codec, hardware)| EncoderInfo {
+                    name,
+                    label,
+                    codec,
+                    hardware,
+                })
+                .collect();
+            (codec, list)
+        })
+        .collect();
+    p.external = false;
+    tracing::info!(encoders = ?names, "video encoders known");
+    drop(p);
+    PROBED_READY.notify_all();
+}
+
+/// Probes every candidate encoder in this process and returns the names that open. The
+/// `--probe-encoders` child process runs this.
+pub fn probe_names() -> Vec<&'static str> {
+    VideoCodec::ALL
+        .iter()
+        .flat_map(|&c| probe(c))
+        .map(|e| e.name)
+        .collect()
+}
+
 /// Encoders that actually open on this machine (probed once, then cached).
 pub fn available(codec: VideoCodec) -> Vec<EncoderInfo> {
-    static CACHE: OnceLock<Mutex<HashMap<VideoCodec, Vec<EncoderInfo>>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(Default::default);
-    if let Some(found) = cache.lock().ok().and_then(|c| c.get(&codec).cloned()) {
-        return found;
+    let mut p = probed();
+    let deadline = std::time::Instant::now() + EXTERNAL_WAIT;
+    while p.external {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            tracing::warn!("the encoder probe process didn't answer; probing here");
+            p.external = false;
+            break;
+        }
+        p = PROBED_READY
+            .wait_timeout(p, left)
+            .map(|(g, _)| g)
+            .unwrap_or_else(|e| e.into_inner().0);
     }
+    if let Some((_, found)) = p.found.iter().find(|(c, _)| *c == codec) {
+        return found.clone();
+    }
+    // Probe while holding the lock, so callers meanwhile wait instead of probing twice.
+    let found = probe(codec);
+    p.found.push((codec, found.clone()));
+    found
+}
+
+/// Opens each candidate encoder of `codec` once.
+fn probe(codec: VideoCodec) -> Vec<EncoderInfo> {
     crate::init();
     let probe = RecordingSettings {
         codec,
@@ -77,9 +167,6 @@ pub fn available(codec: VideoCodec) -> Vec<EncoderInfo> {
         .collect();
     ffmpeg::util::log::set_level(ffmpeg::util::log::Level::Error);
     tracing::info!(?codec, encoders = ?found.iter().map(|e| e.name).collect::<Vec<_>>(), "video encoders probed");
-    if let Ok(mut c) = cache.lock() {
-        c.insert(codec, found.clone());
-    }
     found
 }
 
@@ -217,9 +304,10 @@ fn takes_nv12(name: &str) -> bool {
     matches!(family(name), "nvenc" | "amf" | "qsv")
 }
 
-/// Encoders that can take frames on the GPU (D3D11 textures) on this platform.
+/// Encoders that can take frames on the GPU (D3D11 textures; QuickSync through QSV surfaces
+/// mapped from them) on this platform.
 pub fn takes_gpu_frames(name: &str) -> bool {
-    cfg!(windows) && matches!(family(name), "nvenc" | "amf")
+    cfg!(windows) && matches!(family(name), "nvenc" | "amf" | "qsv")
 }
 
 /// The PCI vendor id of the GPU maker whose GPUs run this hardware encoder.
@@ -281,7 +369,7 @@ impl VideoEncoder {
                 "{name} can't take GPU frames"
             )));
         }
-        let input = GpuInput::new(first, width, height)?;
+        let input = GpuInput::new(first, width, height, family(name) == "qsv")?;
         Self::open_with(name, width, height, fps, settings, Some(input))
     }
 
@@ -316,7 +404,11 @@ impl VideoEncoder {
         enc.set_format(pixel);
         #[cfg(windows)]
         if let Some(input) = &gpu {
-            enc.set_format(format::Pixel::D3D11);
+            enc.set_format(if family(name) == "qsv" {
+                format::Pixel::QSV
+            } else {
+                format::Pixel::D3D11
+            });
             // SAFETY: the context is not open yet; it takes ownership of the new reference.
             unsafe {
                 (*enc.as_mut_ptr()).hw_frames_ctx = input.frames_ref();

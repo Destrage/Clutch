@@ -639,6 +639,11 @@ impl Engine {
         self.video_tap().remove(id);
     }
 
+    /// Tells engines apart while they run (outputs only share encoders within one engine).
+    pub fn id(&self) -> usize {
+        Arc::as_ptr(&self.shared) as usize
+    }
+
     /// A handle other threads can keep to attach and detach video consumers later (e.g. an
     /// output that only wants frames while someone is watching).
     pub fn video_tap(&self) -> VideoTap {

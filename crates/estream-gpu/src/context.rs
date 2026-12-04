@@ -258,7 +258,9 @@ async fn request_device(
             label: Some(label),
             required_features: wgpu::Features::empty(),
             required_limits: wgpu::Limits::default().using_resolution(adapter.limits()),
-            memory_hints: wgpu::MemoryHints::Performance,
+            // Small heap blocks: "Performance" reserves 64–128 MB CPU-visible blocks per
+            // device, which cost ~90 MB of working set here for no measurable speed-up.
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
             ..Default::default()
         })
         .await?;

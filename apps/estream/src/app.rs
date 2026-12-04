@@ -316,6 +316,8 @@ pub struct App {
     /// Settings → Performance: what the background probe found (`None` until it finishes),
     /// the profile waiting for confirmation, and the settings from before the last change.
     hardware: Arc<Mutex<Option<crate::performance::Hardware>>>,
+    /// A new encoder probe result waiting to be saved in settings.
+    encoder_probe: Arc<Mutex<Option<crate::settings::EncoderProbe>>>,
     perf_pending: Option<crate::performance::Profile>,
     perf_revert: Option<crate::performance::Covered>,
     /// Low-end PC's optional changes the user ticked, by position in the list.
@@ -1283,6 +1285,7 @@ impl App {
             clip_rule_game: 0,
             montage_ui: crate::montage::MontageUi::default(),
             hardware: Arc::default(),
+            encoder_probe: Arc::default(),
             perf_pending: None,
             perf_ticked: Vec::new(),
             perf_revert: None,
@@ -1352,6 +1355,16 @@ impl App {
         let info = &self.gpu.info;
         let gpu = info.name.clone();
         let integrated = info.device_type == estream_gpu::wgpu::DeviceType::IntegratedGpu;
+        let probed = self.encoder_probe.clone();
+        crate::encoder_probe::start(
+            self.settings.encoder_probe.as_ref(),
+            crate::settings::EncoderProbe::key(&self.gpu.gpus),
+            move |p| {
+                if let Ok(mut slot) = probed.lock() {
+                    *slot = Some(p);
+                }
+            },
+        );
         let gpus = self.gpu.gpus.clone();
         let slot = self.hardware.clone();
         let _ = std::thread::Builder::new()
@@ -10032,6 +10045,11 @@ impl App {
     fn sample_health(&mut self) {
         use estream_health::{CanvasCounters, DestCounters, OutputCounters, Sample};
         use std::sync::atomic::Ordering::Relaxed;
+        // A finished encoder probe is kept, so later starts skip it.
+        if let Some(probe) = self.encoder_probe.lock().ok().and_then(|mut p| p.take()) {
+            self.settings.encoder_probe = Some(probe);
+            self.settings.save(&self.paths.settings());
+        }
         let Some(engine) = &self.engine else { return };
         let snapshot = engine.snapshot();
         self.system
@@ -10083,24 +10101,23 @@ impl App {
         }
         let mut destinations = Vec::new();
         if let Some(stream) = &self.stream {
-            let n = stream.encoder_count();
-            for i in 0..n {
-                if let Some(s) = stream.encoder_stats(i) {
-                    outputs.push(OutputCounters {
-                        key: format!("stream:{i}"),
-                        name: if n > 1 {
-                            format!("Stream encoder {}", i + 1)
-                        } else {
-                            "Stream".into()
-                        },
-                        encoder: encoder_name(s),
-                        frames: s.frames.load(Relaxed),
-                        dropped: s.dropped.load(Relaxed),
-                        bytes: s.bytes.load(Relaxed),
-                        audio_gap_ms: s.audio_gap_ms.load(Relaxed),
-                        recording: false,
-                    });
-                }
+            let encoders = stream.encoders();
+            let n = encoders.len();
+            for (i, s) in encoders.into_iter().enumerate() {
+                outputs.push(OutputCounters {
+                    key: format!("stream:{i}"),
+                    name: if n > 1 {
+                        format!("Stream encoder {}", i + 1)
+                    } else {
+                        "Stream".into()
+                    },
+                    encoder: encoder_name(s),
+                    frames: s.frames.load(Relaxed),
+                    dropped: s.dropped.load(Relaxed),
+                    bytes: s.bytes.load(Relaxed),
+                    audio_gap_ms: s.audio_gap_ms.load(Relaxed),
+                    recording: false,
+                });
             }
             let fps = snapshot.canvases.first().map_or(60.0, |c| c.fps.as_f64());
             for (k, d) in stream.destinations().iter().enumerate() {
@@ -10304,7 +10321,11 @@ impl App {
             StatTile {
                 label: "ENCODER DROPS".into(),
                 value: format!("{:.1}%", p.encoder_dropped_pct).into(),
-                sub: "worst encoder, last 10 s".into(),
+                sub: match estream_media::encoder_sessions() {
+                    0 => "worst encoder, last 10 s".into(),
+                    1 => "worst encoder, last 10 s · 1 encoder running".into(),
+                    n => format!("worst encoder, last 10 s · {n} encoders running").into(),
+                },
                 path: spark(&series(|p| p.encoder_dropped_pct), 5.0),
                 level: level(p.encoder_dropped_pct > 1.0, p.encoder_dropped_pct > 5.0),
             },
@@ -13503,8 +13524,9 @@ impl estream_api::Studio for App {
                         .iter()
                         .map(|d| d.stats.network.dropped.load(Relaxed))
                         .sum(),
-                    total_frames: (0..stream.encoder_count())
-                        .filter_map(|i| stream.encoder_stats(i))
+                    total_frames: stream
+                        .encoders()
+                        .into_iter()
                         .map(|s| s.frames.load(Relaxed))
                         .sum(),
                 }
