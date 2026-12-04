@@ -1,7 +1,7 @@
 ## 1. Measure
 - [x] 1.1 Recording benchmark (`bench.ps1`, `run-pair.ps1`, `compare.ps1`) with a README and the 2026-10-25 baseline, kept in the private `clutch-bench` repository
 - [x] 1.2 Per-stage video thread timings (tick, filters, render, convert, submit, deliver) as rolling averages and p95 in the stats panel and `GetStats` log, without allocating on the video thread
-- [ ] 1.3 Take a memory breakdown of the bench scene (VMMap + D3D12 allocations) and note the largest items in this change's design
+- [x] 1.3 Take a memory breakdown of the bench scene (VMMap + D3D12 allocations) and note the largest items in this change's design
 
 ## 2. Capture without CPU waits
 - [x] 2.1 Shared D3D11/D3D12 fence on the capture interop device; capture copies signal it instead of `flush_and_wait`
@@ -41,11 +41,11 @@ Measured first (per-thread CPU and a tick profile, your setup, 2026-10-25): the 
 - [x] 6.2 Hidden: no picture or meter updates and no engine preview work (UI thread ~31% → ~3%); background: pictures at most 30 fps, meters 15 Hz
 - [x] 6.3 The main and Program views show a fixed texture that each new picture is copied into on the GPU, so Slint only redraws (focused ~42% → ~21%, background ~26% → ~13%); the live scene card gets its own image 4× a second (an image redrawn in place doesn't refresh there)
 - [ ] 6.4 Check every panel still updates (chat, meters, stats, outputs, scene thumbnails, the Live deck while streaming, studio mode)
-- [ ] 6.5 Look into the cost of one full redraw (~4 ms of CPU for a maximized window with the femtovg renderer): renderer options, or the preview in its own swap chain
+- [x] 6.5 Look into the cost of one full redraw (~4 ms of CPU for a maximized window with the femtovg renderer): renderer options, or the preview in its own swap chain
 
 ## 7. Memory
 - [x] 7.1 Encoder probing in a child process (`--probe-encoders`), cached in settings per Clutch version and GPU ids + driver version; callers wait for the child instead of probing in Clutch, which probes itself only if the child fails or takes over 25 s
-- [ ] 7.2 Re-run the memory breakdown; open tasks here for anything else over 50 MB
+- [x] 7.2 Re-run the memory breakdown; open tasks here for anything else over 50 MB
 
 ## 8. Verify
 - [ ] 8.1 `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`

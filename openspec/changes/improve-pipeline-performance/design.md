@@ -164,6 +164,17 @@ documentation.
   (rate-limited to the display refresh), event-channel wakes for engine/output events, and
   separate slow timers (250 ms–1 s) for chat, stream details and health. While minimized, only
   the event wakes and slow timers run.
+- Renderer (task 6.5), measured 2026-12-04 on one build with both Slint renderers, switched
+  with `SLINT_BACKEND`: a 1400×860 window with a live 1080p60 display capture in the preview,
+  whole-process CPU over 20 s, two runs each. FemtoVG (wgpu) 309 and 320 ms of CPU per second.
+  Skia (D3D12, sharing wgpu's device) 255 and 264 ms, so about 55 ms/s less, or about 0.9 ms per
+  redraw at 60 fps. Skia with `SLINT_SKIA_PARTIAL_RENDERING` 244 ms, within noise of plain
+  Skia, because the preview changes every frame and the whole window is redrawn anyway.
+  Screenshots with Skia match FemtoVG, including the imported preview texture and scene
+  thumbnails. Skia costs a 35 MB static library (several MB in the release binary) and a
+  prebuilt-binary download in every platform build, and it has not been tried on older drivers
+  (the Windows 10 test laptop). Not switched in this change; whether to switch is left to
+  the maintainer. If it is switched, keep FemtoVG compiled in as a fallback.
 
 ### 7. Memory
 - Encoder probing runs `clutch.exe --probe-encoders` as a child process that opens each
@@ -172,6 +183,31 @@ documentation.
   runtimes it won't use.
 - Before/after breakdowns are taken with VMMap and D3D12 residency queries; new large items
   get their own tasks.
+- Breakdown, 2026-12-04 (task 1.3). Setup: debug build, the Gaming Night fixture (two canvases,
+  a 1080p60 display capture, two browser sources), RTX 4070 Ti SUPER. Measured by walking the
+  address space with VirtualQueryEx, reading the GPU Process Memory counters, and reading
+  wgpu's allocator report for each device.
+  - Private bytes 799 MB, working set 448 MB.
+  - 609 MB of the private bytes is write-combined committed memory. That is GPU memory
+    the driver maps for the CPU, so it tracks the GPU allocations (dedicated GPU memory is
+    480–515 MB) and does not live in the process heap.
+  - The ordinary heap is 135 MB. Images (DLLs) are 736 MB but are shared and mostly not
+    resident; the largest are FFmpeg at 150 MB and NVIDIA's driver at 200 MB.
+  - wgpu allocations total 190 MB in 326 MB of heap blocks:
+    - Engine device: six canvas-size textures, 98 MB in total (two canvases, each with its
+      composite, preview and output textures), plus 16 MB of CPU-source upload textures.
+    - UI device: preview textures, 42 MB; FemtoVG stencil buffers, 16 MB in 64 allocations;
+      unlabeled images and thumbnails, 13 MB.
+  - The rest of the GPU memory belongs to resources outside wgpu: the D3D11 capture ring,
+    the browser sources' shared textures, and the swap chain.
+- Change made: `MemoryHints::Performance` reserves CPU-visible heap blocks of 64–128 MB and GPU
+  blocks of 128–256 MB per device, and Clutch has two devices. Switching to
+  `MemoryHints::MemoryUsage` (4–32 MB and 8–64 MB) measured over three runs: private bytes
+  799 → 741–758 MB, working set 448 → 354–370 MB, shared GPU memory 230 → 138–156 MB.
+  Allocation happens once at startup and on canvas changes, so smaller blocks cost nothing per
+  frame.
+- No single remaining item is over 50 MB apart from the canvases, which are needed, so no new
+  tasks open from this breakdown (task 7.2).
 
 ## Risks / Trade-offs
 - D3D11 hwframes and custom pools are less exercised than system-memory frames in FFmpeg
