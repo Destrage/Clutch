@@ -1266,7 +1266,7 @@ impl VideoCore {
             canvas.direct_inputs.clear();
         }
         if was_direct != canvas.direct.is_some() {
-            tracing::debug!(canvas = ?canvas.output.id, direct = canvas.direct.is_some(), "single-source pass-through");
+            tracing::info!(canvas = ?canvas.output.id, direct = canvas.direct.is_some(), "single-source pass-through");
         }
         // The 16-bit canvases are made the first time this canvas is composited.
         let composite = match canvas.direct {

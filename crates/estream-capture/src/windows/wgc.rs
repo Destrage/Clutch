@@ -137,7 +137,7 @@ impl FrameRing {
                 .first()
                 .is_none_or(|t| t.width != width || t.height != height || t.hdr != hdr);
             if size_changed {
-                tracing::debug!(width, height, hdr, "wgc: creating shared slots");
+                tracing::info!(width, height, hdr, "capture frame size");
                 let slots = (0..RING)
                     .map(|_| interop.create_shared_as(width, height, hdr).map(Arc::new))
                     .collect::<Result<Vec<_>, _>>()?;
