@@ -2,26 +2,54 @@
 
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
-import { ClipsForm, ClipRow, ClipPlayerState } from "types.slint";
+import { ClipsForm, ClipRow, ClipPlayerState, ClipScrub } from "types.slint";
 import { Button, IconButton, TextField, NumberField, Select, Slider, RangeSlider, SectionTitle, EmptyState, Badge } from "widgets.slint";
 import { Modal } from "overlays.slint";
+
+// A click on an entry, with the modifiers held when it was pressed.
+component EntryArea inherits TouchArea {
+    callback picked(bool, bool);
+    callback open();
+    callback hovered(bool);
+    property <bool> ctrl;
+    property <bool> shift;
+    mouse-cursor: MouseCursor.pointer;
+    pointer-event(e) => {
+        if (e.kind == PointerEventKind.down) {
+            self.ctrl = e.modifiers.control;
+            self.shift = e.modifiers.shift;
+        }
+    }
+    clicked => { root.picked(self.ctrl, self.shift); }
+    double-clicked => { root.open(); }
+    changed has-hover => { root.hovered(self.has-hover); }
+}
 
 component ClipTile inherits Rectangle {
     in property <ClipRow> entry;
     in property <bool> selected;
-    callback clicked();
+    in property <int> index;
+    in property <ClipScrub> scrub;
+    callback clicked(bool, bool);
     callback open();
+    callback hovered(bool);
+
+    // The pointer is over the picture and its frames are ready: show the frame at its spot.
+    property <bool> scrubbing: ta.has-hover && root.scrub.index == root.index && root.scrub.frames.length > 0
+        && ta.mouse-y < (root.width - 16px) * 9 / 16 + 8px;
+    property <float> scrub-at: clamp((ta.mouse-x - 8px) / max(root.width - 16px, 1px), 0, 0.999);
 
     border-radius: Theme.radius-l;
-    background: ta.has-hover && !selected ? Theme.surface-2 : Theme.surface;
-    border-width: selected ? 2px : 1px;
-    border-color: selected ? Theme.accent : Theme.border;
+    background: entry.picked && !selected ? Theme.accent.with-alpha(0.10) : ta.has-hover && !selected ? Theme.surface-2 : Theme.surface;
+    border-width: selected || entry.picked ? 2px : 1px;
+    border-color: selected ? Theme.accent : entry.picked ? Theme.accent.with-alpha(0.6) : Theme.border;
     accessible-role: list-item;
-    accessible-label: entry.title + ", " + entry.game + ", " + entry.length;
-    ta := TouchArea {
-        mouse-cursor: MouseCursor.pointer;
-        clicked => { root.clicked(); }
-        double-clicked => { root.open(); }
+    accessible-label: entry.title + ", " + entry.game + ", " + entry.length + (entry.picked ? ", selected" : "");
+    accessible-item-selected: entry.picked || selected;
+    ta := EntryArea {
+        picked(c, s) => { root.clicked(c, s); }
+        open => { root.open(); }
+        hovered(h) => { root.hovered(h); }
     }
     VerticalLayout {
         padding: 8px;
@@ -31,11 +59,24 @@ component ClipTile inherits Rectangle {
             border-radius: Theme.radius-m;
             background: Theme.surface-3;
             clip: true;
-            if entry.has-thumb: Image {
+            if entry.has-thumb && !root.scrubbing: Image {
                 width: parent.width;
                 height: parent.height;
                 source: entry.thumb;
                 image-fit: cover;
+            }
+            if root.scrubbing: Image {
+                width: parent.width;
+                height: parent.height;
+                source: root.scrub.frames[floor(root.scrub-at * root.scrub.frames.length)];
+                image-fit: cover;
+            }
+            if root.scrubbing: Rectangle {
+                x: 0;
+                y: parent.height - 3px;
+                width: parent.width * root.scrub-at;
+                height: 3px;
+                background: Theme.accent;
             }
             if !entry.has-thumb: Image {
                 width: 28px;
@@ -60,17 +101,87 @@ component ClipTile inherits Rectangle {
                 source: Icons.star;
                 colorize: #ffd54a;
             }
+            if entry.picked: Rectangle {
+                x: parent.width - self.width - 6px;
+                y: 6px;
+                width: 20px;
+                height: 20px;
+                border-radius: 10px;
+                background: Theme.accent;
+                Image { width: 12px; height: 12px; source: Icons.check; colorize: Theme.on-accent; }
+            }
         }
         Text { text: entry.title; color: Theme.text; font-size: Theme.font-m; font-weight: 600; overflow: elide; }
         Text { text: entry.game == "" ? entry.when : entry.game + " · " + entry.when; color: Theme.text-muted; font-size: Theme.font-xs; overflow: elide; }
     }
 }
 
+// One entry as a list row: small thumbnail, title, game and date, tags, length, size.
+component ClipListRow inherits Rectangle {
+    in property <ClipRow> entry;
+    in property <bool> selected;
+    callback clicked(bool, bool);
+    callback open();
+
+    height: 52px;
+    border-radius: Theme.radius-m;
+    background: selected ? Theme.accent.with-alpha(0.16) : entry.picked ? Theme.accent.with-alpha(0.10) : ta.has-hover ? Theme.hover : transparent;
+    accessible-role: list-item;
+    accessible-label: entry.title + ", " + entry.game + ", " + entry.length + (entry.picked ? ", selected" : "");
+    accessible-item-selected: entry.picked || selected;
+    ta := EntryArea {
+        picked(c, s) => { root.clicked(c, s); }
+        open => { root.open(); }
+    }
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 10px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 64px;
+                height: 36px;
+                border-radius: 4px;
+                background: Theme.surface-3;
+                clip: true;
+                if entry.has-thumb: Image { width: parent.width; height: parent.height; source: entry.thumb; image-fit: cover; }
+                if entry.picked: Rectangle {
+                    width: 18px;
+                    height: 18px;
+                    border-radius: 9px;
+                    background: Theme.accent;
+                    Image { width: 11px; height: 11px; source: Icons.check; colorize: Theme.on-accent; }
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            min-width: 80px;
+            HorizontalLayout {
+                spacing: 4px;
+                if entry.favorite: Image { width: 13px; height: 13px; y: 2px; source: Icons.star; colorize: #ffd54a; }
+                Text { text: entry.title; color: Theme.text; font-size: Theme.font-s; font-weight: 600; overflow: elide; horizontal-stretch: 1; }
+            }
+            Text { text: entry.game == "" ? entry.when : entry.game + " · " + entry.when; color: Theme.text-muted; font-size: Theme.font-xs; overflow: elide; }
+        }
+        Text { width: 120px; text: entry.tags; color: Theme.text-faint; font-size: Theme.font-xs; vertical-alignment: center; overflow: elide; }
+        Text { width: 44px; text: entry.length; color: Theme.text-muted; font-size: Theme.font-xs; vertical-alignment: center; horizontal-alignment: right; }
+        Text { width: 60px; text: entry.size; color: Theme.text-faint; font-size: Theme.font-xs; vertical-alignment: center; horizontal-alignment: right; }
+    }
+}
+
 export component ClipsDialog inherits Modal {
     in property <ClipsForm> form;
     in property <ClipPlayerState> player;
+    in property <ClipScrub> scrub;
     callback action(string, int, float);
     callback text(string, string);
+
+    // Several entries picked: the details panel shows the selection instead of one entry.
+    property <bool> multi: root.form.picked-count > 1;
+    property <string> noun: root.form.recordings ? "recording" : "clip";
 
     card-width: 1100px;
     card-top: 30px;
@@ -87,12 +198,18 @@ export component ClipsDialog inherits Modal {
     property <bool> confirm-delete: false;
     property <int> armed-for: -1;
     function delete-pressed() {
-        if (root.confirm-delete && root.armed-for == root.form.selected) {
+        // A selection arms as -2, so arming one entry never deletes the selection.
+        let target = root.multi ? -2 : root.form.selected;
+        if (root.confirm-delete && root.armed-for == target) {
             root.confirm-delete = false;
-            root.action("delete", root.form.selected, 0);
+            if (root.multi) {
+                root.action("pick-delete", 0, 0);
+            } else {
+                root.action("delete", root.form.selected, 0);
+            }
         } else {
             root.confirm-delete = true;
-            root.armed-for = root.form.selected;
+            root.armed-for = target;
         }
     }
     Timer {
@@ -113,15 +230,24 @@ export component ClipsDialog inherits Modal {
         init => { self.focus(); }
         key-pressed(e) => {
             if (e.text == Key.Escape) {
-                root.dismiss();
+                // Esc clears a selection first, then closes.
+                if (root.multi) {
+                    root.action("pick-clear", 0, 0);
+                } else {
+                    root.dismiss();
+                }
                 return EventResult.accept;
             }
-            if (e.text == Key.Delete && root.form.selected >= 0) {
+            if (e.modifiers.control && (e.text == "a" || e.text == "A")) {
+                root.action("pick-all", 0, 0);
+                return EventResult.accept;
+            }
+            if (e.text == Key.Delete && (root.form.selected >= 0 || root.multi)) {
                 root.delete-pressed();
                 return EventResult.accept;
             }
             // The player: Space plays or pauses, the arrows skip 5 s, M mutes.
-            if (root.form.selected >= 0) {
+            if (root.form.selected >= 0 && !root.multi) {
                 if (e.text == " ") {
                     root.action("play-toggle", root.form.selected, 0);
                     return EventResult.accept;
@@ -142,8 +268,45 @@ export component ClipsDialog inherits Modal {
         padding: 18px;
         padding-bottom: 4px;
         spacing: 10px;
-        Text { text: root.form.recordings ? "Recordings" : "Clips"; color: Theme.text; font-family: Theme.font-display; font-size: root.as-page ? 28px : Theme.font-xl; font-weight: 600; vertical-alignment: center; }
+        // Clips | Recordings: which library is listed.
+        for name[i] in ["Clips", "Recordings"]: tab-box := Rectangle {
+            property <bool> on: (i == 1) == root.form.recordings;
+            width: tab-text.preferred-width + 8px;
+            accessible-role: tab;
+            accessible-label: name;
+            accessible-item-selected: self.on;
+            tab-text := Text {
+                text: name;
+                color: tab-box.on ? Theme.text : tab-ta.has-hover ? Theme.text-muted : Theme.text-faint;
+                font-family: Theme.font-display;
+                font-size: root.as-page ? 28px : Theme.font-xl;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+            if tab-box.on: Rectangle {
+                y: parent.height - 3px;
+                height: 3px;
+                border-radius: 1.5px;
+                background: Theme.accent;
+            }
+            tab-ta := TouchArea {
+                mouse-cursor: MouseCursor.pointer;
+                clicked => { root.action("tab", i, 0); }
+            }
+        }
         Text { text: root.form.summary; color: Theme.text-faint; font-size: Theme.font-s; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+        IconButton {
+            icon: Icons.layout-grid;
+            toggled: !root.form.list;
+            tooltip: "Grid";
+            clicked => { root.action("view", 0, 0); }
+        }
+        IconButton {
+            icon: Icons.list;
+            toggled: root.form.list;
+            tooltip: "List";
+            clicked => { root.action("view", 1, 0); }
+        }
         Button { text: "Make a montage"; has-icon: true; icon: Icons.sparkles; kind: "ghost"; tooltip: "Cut your clips into a highlight video to music"; clicked => { root.action("make-montage", 0, 0); } }
         Button { text: "Open folder"; has-icon: true; icon: Icons.folder-open; kind: "ghost"; clicked => { root.action("open-folder", 0, 0); } }
         if !root.as-page: Button { text: "Done"; kind: "primary"; clicked => { root.dismiss(); } }
@@ -173,10 +336,17 @@ export component ClipsDialog inherits Modal {
                     current-index: root.form.game-filter;
                     selected(i) => { root.action("filter-game", i, 0); }
                 }
+                if root.form.tags.length > 1: Select {
+                    width: 130px;
+                    label: "Tag";
+                    options: root.form.tags;
+                    current-index: root.form.tag-filter;
+                    selected(i) => { root.action("filter-tag", i, 0); }
+                }
                 Select {
                     width: 130px;
                     label: "Show";
-                    options: ["All clips", "Automatic", "Manual", "Favorites", "Recordings"];
+                    options: root.form.recordings ? ["All recordings", "Favorites"] : ["All clips", "Automatic", "Manual", "Favorites"];
                     current-index: root.form.kind-filter;
                     selected(i) => { root.action("filter-kind", i, 0); }
                 }
@@ -192,7 +362,8 @@ export component ClipsDialog inherits Modal {
                         : "Press your clip hotkey after something great happens, or turn on clip mode and auto-clip in Settings → Clips.";
                 }
             }
-            if root.form.items.length > 0: Flickable {
+            // Select's value: 0 plain click, 1 Ctrl, 2 Shift.
+            if root.form.items.length > 0 && !root.form.list: Flickable {
                 vertical-stretch: 1;
                 content-height: ceil(root.form.items.length / root.columns) * (root.tile-height + root.gap);
                 for c[i] in root.form.items: ClipTile {
@@ -201,17 +372,102 @@ export component ClipsDialog inherits Modal {
                     width: root.tile-width;
                     height: root.tile-height;
                     entry: c;
-                    selected: i == root.form.selected;
-                    clicked => { root.action("select", i, 0); }
+                    index: i;
+                    scrub: root.scrub;
+                    selected: i == root.form.selected && !root.multi;
+                    clicked(ctrl, shift) => { root.action("select", i, shift ? 2 : ctrl ? 1 : 0); }
                     open => { root.action("play", i, 0); }
+                    hovered(h) => { root.action("hover", i, h ? 1 : 0); }
+                }
+            }
+            if root.form.items.length > 0 && root.form.list: Flickable {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    alignment: start;
+                    spacing: 2px;
+                    for c[i] in root.form.items: ClipListRow {
+                        entry: c;
+                        selected: i == root.form.selected && !root.multi;
+                        clicked(ctrl, shift) => { root.action("select", i, shift ? 2 : ctrl ? 1 : 0); }
+                        open => { root.action("play", i, 0); }
+                    }
                 }
             }
         }
 
         Rectangle { width: 1px; background: Theme.border; }
 
+        // Several picked: what can be done to all of them.
+        if root.multi: VerticalLayout {
+            width: root.detail-width;
+            spacing: 10px;
+            alignment: start;
+            Text {
+                text: root.form.picked-count + " " + root.noun + "s selected";
+                color: Theme.text;
+                font-family: Theme.font-display;
+                font-size: Theme.font-xl;
+                font-weight: 600;
+            }
+            Text {
+                text: "Ctrl+click adds or removes one, Shift+click picks a range, Ctrl+A picks all shown, Esc clears.";
+                color: Theme.text-faint;
+                font-size: Theme.font-xs;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                Button { text: "Favorite"; has-icon: true; icon: Icons.star; kind: "ghost"; clicked => { root.action("pick-favorite", 0, 1); } }
+                Button { text: "Unfavorite"; kind: "ghost"; clicked => { root.action("pick-favorite", 0, 0); } }
+                if !root.form.recordings: Button {
+                    text: "Make a montage";
+                    has-icon: true;
+                    icon: Icons.sparkles;
+                    kind: "ghost";
+                    tooltip: "Start a montage with these clips";
+                    clicked => { root.action("pick-montage", 0, 0); }
+                }
+            }
+            SectionTitle { text: "TAGS"; }
+            HorizontalLayout {
+                spacing: 6px;
+                many-tag := TextField {
+                    label: "Tag";
+                    placeholder: "Tag name";
+                    accepted(t) => { root.text("pick-tag-add", t); }
+                }
+                Button { text: "Add to all"; kind: "ghost"; clicked => { root.text("pick-tag-add", many-tag.text); } }
+                Button { text: "Remove from all"; kind: "ghost"; clicked => { root.text("pick-tag-remove", many-tag.text); } }
+            }
+            if root.form.tag-suggestions.length > 0: HorizontalLayout {
+                spacing: 4px;
+                alignment: start;
+                for t in root.form.tag-suggestions: Button {
+                    text: t;
+                    kind: "ghost";
+                    tooltip: "Use this tag";
+                    clicked => { many-tag.text = t; }
+                }
+            }
+            Rectangle { height: 6px; }
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                Button {
+                    text: root.confirm-delete && root.armed-for == -2 ? "Delete " + root.form.picked-count + " for good?" : "Delete " + root.form.picked-count;
+                    has-icon: true;
+                    icon: Icons.trash;
+                    kind: "danger";
+                    tooltip: "Deletes the selected files; press twice";
+                    clicked => { root.delete-pressed(); }
+                }
+                Button { text: "Clear selection"; kind: "ghost"; clicked => { root.action("pick-clear", 0, 0); } }
+            }
+        }
+
         // Selected clip
-        if root.form.selected < 0: VerticalLayout {
+        if root.form.selected < 0 && !root.multi: VerticalLayout {
             horizontal-stretch: 1;
             alignment: center;
             EmptyState {
@@ -222,7 +478,7 @@ export component ClipsDialog inherits Modal {
                     : "Select a clip to rename it, mark it as a favorite or trim it. Double-click to play.";
             }
         }
-        if root.form.selected >= 0: VerticalLayout {
+        if root.form.selected >= 0 && !root.multi: VerticalLayout {
             width: root.detail-width;
             spacing: 10px;
             alignment: start;
@@ -346,6 +602,53 @@ export component ClipsDialog inherits Modal {
             }
             Text { text: root.form.subtitle; color: Theme.text-muted; font-size: Theme.font-s; overflow: elide; }
             if root.form.events != "": Text { text: root.form.events; color: Theme.text-faint; font-size: Theme.font-xs; wrap: word-wrap; }
+            // Tags: chips with a remove button, a field to add one, and tags used elsewhere.
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                Image { width: 14px; height: 14px; y: (28px * Theme.grow - 14px) / 2; source: Icons.tag; colorize: Theme.text-faint; }
+                for t in root.form.clip-tags: Rectangle {
+                    height: 24px * Theme.grow;
+                    y: (28px * Theme.grow - self.height) / 2;
+                    width: chip-text.preferred-width + 30px;
+                    border-radius: 12px;
+                    background: Theme.surface-3;
+                    accessible-role: button;
+                    accessible-label: "Remove tag " + t;
+                    chip-text := Text { x: 10px; text: t; color: Theme.text; font-size: Theme.font-xs; vertical-alignment: center; height: parent.height; }
+                    Image {
+                        x: parent.width - 18px;
+                        width: 10px;
+                        height: 10px;
+                        source: Icons.x;
+                        colorize: chip-ta.has-hover ? Theme.text : Theme.text-faint;
+                    }
+                    chip-ta := TouchArea {
+                        mouse-cursor: MouseCursor.pointer;
+                        clicked => { root.text("tag-remove", t); }
+                    }
+                }
+                add-tag := TextField {
+                    width: 130px;
+                    horizontal-stretch: 0;
+                    label: "Add a tag";
+                    placeholder: "Add a tag";
+                    accepted(t) => {
+                        root.text("tag-add", t);
+                        self.text = "";
+                    }
+                }
+            }
+            if root.form.tag-suggestions.length > 0: HorizontalLayout {
+                spacing: 4px;
+                alignment: start;
+                for t in root.form.tag-suggestions: Button {
+                    text: "+ " + t;
+                    kind: "ghost";
+                    tooltip: "Add the tag " + t;
+                    clicked => { root.text("tag-add", t); }
+                }
+            }
             HorizontalLayout {
                 spacing: 6px;
                 alignment: start;

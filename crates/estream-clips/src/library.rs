@@ -47,6 +47,8 @@ pub struct ClipMeta {
     pub duration: f64,
     pub favorite: bool,
     pub title: Option<String>,
+    /// The user's tags ("funny", "for montage"), in the order added.
+    pub tags: Vec<String>,
 }
 
 impl Default for ClipMeta {
@@ -60,7 +62,32 @@ impl Default for ClipMeta {
             duration: 0.0,
             favorite: false,
             title: None,
+            tags: Vec::new(),
         }
+    }
+}
+
+impl ClipMeta {
+    /// Whether the clip has `tag` (case ignored).
+    pub fn has_tag(&self, tag: &str) -> bool {
+        self.tags.iter().any(|t| t.eq_ignore_ascii_case(tag.trim()))
+    }
+
+    /// Adds `tag` (trimmed) unless it is empty or already there. Returns whether it was added.
+    pub fn add_tag(&mut self, tag: &str) -> bool {
+        let tag = tag.trim();
+        if tag.is_empty() || self.has_tag(tag) {
+            return false;
+        }
+        self.tags.push(tag.to_owned());
+        true
+    }
+
+    /// Removes `tag` (case ignored). Returns whether it was there.
+    pub fn remove_tag(&mut self, tag: &str) -> bool {
+        let before = self.tags.len();
+        self.tags.retain(|t| !t.eq_ignore_ascii_case(tag.trim()));
+        self.tags.len() != before
     }
 }
 
@@ -177,6 +204,18 @@ impl Library {
         games.sort_by_key(|g| g.to_lowercase());
         games.dedup();
         games
+    }
+
+    /// Tags in use, sorted, each once (as first written).
+    pub fn tags(&self) -> Vec<String> {
+        let mut tags: Vec<String> = Vec::new();
+        for t in self.clips.iter().flat_map(|c| &c.meta.tags) {
+            if !tags.iter().any(|x| x.eq_ignore_ascii_case(t)) {
+                tags.push(t.clone());
+            }
+        }
+        tags.sort_by_key(|t| t.to_lowercase());
+        tags
     }
 
     /// Total bytes of clips matching `filter`.
@@ -483,6 +522,36 @@ mod tests {
         assert!(!a.exists() && !sidecar_path(&a).exists() && !thumbnail_path(&a).exists());
         assert!(lib.clips().is_empty());
         assert!(matches!(lib.delete(&a), Err(LibraryError::NotFound)));
+    }
+
+    #[test]
+    fn tags_are_saved_and_listed_once() {
+        let root = temp("tags");
+        let mut lib = Library::open(&root);
+        let a = add(&mut lib, "Valorant", 1, Trigger::Auto, 10);
+        let b = add(&mut lib, "Valorant", 2, Trigger::Manual, 10);
+        let _ = lib.update(&a, |m| {
+            assert!(m.add_tag(" funny "));
+            assert!(!m.add_tag("FUNNY"));
+            assert!(!m.add_tag("  "));
+            m.add_tag("ace");
+        });
+        let _ = lib.update(&b, |m| {
+            m.add_tag("Funny");
+        });
+        // Spelled as on the newest clip that has it.
+        assert_eq!(lib.tags(), ["ace", "Funny"]);
+        // Saved in the sidecar: a fresh scan has them.
+        let again = Library::open(&root);
+        let clip = again.get(&a).unwrap_or_else(|| panic!("a"));
+        assert_eq!(clip.meta.tags, ["funny", "ace"]);
+        assert!(clip.meta.has_tag("Funny"));
+        let mut meta = clip.meta.clone();
+        assert!(meta.remove_tag("FUNNY") && !meta.remove_tag("funny"));
+        assert_eq!(meta.tags, ["ace"]);
+        // Sidecars written before tags read with none.
+        let old: ClipMeta = serde_json::from_str(r#"{"version":1,"duration":3.0}"#).unwrap();
+        assert!(old.tags.is_empty());
     }
 
     #[test]

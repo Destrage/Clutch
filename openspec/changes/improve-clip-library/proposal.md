@@ -27,6 +27,6 @@ means opening each clip.
 ## Impact
 - Affected specs: clips (the "Recordings in the Clips View" requirement from
   `add-recordings-view` becomes tabs; that change is archived first)
-- Affected code: `estream-clips` (tags in `ClipMeta`, preview strips), `apps/estream`
-  (`clips.rs`, Clips view actions, settings for tab and view), `ui/clips.slint`
+- Affected code: `estream-clips` (tags in `ClipMeta`), `apps/estream`
+  (`clips.rs`: selection and preview strips; Clips view actions, settings for tab and view), `ui/clips.slint`
 - Sidecars gain a `tags` list; older Clutch versions ignore it. No files move.

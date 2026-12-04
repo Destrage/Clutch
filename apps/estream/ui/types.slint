@@ -788,6 +788,19 @@ export struct ClipRow {
     has-thumb: bool,
     favorite: bool,
     auto: bool,
+    /// e.g. "funny · ace" ("" = none).
+    tags: string,
+    /// e.g. "48 MB".
+    size: string,
+    /// Part of the selection (Ctrl/Shift+click).
+    picked: bool,
+}
+
+/// The clip the pointer rests on in the grid, and its scrub preview frames (empty until made).
+export struct ClipScrub {
+    /// Index into the shown entries, -1 = none.
+    index: int,
+    frames: [image],
 }
 
 /// The Clips view.
@@ -829,13 +842,23 @@ export struct ClipsForm {
     /// "All games" first.
     games: [string],
     game-filter: int,
-    /// 0 all, 1 automatic, 2 manual, 3 favorites, 4 recordings.
+    /// Clips: 0 all, 1 automatic, 2 manual, 3 favorites. Recordings: 0 all, 1 favorites.
     kind-filter: int,
-    /// Recordings are listed instead of clips.
+    /// The Recordings tab is open (else Clips).
     recordings: bool,
+    /// List rows instead of the grid.
+    list: bool,
+    /// "All tags" first, then the tags in use.
+    tags: [string],
+    tag-filter: int,
     search: string,
     /// Index into `items`, -1 = none.
     selected: int,
+    /// How many entries are picked (more than one: the selection panel shows).
+    picked-count: int,
+    /// The selected entry's tags, and tags in use it doesn't have.
+    clip-tags: [string],
+    tag-suggestions: [string],
     /// The selected clip.
     title: string,
     subtitle: string,

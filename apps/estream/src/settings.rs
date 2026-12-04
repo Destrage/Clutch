@@ -82,6 +82,13 @@ impl Paths {
 
     /// WebM copies of soundboard videos the browser can't play: the local cache, as they can
     /// be made again.
+    /// Small frames for the Clips view's scrub preview: the local cache.
+    pub fn clip_previews(&self) -> PathBuf {
+        dirs::cache_dir()
+            .map(|d| d.join("Clutch").join("clip-previews"))
+            .unwrap_or_else(|| self.root.join("clip-previews"))
+    }
+
     pub fn soundboard_videos(&self) -> PathBuf {
         dirs::cache_dir()
             .map(|d| d.join("Clutch").join("soundboard-videos"))
@@ -635,6 +642,10 @@ pub struct ClipSettings {
     pub dota2_token: String,
     pub user_games: Vec<estream_clips::games::UserGame>,
     pub not_games: Vec<String>,
+    /// The Clips view opens on Recordings (else Clips).
+    pub library_recordings: bool,
+    /// The Clips view lists rows (else the grid).
+    pub library_list: bool,
 }
 
 impl Default for ClipSettings {
@@ -658,6 +669,8 @@ impl Default for ClipSettings {
             dota2_token: String::new(),
             user_games: Vec::new(),
             not_games: Vec::new(),
+            library_recordings: false,
+            library_list: false,
         };
         s.fill_rules();
         s
