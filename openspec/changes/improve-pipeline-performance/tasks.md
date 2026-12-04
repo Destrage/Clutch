@@ -21,12 +21,12 @@
 - [x] 3.7 Tests: the same frames through the GPU and CPU paths with NVENC decode to the same picture (marker band checked, off-by-one verified to fail); NVENC recording from GPU frames; engine fallback, ordering and held-slot tests with a fake export
 
 ## 4. Encode once, fan out
-- [ ] 4.1 `EncoderHub` with sessions keyed by canvas and resolved encoder settings; per-subscriber bounded packet queues
-- [ ] 4.2 Keyframe requests from subscribers; new subscribers start on a keyframe
-- [ ] 4.3 Recording, the replay/clip buffer and stream groups use the hub; multistream's own grouping moves onto it
-- [ ] 4.4 Shared audio encoders keyed by codec, bitrate and track
-- [ ] 4.5 Encoder session count in the stats panel
-- [ ] 4.6 Tests: recording + clip buffer share one session; a stalled subscriber doesn't block others; a stream reconnect's keyframe reaches every subscriber
+- [x] 4.1 Shared encoder sessions (`estream-media` `hub.rs`) keyed by engine, canvas, resolved encoder and video settings; each output has its own packet handling (file writer thread with a bounded queue that skips to the next keyframe when full, the replay ring with saves from a snapshot on a helper thread, the stream send queue)
+- [x] 4.2 Keyframe requests from subscribers; new subscribers start on a keyframe forced for them, with packets rebased to their own time zero; a leaving output ends at the newest frame encoded when it left
+- [x] 4.3 Recording, the replay/clip buffer and stream destinations use the hub; multistream's own grouping is gone
+- [x] 4.4 Shared audio encoders keyed by codec, bitrate and track (or source)
+- [x] 4.5 Encoder session count in the stats panel (encoder drops tile)
+- [x] 4.6 Tests: a recording joins the clip buffer's session mid-GOP and starts on its keyframe in sync; different settings encode separately; a destination that can't connect doesn't hold up the recording sharing its encoder (reconnect keyframes go to the shared encoder, so every output gets them)
 
 ## 5. Skip unseen work
 - [x] 5.1 UI publishes preview demand (one engine-wide flag); the video thread skips the sRGB preview conversion and the studio Preview render while no view shows them

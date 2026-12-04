@@ -10083,24 +10083,23 @@ impl App {
         }
         let mut destinations = Vec::new();
         if let Some(stream) = &self.stream {
-            let n = stream.encoder_count();
-            for i in 0..n {
-                if let Some(s) = stream.encoder_stats(i) {
-                    outputs.push(OutputCounters {
-                        key: format!("stream:{i}"),
-                        name: if n > 1 {
-                            format!("Stream encoder {}", i + 1)
-                        } else {
-                            "Stream".into()
-                        },
-                        encoder: encoder_name(s),
-                        frames: s.frames.load(Relaxed),
-                        dropped: s.dropped.load(Relaxed),
-                        bytes: s.bytes.load(Relaxed),
-                        audio_gap_ms: s.audio_gap_ms.load(Relaxed),
-                        recording: false,
-                    });
-                }
+            let encoders = stream.encoders();
+            let n = encoders.len();
+            for (i, s) in encoders.into_iter().enumerate() {
+                outputs.push(OutputCounters {
+                    key: format!("stream:{i}"),
+                    name: if n > 1 {
+                        format!("Stream encoder {}", i + 1)
+                    } else {
+                        "Stream".into()
+                    },
+                    encoder: encoder_name(s),
+                    frames: s.frames.load(Relaxed),
+                    dropped: s.dropped.load(Relaxed),
+                    bytes: s.bytes.load(Relaxed),
+                    audio_gap_ms: s.audio_gap_ms.load(Relaxed),
+                    recording: false,
+                });
             }
             let fps = snapshot.canvases.first().map_or(60.0, |c| c.fps.as_f64());
             for (k, d) in stream.destinations().iter().enumerate() {
@@ -10304,7 +10303,11 @@ impl App {
             StatTile {
                 label: "ENCODER DROPS".into(),
                 value: format!("{:.1}%", p.encoder_dropped_pct).into(),
-                sub: "worst encoder, last 10 s".into(),
+                sub: match estream_media::encoder_sessions() {
+                    0 => "worst encoder, last 10 s".into(),
+                    1 => "worst encoder, last 10 s · 1 encoder running".into(),
+                    n => format!("worst encoder, last 10 s · {n} encoders running").into(),
+                },
                 path: spark(&series(|p| p.encoder_dropped_pct), 5.0),
                 level: level(p.encoder_dropped_pct > 1.0, p.encoder_dropped_pct > 5.0),
             },
@@ -13503,8 +13506,9 @@ impl estream_api::Studio for App {
                         .iter()
                         .map(|d| d.stats.network.dropped.load(Relaxed))
                         .sum(),
-                    total_frames: (0..stream.encoder_count())
-                        .filter_map(|i| stream.encoder_stats(i))
+                    total_frames: stream
+                        .encoders()
+                        .into_iter()
                         .map(|s| s.frames.load(Relaxed))
                         .sum(),
                 }

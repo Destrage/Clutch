@@ -9,6 +9,7 @@ pub mod encode;
 pub mod frames;
 #[cfg(windows)]
 pub mod gpu_frames;
+pub mod hub;
 pub mod media_source;
 pub mod multistream;
 pub mod music_source;
@@ -24,6 +25,7 @@ pub mod trim;
 pub mod vcam;
 pub mod webm;
 
+pub use hub::encoder_sessions;
 pub use multistream::{Destination, LiveDestination, MultiStream};
 pub use output::{MAX_REPLAY_SECONDS, OutputStats, Recording, ReplayBuffer, SavedClip};
 pub use settings::{
