@@ -22,8 +22,9 @@
 
 ## 5. Devices and GPU memory
 - [ ] 5.1 Capture and encoding share one D3D11 device on the engine's adapter
-- [ ] 5.2 Measure each GPU device's own memory cost; decide whether the UI and engine devices stay separate when the window is hidden
+- [x] 5.2 Measure each GPU device's own memory cost; decide whether the UI and engine devices stay separate when the window is hidden
 - [ ] 5.3 Size texture rings and pools from use
+- [x] 5.4 Smaller descriptor heap: `max_non_sampler_bindings` 131,072 instead of wgpu's 1,000,000 (about 25 MB per device)
 
 ## 6. Verify
 - [ ] 6.1 `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`

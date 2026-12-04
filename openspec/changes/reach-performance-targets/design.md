@@ -89,3 +89,17 @@ interval are released without a copy. Half, not the full frame time: with a mini
 frame time, a game's frames arrive on average later than the canvas ticks, and frames repeat.
 The callback now checks the copy interval right after taking the frame, before reading its
 surface and size, so skipped frames cost one lock instead of several COM calls.
+
+### What each GPU device costs (task 5.2)
+Debug test process, private memory, measured from outside while each device was opened in
+turn: the first Direct3D 12 (wgpu) device +153 MB (it also loads and starts the driver), the
+second +68 MB, each Direct3D 11 device (encoder, capture interop) +12–13 MB.
+
+- The UI and engine devices stay separate: the split (`fix-gpu-contention`) stopped the video
+  thread from stalling behind UI presents.
+- Most of a wgpu device's own cost on DX12 was its shader-visible descriptor heap, sized from
+  `max_non_sampler_bindings` (1,000,000 by default). At 131,072 the two wgpu devices cost
+  50 MB less (155 → 132 and 224 → 174 MB cumulative); 16,384 would save 11 MB more. The app
+  and the GPU and engine test suites ran at 4,096 without an error, so 131,072 leaves wide
+  headroom.
+- Merging the capture and encoder D3D11 devices (5.1) would save about 13 MB.

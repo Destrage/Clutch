@@ -257,7 +257,13 @@ async fn request_device(
         .request_device(&wgpu::DeviceDescriptor {
             label: Some(label),
             required_features: wgpu::Features::empty(),
-            required_limits: wgpu::Limits::default().using_resolution(adapter.limits()),
+            required_limits: wgpu::Limits {
+                // wgpu reserves a descriptor heap for this many bindings up front (1,000,000 by
+                // default, about 25 MB of private memory per device). The app and the GPU and
+                // engine tests also run within 4,096, so this leaves wide headroom.
+                max_non_sampler_bindings: 131_072,
+                ..wgpu::Limits::default().using_resolution(adapter.limits())
+            },
             // Small heap blocks: "Performance" reserves 64–128 MB CPU-visible blocks per
             // device, which cost ~90 MB of working set here for no measurable speed-up.
             memory_hints: wgpu::MemoryHints::MemoryUsage,
