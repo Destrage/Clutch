@@ -15,4 +15,4 @@
 - [x] 3.1 Show filter option, empty state and summary for recordings; game filter hidden
 
 ## 4. Check
-- [ ] 4.1 Tests for the flat scan; clippy; in-app check of the list, details, play, trim to a clip
+- [x] 4.1 Tests for the flat scan; clippy; in-app check of the list, details, play, trim to a clip
