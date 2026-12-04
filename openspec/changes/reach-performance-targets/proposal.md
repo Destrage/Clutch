@@ -17,8 +17,10 @@ The video thread is about 0.3 ms per frame, so most of the remaining 500 ms of C
 is spent on other threads. Known suspects:
 - The health sampler reads total GPU load from Windows once a second with the wildcard
   performance counter `\GPU Engine(*engtype_3D)\Utilization Percentage`. That counter has one
-  instance per process and engine, about 250 here. A quick measurement put one sample at
-  roughly 100–230 ms of CPU.
+  instance per process and engine, about 250 here. A first rough measurement through
+  PowerShell suggested 100–230 ms of CPU per sample. Measured in Rust, it is 0.9 ms (see
+  design.md), so it is not a major cost. It is replaced anyway, because the adapter
+  statistics are cheaper and don't grow with the number of processes.
 - Game capture callbacks run at the game's present rate, which can be 144 fps or more, not the
   canvas rate.
 - Audio capture, mixing and AAC encoding run all the time; their cost has not been measured on

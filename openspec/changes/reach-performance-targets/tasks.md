@@ -4,8 +4,8 @@
 - [ ] 1.3 Memory breakdown in the benchmark scene (address space by type, GPU counters, wgpu allocator report per device); note the largest items
 
 ## 2. GPU load without the wildcard counter
-- [ ] 2.1 Read total 3D engine load per adapter from `D3DKMTQueryStatistics` (node running time), fall back to the counter when it fails
-- [ ] 2.2 Test: the new figure tracks the counter within a few percent under load; the sampler thread's CPU drops (measured)
+- [x] 2.1 Read total 3D engine load per adapter from `D3DKMTQueryStatistics` (node running time), fall back to the counter when it fails
+- [x] 2.2 Test: the new figure tracks the counter within a few percent under load; the sampler thread's CPU drops (measured)
 
 ## 3. Capture at the canvas rate
 - [ ] 3.1 Release capture frames no canvas will use before any copy or fence work

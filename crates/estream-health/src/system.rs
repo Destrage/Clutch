@@ -151,6 +151,9 @@ fn parse_mem_total(info: &str) -> Option<u64> {
 }
 
 #[cfg(windows)]
+mod gpu_engines;
+
+#[cfg(windows)]
 mod imp {
     use super::SystemSample;
     use std::collections::HashMap;
@@ -176,6 +179,10 @@ mod imp {
         system: Option<(u64, u64)>,
         process: Option<(u64, std::time::Instant)>,
         cores: f64,
+        /// GPU load from the adapters' engine running times (cheap).
+        engines: Option<super::gpu_engines::Engines>,
+        /// Fallback: the wildcard performance counter (one instance per process and engine,
+        /// so collecting it costs a lot more CPU).
         gpu: Option<(PDH_HQUERY, PDH_HCOUNTER)>,
     }
 
@@ -192,11 +199,20 @@ mod imp {
 
     impl Probe {
         pub fn new() -> Self {
+            let engines = super::gpu_engines::Engines::open();
+            if engines.is_none() {
+                tracing::debug!("GPU engine statistics unavailable; using the GPU counter");
+            }
             Self {
                 system: None,
                 process: None,
                 cores: std::thread::available_parallelism().map_or(1.0, |n| n.get() as f64),
-                gpu: open_gpu_query(),
+                gpu: if engines.is_none() {
+                    open_gpu_query()
+                } else {
+                    None
+                },
+                engines,
             }
         }
 
@@ -266,6 +282,15 @@ mod imp {
         }
 
         fn gpu_load(&mut self) -> Option<f64> {
+            if let Some(engines) = &mut self.engines {
+                if let Some(load) = engines.load() {
+                    return Some(load);
+                }
+                // The driver stopped answering (e.g. the GPU was reset): use the counter.
+                tracing::debug!("GPU engine statistics failed; switching to the GPU counter");
+                self.engines = None;
+                self.gpu = open_gpu_query();
+            }
             let (query, counter) = self.gpu?;
             // SAFETY: our query and counter; buffers sized as PDH asks.
             unsafe {
@@ -368,6 +393,65 @@ mod imp {
         }
         .ok()?;
         Some(free)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        /// Nanoseconds on a monotonic clock: both reads run on this thread, so the time they
+        /// take is their CPU cost (thread CPU times are too coarse for this).
+        fn thread_cpu() -> u64 {
+            static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+            START
+                .get_or_init(std::time::Instant::now)
+                .elapsed()
+                .as_nanos() as u64
+        }
+
+        /// The engine statistics give about the counter's figure, for much less CPU.
+        #[test]
+        fn engine_statistics_match_the_counter_for_less_cpu() {
+            let Some(mut engines) = super::super::gpu_engines::Engines::open() else {
+                eprintln!("skipping: no GPU engine statistics");
+                return;
+            };
+            let Some(gpu) = open_gpu_query() else {
+                eprintln!("skipping: no GPU counter");
+                return;
+            };
+            let mut counter = Probe {
+                system: None,
+                process: None,
+                cores: 1.0,
+                engines: None,
+                gpu: Some(gpu),
+            };
+            let (mut cpu_engines, mut cpu_counter, mut worst) = (0u64, 0u64, 0f64);
+            const SAMPLES: u64 = 5;
+            for _ in 0..SAMPLES {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                let t = thread_cpu();
+                let a = engines.load().expect("engines readable");
+                let t2 = thread_cpu();
+                let b = counter.gpu_load().unwrap_or(a);
+                let t3 = thread_cpu();
+                cpu_engines += t2 - t;
+                cpu_counter += t3 - t2;
+                worst = worst.max((a - b).abs());
+                eprintln!("engines {a:.1}%, counter {b:.1}%");
+            }
+            eprintln!(
+                "CPU per sample: engines {:.3} ms, counter {:.3} ms",
+                cpu_engines as f64 / 1e6 / SAMPLES as f64,
+                cpu_counter as f64 / 1e6 / SAMPLES as f64
+            );
+            // The two read at slightly different moments, so a busy GPU moves them apart a bit.
+            assert!(worst < 10.0, "differ by up to {worst:.1} points");
+            assert!(
+                cpu_engines <= cpu_counter,
+                "engine statistics cost more CPU"
+            );
+        }
     }
 }
 
