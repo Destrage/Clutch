@@ -11,6 +11,7 @@ pub mod soundboard;
 pub mod transition;
 
 pub use animation::{AnimationKind, Ease, ItemAnimation, ItemAnimations, MoveSettings};
+pub use automation::shared::SharedMacros;
 pub use automation::{Automation, Chord, GameEventKind, Macro, OutputKind, Step, Toggle, Trigger};
 pub use mask::{
     Border, BorderPlacement, Glow, GlowPlacement, ItemMask, MaskEffects, MaskGeometry, MaskMode,

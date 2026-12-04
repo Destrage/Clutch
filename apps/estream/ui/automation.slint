@@ -370,7 +370,7 @@ export component AutomationDialog inherits Modal {
                                 alignment: center;
                                 horizontal-stretch: 1;
                                 Text { text: m.name; color: m.enabled ? Theme.text : Theme.text-faint; font-size: Theme.font-m; overflow: elide; }
-                                Text { text: m.summary; color: Theme.text-faint; font-size: Theme.font-xs; overflow: elide; }
+                                Text { text: m.needs != "" ? m.needs : m.summary; color: m.needs != "" ? Theme.warn : Theme.text-faint; font-size: Theme.font-xs; overflow: elide; }
                             }
                             if m.running: VerticalLayout {
                                 alignment: center;
@@ -418,6 +418,26 @@ export component AutomationDialog inherits Modal {
                     icon: Icons.trash;
                     tooltip: "Delete macro";
                     clicked => { root.edit("remove", 0, 0); }
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                VerticalLayout {
+                    alignment: center;
+                    Toggle {
+                        checked: root.form.setup-only;
+                        toggled(v) => { root.edit("setup-only", 0, v ? 1 : 0); }
+                    }
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.form.setup-only
+                        ? "Only in “" + root.form.setup-name + "”"
+                        : "Only in this setup (now in every setup; scenes and sources are found by name)";
+                    color: Theme.text-muted;
+                    font-size: Theme.font-s;
+                    vertical-alignment: center;
+                    overflow: elide;
                 }
             }
             Flickable {
