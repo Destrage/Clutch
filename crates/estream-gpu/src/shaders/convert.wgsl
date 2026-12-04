@@ -1,6 +1,7 @@
 // Converts the linear-light canvas into output formats:
 //  - fs_srgb: same-size copy into an *Srgb target (hardware does the encode)
 //  - fs_y / fs_uv: BT.709 limited-range NV12 planes (Y full size, interleaved UV half size)
+//  - fs_y_srgb: the Y plane and the preview at once
 
 @group(0) @binding(0) var canvas: texture_2d<f32>;
 
@@ -94,4 +95,21 @@ fn fs_uv_scaled(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let cb = (rgb.b - y) / (2.0 * (1.0 - KB));
     let cr = (rgb.r - y) / (2.0 * (1.0 - KR));
     return vec4<f32>((128.0 + 224.0 * cb) / 255.0, (128.0 + 224.0 * cr) / 255.0, 0.0, 1.0);
+}
+
+// Y plane and same-size preview in one pass: one read of the canvas instead of two. The
+// same math as fs_y and fs_srgb, so the result is identical.
+struct YAndPreview {
+    @location(0) y: vec4<f32>,
+    @location(1) preview: vec4<f32>,
+};
+
+@fragment
+fn fs_y_srgb(@builtin(position) pos: vec4<f32>) -> YAndPreview {
+    let c = textureLoad(canvas, vec2<i32>(pos.xy), 0);
+    let y = luma(linear_to_srgb(clamp(c.rgb, vec3<f32>(0.0), vec3<f32>(1.0))));
+    var out: YAndPreview;
+    out.y = vec4<f32>((16.0 + 219.0 * y) / 255.0, 0.0, 0.0, 1.0);
+    out.preview = c;
+    return out;
 }

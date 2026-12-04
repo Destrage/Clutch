@@ -252,7 +252,7 @@ impl ReadbackRing {
     pub fn record(
         &mut self,
         converter: &OutputConverter,
-        input: &ConvertInput,
+        from: ConvertFrom<'_, '_>,
         encoder: &mut wgpu::CommandEncoder,
         tick: FrameTick,
     ) -> bool {
@@ -264,7 +264,8 @@ impl ReadbackRing {
             return false;
         };
         let slot = &self.slots[index];
-        self.scale.convert(converter, encoder, input, &slot.target);
+        self.scale
+            .convert(converter, encoder, from.input, &slot.target, from.preview);
         copy_plane(
             encoder,
             &slot.target.y,
@@ -424,7 +425,7 @@ impl GpuRing {
         gpu: &GpuContext,
         export: &dyn GpuExport,
         converter: &OutputConverter,
-        input: &ConvertInput,
+        from: ConvertFrom<'_, '_>,
         encoder: &mut wgpu::CommandEncoder,
         tick: FrameTick,
     ) -> bool {
@@ -437,7 +438,8 @@ impl GpuRing {
         };
         let slot = &self.slots[index];
         export.wait_released(gpu, &slot.handle);
-        self.scale.convert(converter, encoder, input, &slot.target);
+        self.scale
+            .convert(converter, encoder, from.input, &slot.target, from.preview);
         self.pending = Some((index, tick));
         true
     }
@@ -486,6 +488,13 @@ impl GpuRing {
 /// Converts at the canvas size, or scaled when the ring's frames are smaller.
 struct Scale(Option<ConvertScale>);
 
+/// What a ring's conversion reads: the canvas, and the preview still to be drawn this frame
+/// (a full-size conversion draws it in the same pass and takes it).
+pub(crate) struct ConvertFrom<'a, 'p> {
+    pub input: &'a ConvertInput,
+    pub preview: &'p mut Option<&'a wgpu::TextureView>,
+}
+
 impl Scale {
     fn new(
         gpu: &GpuContext,
@@ -496,16 +505,23 @@ impl Scale {
         Self((source != size).then(|| converter.create_scale(gpu, source, size)))
     }
 
+    /// Converts into `target`. A full-size conversion also draws `preview` (taking it) in the
+    /// same pass, reading the canvas once for both.
     fn convert(
         &self,
         converter: &OutputConverter,
         encoder: &mut wgpu::CommandEncoder,
         input: &ConvertInput,
         target: &Nv12Target,
+        preview: &mut Option<&wgpu::TextureView>,
     ) {
-        match &self.0 {
-            Some(scale) => converter.to_nv12_scaled(encoder, input, scale, target),
-            None => converter.to_nv12(encoder, input, target),
+        match (&self.0, preview.take()) {
+            (Some(scale), p) => {
+                *preview = p;
+                converter.to_nv12_scaled(encoder, input, scale, target);
+            }
+            (None, Some(p)) => converter.to_nv12_and_srgb(encoder, input, target, p),
+            (None, None) => converter.to_nv12(encoder, input, target),
         }
     }
 }

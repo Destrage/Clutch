@@ -388,3 +388,98 @@ fn nv12_scaled_averages_in_linear_light() {
         &uv[2..4]
     );
 }
+
+/// The fused Y + preview pass writes exactly what the separate passes write.
+#[test]
+fn fused_nv12_and_preview_match_separate_passes() {
+    let h = Harness::new();
+    // A busy picture: a 16x8 texture of varied colors and alpha, stretched over a 64x32
+    // canvas (bilinear in-between values), with a half-transparent item on top.
+    let (w, h_) = (64, 32);
+    let mut rgba = Vec::new();
+    for i in 0..16 * 8u32 {
+        rgba.extend_from_slice(&[
+            (i * 37 % 256) as u8,
+            (i * 91 % 256) as u8,
+            (i * 13 % 256) as u8,
+            if i % 5 == 0 { 128 } else { 255 },
+        ]);
+    }
+    let tex = source_texture(&h.gpu, 16, 8, &rgba);
+    let busy = h
+        .compositor
+        .create_source_binding(&h.gpu, &tex.create_view(&Default::default()));
+    let tint = h.solid([40, 200, 90, 100]);
+    let full = ItemTransform {
+        scale: Vec2::new(4.0, 4.0),
+        ..Default::default()
+    };
+    let corner = ItemTransform {
+        position: Vec2::new(10.0, 6.0),
+        scale: Vec2::new(30.0, 20.0),
+        ..Default::default()
+    };
+    let canvas = h.render_canvas(
+        w,
+        h_,
+        &[
+            item(
+                &busy,
+                full,
+                Crop::NONE,
+                Size::new(16.0, 8.0),
+                1.0,
+                BlendMode::Normal,
+            ),
+            item(
+                &tint,
+                corner,
+                Crop::NONE,
+                Size::new(1.0, 1.0),
+                1.0,
+                BlendMode::Normal,
+            ),
+        ],
+    );
+    let input = h
+        .converter
+        .create_input(&h.gpu, &canvas.create_view(&Default::default()));
+    let read = |target: &Nv12Target, preview: &wgpu::Texture| {
+        (
+            readback::read_texture(&h.gpu, &target.y).unwrap(),
+            readback::read_texture(&h.gpu, &target.uv).unwrap(),
+            readback::read_texture(&h.gpu, preview).unwrap(),
+        )
+    };
+
+    let separate = (
+        Nv12Target::new(&h.gpu, w, h_),
+        estream_gpu::create_preview_texture(&h.gpu, w, h_),
+    );
+    let fused = (
+        Nv12Target::new(&h.gpu, w, h_),
+        estream_gpu::create_preview_texture(&h.gpu, w, h_),
+    );
+    let mut enc = h.gpu.device.create_command_encoder(&Default::default());
+    h.converter.to_nv12(&mut enc, &input, &separate.0);
+    h.converter.to_srgb(
+        &mut enc,
+        &input,
+        &estream_gpu::preview_target_view(&separate.1),
+    );
+    h.converter.to_nv12_and_srgb(
+        &mut enc,
+        &input,
+        &fused.0,
+        &estream_gpu::preview_target_view(&fused.1),
+    );
+    h.gpu.queue.submit([enc.finish()]);
+
+    let a = read(&separate.0, &separate.1);
+    let b = read(&fused.0, &fused.1);
+    assert_eq!(a.0, b.0, "Y planes differ");
+    assert_eq!(a.1, b.1, "UV planes differ");
+    assert_eq!(a.2, b.2, "previews differ");
+    // Not trivially equal: the picture has detail.
+    assert!(a.0.iter().any(|&v| v != a.0[0]));
+}

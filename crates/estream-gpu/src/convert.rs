@@ -94,6 +94,8 @@ pub struct OutputConverter {
     srgb: wgpu::RenderPipeline,
     y: wgpu::RenderPipeline,
     uv: wgpu::RenderPipeline,
+    /// Y plane and preview in one pass.
+    y_srgb: wgpu::RenderPipeline,
     scale_layout: wgpu::BindGroupLayout,
     y_scaled: wgpu::RenderPipeline,
     uv_scaled: wgpu::RenderPipeline,
@@ -172,6 +174,30 @@ impl OutputConverter {
             })
         };
         let make = |entry: &str, format| make_with(entry, format, &pipeline_layout);
+        let y_srgb = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("fs_y_srgb"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_fullscreen"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_y_srgb"),
+                compilation_options: Default::default(),
+                targets: &[
+                    Some(wgpu::TextureFormat::R8Unorm.into()),
+                    Some(PREVIEW_VIEW_FORMAT.into()),
+                ],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
         Arc::new(Self {
             y_scaled: make_with("fs_y_scaled", wgpu::TextureFormat::R8Unorm, &scaled_layout),
             uv_scaled: make_with(
@@ -183,6 +209,7 @@ impl OutputConverter {
             srgb: make("fs_srgb", PREVIEW_VIEW_FORMAT),
             y: make("fs_y", wgpu::TextureFormat::R8Unorm),
             uv: make("fs_uv", wgpu::TextureFormat::Rg8Unorm),
+            y_srgb,
             layout,
         })
     }
@@ -217,6 +244,42 @@ impl OutputConverter {
         target: &Nv12Target,
     ) {
         Self::pass(encoder, &self.y, input, &target.y_view);
+        Self::pass(encoder, &self.uv, input, &target.uv_view);
+    }
+
+    /// [`Self::to_nv12`] and [`Self::to_srgb`] together: the Y plane and the same-size preview
+    /// come from one read of the canvas. The result is identical to the two calls.
+    pub fn to_nv12_and_srgb(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        input: &ConvertInput,
+        target: &Nv12Target,
+        preview: &wgpu::TextureView,
+    ) {
+        let attachment = |view| {
+            Some(wgpu::RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })
+        };
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("convert y + preview"),
+                color_attachments: &[attachment(&target.y_view), attachment(preview)],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.y_srgb);
+            pass.set_bind_group(0, &input.0, &[]);
+            pass.draw(0..3, 0..1);
+        }
         Self::pass(encoder, &self.uv, input, &target.uv_view);
     }
 
