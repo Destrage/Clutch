@@ -525,6 +525,7 @@ enum Samples {
     /// 32-bit float, channels interleaved (Opus).
     PackedF32,
     /// 16-bit integer, channels interleaved (Windows Media Foundation's AAC encoder).
+    #[cfg_attr(not(windows), allow(dead_code))]
     PackedS16,
 }
 
