@@ -517,31 +517,77 @@ impl VideoEncoder {
     }
 }
 
+/// How an audio encoder takes its samples.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Samples {
+    /// 32-bit float, one plane per channel (FFmpeg's AAC encoder).
+    PlanarF32,
+    /// 32-bit float, channels interleaved (Opus).
+    PackedF32,
+    /// 16-bit integer, channels interleaved (Windows Media Foundation's AAC encoder).
+    PackedS16,
+}
+
 pub struct AudioEncoder {
     encoder: ffmpeg::encoder::Audio,
     frame: ffmpeg::frame::Audio,
     frame_size: usize,
-    planar: bool,
+    samples: Samples,
     left: Vec<f32>,
     right: Vec<f32>,
     pts: i64,
     pub time_base: FfRational,
 }
 
+/// Bitrates Windows' AAC encoder supports, in kbps.
+#[cfg(windows)]
+const MF_AAC_KBPS: [u32; 4] = [96, 128, 160, 192];
+
 impl AudioEncoder {
+    /// AAC uses Windows' own encoder where it supports the bitrate: it costs about half the CPU
+    /// of FFmpeg's default AAC search. Elsewhere (or if it won't open) FFmpeg's AAC encoder runs
+    /// with its fast search, which also halves the cost.
     pub fn open(codec: AudioCodec, bitrate_kbps: u32) -> Result<Self, MediaError> {
         crate::init();
-        let (name, sample, planar) = match codec {
-            AudioCodec::Aac => (
-                "aac",
-                format::Sample::F32(format::sample::Type::Planar),
-                true,
-            ),
-            AudioCodec::Opus => (
+        #[cfg(windows)]
+        if codec == AudioCodec::Aac && MF_AAC_KBPS.contains(&bitrate_kbps) {
+            match Self::open_with(
+                "aac_mf",
+                Samples::PackedS16,
+                bitrate_kbps,
+                Dictionary::new(),
+            ) {
+                Ok(enc) => return Ok(enc),
+                Err(e) => {
+                    tracing::warn!(error = %e, "Windows AAC encoder unavailable; using FFmpeg's")
+                }
+            }
+        }
+        match codec {
+            AudioCodec::Aac => {
+                let mut options = Dictionary::new();
+                options.set("aac_coder", "fast");
+                Self::open_with("aac", Samples::PlanarF32, bitrate_kbps, options)
+            }
+            AudioCodec::Opus => Self::open_with(
                 "libopus",
-                format::Sample::F32(format::sample::Type::Packed),
-                false,
+                Samples::PackedF32,
+                bitrate_kbps,
+                Dictionary::new(),
             ),
+        }
+    }
+
+    fn open_with(
+        name: &str,
+        samples: Samples,
+        bitrate_kbps: u32,
+        options: Dictionary<'static>,
+    ) -> Result<Self, MediaError> {
+        let sample = match samples {
+            Samples::PlanarF32 => format::Sample::F32(format::sample::Type::Planar),
+            Samples::PackedF32 => format::Sample::F32(format::sample::Type::Packed),
+            Samples::PackedS16 => format::Sample::I16(format::sample::Type::Packed),
         };
         let found = ffmpeg::encoder::find_by_name(name)
             .ok_or_else(|| MediaError::NoEncoder(format!("{name} is not in this FFmpeg build")))?;
@@ -556,7 +602,7 @@ impl AudioEncoder {
         enc.set_bit_rate(bitrate_kbps as usize * 1000);
         enc.set_time_base(time_base);
         enc.set_flags(codec::Flags::GLOBAL_HEADER);
-        let encoder = enc.open_as_with(found, Dictionary::new())?;
+        let encoder = enc.open_as_with(found, options)?;
         let frame_size = (encoder.frame_size() as usize).max(BLOCK);
         let mut frame = ffmpeg::frame::Audio::new(sample, frame_size, layout);
         frame.set_rate(SAMPLE_RATE);
@@ -564,7 +610,7 @@ impl AudioEncoder {
             encoder,
             frame,
             frame_size,
-            planar,
+            samples,
             left: Vec::with_capacity(frame_size * 2),
             right: Vec::with_capacity(frame_size * 2),
             pts: 0,
@@ -611,13 +657,25 @@ impl AudioEncoder {
     fn flush(&mut self, out: &mut dyn FnMut(ffmpeg::Packet)) -> Result<(), MediaError> {
         while self.left.len() >= self.frame_size {
             let n = self.frame_size;
-            if self.planar {
-                self.frame.plane_mut::<f32>(0)[..n].copy_from_slice(&self.left[..n]);
-                self.frame.plane_mut::<f32>(1)[..n].copy_from_slice(&self.right[..n]);
-            } else {
-                let data = self.frame.plane_mut::<(f32, f32)>(0);
-                for (d, (&l, &r)) in data[..n].iter_mut().zip(self.left.iter().zip(&self.right)) {
-                    *d = (l, r);
+            match self.samples {
+                Samples::PlanarF32 => {
+                    self.frame.plane_mut::<f32>(0)[..n].copy_from_slice(&self.left[..n]);
+                    self.frame.plane_mut::<f32>(1)[..n].copy_from_slice(&self.right[..n]);
+                }
+                Samples::PackedF32 => {
+                    let data = self.frame.plane_mut::<(f32, f32)>(0);
+                    for (d, (&l, &r)) in data[..n].iter_mut().zip(self.left.iter().zip(&self.right))
+                    {
+                        *d = (l, r);
+                    }
+                }
+                Samples::PackedS16 => {
+                    let s16 = |v: f32| (v.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16;
+                    let data = self.frame.plane_mut::<(i16, i16)>(0);
+                    for (d, (&l, &r)) in data[..n].iter_mut().zip(self.left.iter().zip(&self.right))
+                    {
+                        *d = (s16(l), s16(r));
+                    }
                 }
             }
             self.left.drain(..n);
@@ -658,6 +716,47 @@ mod tests {
         assert!(!takes_gpu_frames_from("h264_amf", nvidia));
         assert!(!takes_gpu_frames_from("h264_qsv", nvidia));
         assert!(!takes_gpu_frames_from("hevc_nvenc", 0x8086));
+    }
+
+    /// One second of a tone through `enc`: the packets, and whether the stream header
+    /// (needed by MP4 and MKV) was made.
+    fn encode_tone(mut enc: AudioEncoder) -> (usize, bool) {
+        let mut packets = 0;
+        let mut out = |_: ffmpeg::Packet| packets += 1;
+        let mut block = Block::SILENT;
+        for b in 0..SAMPLE_RATE as usize / BLOCK {
+            for i in 0..BLOCK {
+                let t = (b * BLOCK + i) as f32 / SAMPLE_RATE as f32;
+                let v = (t * 440.0 * std::f32::consts::TAU).sin() * 0.5;
+                block.l[i] = v;
+                block.r[i] = v;
+            }
+            enc.push(&block, &mut out).unwrap();
+        }
+        enc.finish(&mut out).unwrap();
+        // SAFETY: reads a field of the open encoder's context.
+        let header = unsafe { (*enc.encoder.as_ptr()).extradata_size } > 0;
+        (packets, header)
+    }
+
+    /// AAC at the usual bitrates uses Windows' encoder; other bitrates FFmpeg's fast search.
+    /// Both make a full second of packets and the stream header.
+    #[test]
+    fn aac_uses_the_cheaper_encoders() {
+        let windows = AudioEncoder::open(AudioCodec::Aac, 192).unwrap();
+        assert_eq!(
+            windows.samples == Samples::PackedS16,
+            cfg!(windows),
+            "Windows AAC encoder"
+        );
+        let ffmpeg_fast = AudioEncoder::open(AudioCodec::Aac, 256).unwrap();
+        assert_eq!(ffmpeg_fast.samples, Samples::PlanarF32);
+        for enc in [windows, ffmpeg_fast] {
+            let (packets, header) = encode_tone(enc);
+            // 48000 / 1024 samples per AAC frame, less the encoder's delay.
+            assert!((40..=50).contains(&packets), "{packets} packets");
+            assert!(header, "no stream header");
+        }
     }
 
     /// Silence for missing audio moves the audio after it to the right time.

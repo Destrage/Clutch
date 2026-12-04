@@ -68,3 +68,24 @@ Debug build, off-screen 1920×1009 window in background mode: 28.4 redraws a sec
 pictures (was 51), and the UI thread at 131 ms/s (was about 254). Letting the meters and stats
 wait for the next picture's redraw saved under one redraw a second once each request drew once,
 so it was not kept.
+
+### Audio encoding
+The encoder thread (about 64–69 ms/s in the benchmark) is mostly AAC, not video: NVENC takes
+the frames on the GPU, and the benchmark recording carries four AAC tracks (the mix plus three
+per-source tracks). Encoding the recording's own audio, one core, 192 kbps, per second of
+audio per track: FFmpeg's AAC with its default two-loop search 12.8 ms, with its fast search
+6.4 ms, Windows Media Foundation's AAC 6.7 ms, libopus 9.1 ms, and FFmpeg's AAC at 128 kbps
+16.2 ms (a lower bitrate makes the search work harder). A silent track costs about 3 ms.
+
+AAC now uses Media Foundation's encoder on Windows at the bitrates it supports (96, 128, 160
+and 192 kbps), with 16-bit samples, which is what it takes. Other bitrates, other platforms,
+and a Media Foundation encoder that won't open use FFmpeg's AAC with the fast search. Opus is
+unchanged. About 25 ms/s saved with four tracks.
+
+### Capture at the canvas rate
+Already in place from `improve-pipeline-performance`: the capture session's minimum update
+interval is half the canvas frame time (Windows 11 24H2 and later), and frames inside the copy
+interval are released without a copy. Half, not the full frame time: with a minimum near the
+frame time, a game's frames arrive on average later than the canvas ticks, and frames repeat.
+The callback now checks the copy interval right after taking the frame, before reading its
+surface and size, so skipped frames cost one lock instead of several COM calls.

@@ -8,14 +8,16 @@
 - [x] 2.2 Test: the new figure tracks the counter within a few percent under load; the sampler thread's CPU drops (measured)
 
 ## 3. Capture at the canvas rate
-- [ ] 3.1 Release capture frames no canvas will use before any copy or fence work
-- [ ] 3.2 Set the capture session's minimum update interval from the fastest canvas where Windows supports it
+- [x] 3.1 Release capture frames no canvas will use before any copy or fence work (the rate check now runs before the frame's surface is read)
+- [x] 3.2 Set the capture session's minimum update interval from the fastest canvas where Windows supports it
 - [ ] 3.3 Test: a 144 fps game on a 60 fps canvas does capture work 60 times a second, with no stale or doubled frames
 
 ## 4. Threads above 5% of a core
 - [ ] 4.1 Fix each thread group the measurement puts above 5% of a core (audio, encoder, file writer, UI); one task per item found
 - [x] 4.2 UI thread: femtovg rebuilt its render pipelines every frame; patched to keep them across flushes (`vendor/femtovg`)
 - [x] 4.4 UI thread: Slint's winit backend drew every requested frame twice; patched its frame throttle to ask winit once per frame (`vendor/i-slint-backend-winit`)
+- [x] 4.5 Encoder thread: AAC encoding is most of it (about 13 ms/s per track). Use Windows Media Foundation's AAC encoder at 96–192 kbps, FFmpeg's fast AAC search elsewhere; test both open and write a stream header
+- [ ] 4.6 Listening check of the three AAC encoders on recorded game audio (user)
 - [ ] 4.3 Encoder thread (64 ms/s, about 1 ms per frame): find and cut the per-frame cost
 
 ## 5. Devices and GPU memory
