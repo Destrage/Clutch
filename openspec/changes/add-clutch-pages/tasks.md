@@ -1,37 +1,45 @@
 # Tasks: add-clutch-pages
 
-## 1. Serving local pages
-- [x] 1.1 Browser source "Serve through Clutch" setting (on by itself with a `clutch.json`), and the `browser::set_server` hook the app answers
-- [x] 1.2 Overlay server route `/p/<token>/<source>/<path>`, confined to the page's folder; tests for `..`, encoded `..`, backslashes, absolute paths and other sources
-- [x] 1.3 `/clutch.js` page script (connect, reconnect, `Clutch.on`, `Clutch.info`, `Clutch.fields`, `Clutch.remaining`)
+Done in the first version and kept:
+- [x] 0.1 Serve local pages through Clutch (`/p/<token>/<source>/...`, folder confinement, tests)
+- [x] 0.2 `/clutch.js` page script
+- [x] 0.3 `clutch.json` parsing to settings, read again when it changes
+- [x] 0.4 On air per source, `air` / `outputs` / `transition` messages
+- [x] 0.5 Frame rate cap off air, Reload when shown
+- [x] 0.6 Sound analysis (mixer sink, lock-free ring, FFT worker)
+- [x] 0.7 Text placeholders
+- [x] 0.8 Countdown parsing (minutes or a clock time), Countdown ends detection
 
-## 2. Page fields
-- [x] 2.1 `clutch.json` parsing to Inspector settings, with the error shown for a broken file
-- [x] 2.2 Inspector shows page fields after the browser source's own; values saved as `field_<id>`
-- [x] 2.3 `clutch.json` read again when it changes (modification time)
-- [x] 2.4 Field values pushed on connect and on change (as `config`, which the script hands to `fields`)
+## 1. Variables
+- [ ] 1.1 `Variable`, `VarKind`, `VarValue` model; `Project.variables`; read the old `info` into it; serde tests
+- [ ] 1.2 Commands: `SetVariables`, `AddVariable`, `RemoveVariable`, `UpdateVariable` with undo
+- [ ] 1.3 Built-in read-only values (uptime, time, title, category)
+- [ ] 1.4 Shared variables file, like shared macros
 
-## 3. Shared stream info
-- [x] 3.1 `Project.info` model with serde defaults and round-trip tests
-- [x] 3.2 `SetInfo` command with undo; edits of one value merge into one undo step
-- [x] 3.3 Shared fields (`"info"`, and every countdown) read the setup's value and are edited in Stream info, not per page
-- [x] 3.4 Stream info section in the live panel (values, countdown Start/Stop with minutes or a time)
-- [x] 3.5 `game` shows the setup's saved category until set
-- [x] 3.6 `info` sent to every page of the setup on change and on connect
+## 2. Binding
+- [ ] 2.1 `SourceDef.bindings`; `BindSetting` command
+- [ ] 2.2 Engine resolves bindings before create/update, by the table in design.md; re-updates bound sources on change; countdown-to-text ticks once a second
+- [ ] 2.3 Fit rules (which variable kinds fit which setting kinds); unbind on remove or retype
+- [ ] 2.4 Inspector: link button per setting, variable picker, Make a variable from this, bound view with Unbind
 
-## 4. Live state
-- [x] 4.1 On air per browser source (canvas on-air scenes, groups included); `air` messages, at once on scene changes
-- [x] 4.2 `outputs` and `transition` messages
-- [x] 4.3 Browser host frame rate cap; "Slow down when off air" (after the transition, not while previewed) and "Reload when shown"
-- [x] 4.4 Sound analysis: mixer sink into a lock-free ring, FFT worker, `audio` messages only while a page that asks is connected (no sink otherwise, so the mixer is unchanged)
+## 3. Variables panel
+- [ ] 3.1 Dock like the Soundboard, toolbar button and `variables.toggle` action
+- [ ] 3.2 Editors per type; pending edits, Apply (one undo step), Revert
+- [ ] 3.3 Add, rename, retype, reorder, share, remove
+- [ ] 3.4 Countdown Start (minutes or time) and Stop
+- [ ] 3.5 Remove the Stream info list from the live panel
 
-## 5. Automation, API, text
-- [x] 5.1 Macro steps Stream info, Start countdown, Stop countdown, Reload page; trigger Countdown ends (fires once, not for countdowns that ended long ago)
-- [x] 5.2 Vendor requests (`GetStreamInfo`, `SetStreamInfo`, `StartCountdown`, `StopCountdown`, `ReloadBrowserSource`) and MCP tools (`get_stream_info`, `set_stream_info`, `start_countdown`, `stop_countdown`, `reload_browser_source`)
-- [x] 5.3 Text source placeholders, redrawn only when what they show changes
+## 4. Pages
+- [ ] 4.1 `inputs` (and `fields`) as `input_<id>` settings; `"variable"` suggestions; Connect to variables
+- [ ] 4.2 `variables` message replaces `info`; `Clutch.on("inputs" | "variables")`
+- [ ] 4.3 "Page can change variables" and `Clutch.set`, type-checked, with `error` replies
+
+## 5. Automation, API
+- [ ] 5.1 Macro steps Set variable (by variable), Start/Stop countdown, Reload page; triggers Countdown ends, Variable changes
+- [ ] 5.2 Vendor requests and MCP tools: list, create, set variables; start/stop countdown; reload page
 
 ## 6. Check
-- [ ] 6.1 Port the DestrageX pages to `clutch.json` fields; drop `config.js` and the precomputed spectrum
-- [ ] 6.2 Two canvases show the same countdown and game after one edit (in the app)
-- [ ] 6.3 Old setups and pages open unchanged (in the app; covered by serde defaults and tests)
-- [ ] 6.4 Look over the Stream info section, Inspector fields and macro editor in the app
+- [ ] 6.1 Port the DestrageX pages to inputs bound to variables; drop `config.js` and the precomputed spectrum
+- [ ] 6.2 One Apply updates both canvases; a text source and an image source bound to variables follow too
+- [ ] 6.3 Old setups and pages open unchanged
+- [ ] 6.4 Look over the Variables panel, Inspector binding and macro editor in the app

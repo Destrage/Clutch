@@ -1,71 +1,74 @@
-# Change: Pages that Clutch drives (fields, shared info, live state)
+# Change: Stream variables, and pages that Clutch drives
 
 ## Why
-Streamers build their Starting Soon, Be Right Back and Ending scenes as HTML pages in browser
-sources. The text on those pages changes every stream: tonight's game, the countdown, the next
-stream's time, rotating tips. Today that text lives inside the page files, so:
-- The user opens a text editor mid-stream to change "Tonight: PUBG" or restart the countdown.
-  Nothing in Clutch can edit it.
-- A setup with a horizontal and a vertical canvas has two pages per scene. Each has its own copy
-  of the text and its own countdown, and they drift apart.
-- A page can't tell when its scene goes on air, so it can't restart its intro or reset a timer.
-  Off-air pages keep rendering at full frame rate.
-- Pages opened as local files can't analyse their own music (Chromium treats `file://` media
-  as cross-origin), so a visualizer has to fake the audio. `fetch()` of local files fails too.
-- A page can be reloaded from the Inspector only, not from the remote API, MCP or a macro.
+Scene graphics change every stream: tonight's game, a countdown, the next stream's time, the
+ticker lines, a logo. Today those values sit inside each source: in a page's files, in a text
+source's text, in an image source's file. So:
+- Changing "Tonight: PUBG" means opening a text editor mid-stream, or finding every source that
+  shows it.
+- A setup with a horizontal and a vertical canvas has two copies of everything, and they drift
+  apart.
+- A page can't tell when its scene goes on air, can't analyse its own music (Chromium treats
+  `file://` media as cross-origin) and can't be reloaded from the API, MCP or a macro.
 
-Clutch already serves its own pages (Alerts, Chat overlay, soundboard effects) from the local
-overlay server and turns their settings into Inspector fields. This change opens that path to
-the user's own pages.
+Clutch should keep these values in one place, as **stream variables**, and let any source take a
+setting from a variable. A page template then only says what it needs ("a title, a logo, a
+countdown"), and each setup decides which variables feed it.
 
 ## What Changes
-- **Pages served by Clutch.** A browser source showing a local HTML file can have Clutch serve
-  it, with the files in its folder, from the overlay server over `http://127.0.0.1` ("Serve
-  through Clutch", on by itself when the folder has a `clutch.json`). Web Audio and `fetch()`
-  then work as on any website. Other pages keep working unchanged.
-- **Fields defined by the page.** A `clutch.json` in the folder lists the page's fields (text,
-  number, on/off, color, image, choice, list, date and time, countdown). The Inspector shows
-  them like the Alerts settings. Changes reach the page at once, without a reload.
-- **Stream info shared by the setup.** A field can be tied to a shared value of the setup
-  ("game", "next stream", "handle", a countdown). Every page and canvas that uses it shows the
-  same value; one edit updates the horizontal and the vertical page together. The setup's shared
-  values are listed and edited in one place, a **Stream info** section in the live panel.
-- **Countdowns.** A countdown is stored as an end time, so every page shows the same number.
-  It can be started for N minutes or to a clock time from Stream info, a macro, a hotkey, the
-  remote API or MCP. A new trigger, **Countdown finished**, can switch to the Live scene.
-- **Text sources use shared values too:** `{game}`, `{next_stream}`, `{countdown:start}`,
-  `{uptime}` and `{time}` in a text source are replaced live.
-- **Live state for pages,** pushed over the page's existing WebSocket: whether its scene is on
-  air (and on which canvas, at what size), stream and recording state with start time (for
-  uptime), scene transitions with their switch point, and, when the page asks for it, the audio
-  level and a coarse spectrum of a named source or a canvas mix.
-- **A small script for pages,** `/clutch.js`, so a page needs no protocol code:
-  `Clutch.on("fields" | "info" | "air" | "outputs" | "transition" | "audio", fn)`.
-- **Browser source options:** "Slow down when off air" (on by default for page folders; the
-  page drops to 1 fps and is told so) and "Reload when shown". **Reload** becomes a command the
-  remote API, MCP and macros can call.
+- **Stream variables.** A setup has its own list of typed variables:
+  - Types: text, number, on/off, color, file (image, video, sound or any), choice (a list of
+    options), list (lines), countdown.
+  - **Shared variables** (a switch on each one) are the same in every setup and are kept in a
+    shared file, like shared macros: a handle, socials, a logo.
+  - Built-in read-only values: `uptime`, `time`, and the setup's saved `title` and `category`.
+- **A Variables panel,** a studio dock like the Soundboard, lists every variable with an editor
+  for its type (text field, number, switch, color, file picker, choice list, lines, countdown).
+  - Edits wait until **Apply**, then every bound source changes at once, as one undo step.
+    **Revert** drops them.
+  - Countdowns start (minutes, or a clock time to count to) and stop at once.
+  - Add, rename, retype, reorder, share and remove variables there.
+- **Any source setting can be bound to a variable.** In the Inspector every setting gets a link
+  button: pick a variable of a fitting type, or **Make a variable from this** (creates it with
+  the current value and binds it). A bound setting shows the variable's name and value. Text,
+  image, media, color and browser sources work this way, and future sources do too, since
+  binding is resolved before a source sees its settings.
+- **Pages served by Clutch.** A browser source with a local HTML file can have Clutch serve it
+  and its folder over `http://127.0.0.1` ("Serve through Clutch", on by itself when the folder
+  has a `clutch.json`), so Web Audio and `fetch()` work as on any website.
+- **Page inputs.** A page's `clutch.json` lists its inputs and their types. They show as normal
+  settings of the browser source, so each can have a fixed value or be bound to a variable. An
+  input can suggest a variable name; **Connect to variables** binds every input to the variable
+  of that name, creating the missing ones. A page template is reusable in any setup.
+- **Live state for pages,** over the page's WebSocket: its inputs, all variables, whether it is
+  on air (canvas and size), stream and recording state, scene transitions with their switch
+  point, and, when `clutch.json` asks, sound level and a coarse spectrum. A script,
+  `/clutch.js`, gives pages `Clutch.on(...)`.
+- **Pages can set variables** when their source allows it ("Page can change variables", off by
+  default): `Clutch.set("score", 3)`. Interactive pages and future sources can feed variables
+  this way.
+- **Browser source options:** "Slow down when off air" (on by default for served pages) and
+  "Reload when shown"; **Reload** as a command.
+- **Text placeholders:** `{game}`, `{countdown:start}`, `{uptime}`, `{time}` in text sources,
+  for text that mixes several values.
+- **Automation and remote control:** macro steps Set variable, Start countdown, Stop countdown,
+  Reload page; triggers Countdown ends and Variable changes; vendor requests and MCP tools to
+  list, create and set variables, start and stop countdowns and reload pages.
 
 ## Out of scope
-- Pages editing shared values back (pages read; Clutch writes). Can follow later.
 - A visual page editor. Pages are written by hand or come from stream kits
   (`add-stream-kits`).
+- Variables computed from others (expressions).
 
 ## Impact
-- Affected specs: browser-source, automation, remote-api, video-sources.
+- Affected specs: new `variables`; browser-source, automation, remote-api, video-sources.
 - Affected code:
-  - `apps/estream/src/overlay/mod.rs`: `/p/<token>/<source>/...` folder route, `/clutch.js`,
-    state messages; `overlay/live.rs` (on air) and `overlay/audio.rs` (sound analysis).
-  - New `crates/estream-capture/src/media/page_fields.rs`: `clutch.json` to Inspector settings
-    and field values; `text_vars.rs`: text placeholders.
-  - `crates/estream-capture/src/media/browser.rs`: "Serve through Clutch", off-air frame rate
-    cap, reload on show.
-  - `crates/estream-project`: `Project.info` (shared values) with serde defaults.
-  - `crates/estream-engine`: the `SetInfo` command (countdowns are info values with an end
-    time, so starting and stopping one is `SetInfo` too).
-  - Sound analysis: a mixer sink copies into a lock-free ring; a worker thread analyses it
-    (nothing on the audio thread beyond the copy).
-  - `crates/estream-automation`: Start countdown step, Countdown finished trigger.
-  - `crates/estream-api`: requests and MCP tools for info, countdowns and reload.
-  - `crates/estream-capture/src/media/text.rs`: placeholder substitution.
-  - UI: Inspector fields for page sources, Stream info section in the live panel.
-- Old setups load unchanged: new fields default to off/empty.
+  - `crates/estream-project`: `Project.variables`, `SourceDef.bindings`, shared variables file.
+  - `crates/estream-engine`: variable commands; binding resolved before a source gets its
+    settings; sources re-updated when a variable they use changes.
+  - `crates/estream-capture`: page inputs (`page_fields.rs`), browser source options,
+    placeholders (`text_vars.rs`).
+  - `apps/estream`: Variables dock, Inspector link buttons, overlay server routes and messages
+    (`overlay/`), sound analysis.
+  - `crates/estream-automation`, `crates/estream-api`: steps, triggers, requests, MCP tools.
+- Old setups load unchanged: no variables, no bindings, every new option off.

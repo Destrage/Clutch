@@ -18,47 +18,29 @@ folder SHALL be served. Relative links in the page SHALL resolve within the fold
 - **WHEN** a page Clutch serves plays its own music file through Web Audio and reads its frequency data
 - **THEN** the data follows the music instead of being silent
 
-### Requirement: Page Fields
-When a page folder holds a valid `clutch.json`, the Inspector SHALL show the fields it lists
-(text, number, on/off, color, image, choice, list, date and time, countdown) and SHALL send
-their values to the page when it connects and whenever one changes, without reloading it. A
-`clutch.json` that can't be read SHALL show one error in the Inspector and SHALL NOT stop the
-page from loading.
+### Requirement: Page Inputs
+When a page folder holds a valid `clutch.json`, its inputs SHALL show as settings of the browser
+source, each with a fixed value or bound to a variable, and their values SHALL reach the page
+when it connects and on every change, without reloading it. Connect to variables SHALL bind
+each input that suggests a variable name, creating missing variables. A broken `clutch.json`
+SHALL show one error and SHALL NOT stop the page loading.
 
-#### Scenario: Edit a field live
-- **WHEN** the user changes the "Game tonight" field from PUBG to Apex
-- **THEN** the page shows Apex within a second, without reloading
+#### Scenario: Template in any setup
+- **WHEN** a page's "Game" input suggests "game", and the user presses Connect to variables in a setup without it
+- **THEN** a text variable "game" is created and the input is bound to it
 
-#### Scenario: Broken field list
+#### Scenario: Broken input list
 - **WHEN** `clutch.json` has a syntax error
 - **THEN** the Inspector says so and the page still shows
 
-### Requirement: Shared Stream Info
-A setup SHALL keep named shared values (text, number, countdown). A page field tied to a shared
-value SHALL read and change that value, so every page and canvas of the setup that uses it shows
-the same thing. The live panel SHALL list the setup's shared values for editing. Changes SHALL
-be commands that can be undone.
+### Requirement: Pages Setting Variables
+A served page SHALL receive every variable on connect and on change. When its source allows it
+(off by default), a page SHALL be able to set a variable; a value that doesn't fit the type, or
+a page not allowed to, SHALL be refused with an error message to the page.
 
-#### Scenario: Both canvases update together
-- **WHEN** a setup has a horizontal and a vertical Starting Soon page both tied to "game", and the user sets it to Apex
-- **THEN** both pages show Apex
-
-#### Scenario: Undo
-- **WHEN** the user changes "game" and presses Undo
-- **THEN** the previous game shows again on every page
-
-### Requirement: Countdowns
-A countdown SHALL be stored as an end time and SHALL be started for a number of minutes or to a
-clock time, and stopped. Every page and text source showing it SHALL show the same remaining
-time. When a countdown reaches zero, Clutch SHALL raise a Countdown finished event once.
-
-#### Scenario: Start five minutes
-- **WHEN** the user starts the "start" countdown for 5 minutes
-- **THEN** every page using it shows 05:00 counting down, in step with each other
-
-#### Scenario: Count to a time
-- **WHEN** the user starts it to 21:00 at 20:52
-- **THEN** pages show 08:00 counting down
+#### Scenario: Not allowed
+- **WHEN** a page whose source doesn't allow it sets "score"
+- **THEN** "score" keeps its value and the page receives an error
 
 ### Requirement: Live State for Pages
 Clutch SHALL tell each page source, over its WebSocket, whether its item is on air and on which
