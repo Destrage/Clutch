@@ -129,6 +129,8 @@ pub enum Trigger {
         game: Option<String>,
         event: GameEventKind,
     },
+    /// A stream info countdown (by name) reaches zero.
+    CountdownFinished { key: String },
 }
 
 /// The kinds of game event a trigger can wait for (see the clip integrations).
@@ -225,6 +227,23 @@ pub enum Step {
     StopSounds,
     Wait {
         ms: u32,
+    },
+    /// Sets a shared stream info value (text, or a number when it holds one).
+    SetInfo {
+        key: String,
+        value: String,
+    },
+    /// Starts a stream info countdown: minutes (`5`) or a clock time to count to (`21:00`).
+    StartCountdown {
+        key: String,
+        spec: String,
+    },
+    StopCountdown {
+        key: String,
+    },
+    /// Reloads a browser source's page.
+    ReloadSource {
+        source: SourceId,
     },
 }
 

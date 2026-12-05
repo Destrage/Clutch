@@ -192,6 +192,11 @@ pub enum Command {
     SetSoundboard {
         soundboard: estream_project::Soundboard,
     },
+    /// Sets one shared stream info value, or removes it (`None`).
+    SetInfo {
+        key: String,
+        value: Option<estream_project::InfoValue>,
+    },
     AddItem {
         scene: SceneId,
         parent: Option<ItemId>,
@@ -229,6 +234,10 @@ pub enum Change {
     AutomationChanged,
     /// Soundboard pads or pages changed.
     SoundboardChanged,
+    /// A shared stream info value changed.
+    InfoChanged {
+        key: String,
+    },
     CanvasAdded {
         canvas: CanvasId,
     },
@@ -288,6 +297,7 @@ pub enum CoalesceKey {
     SourceFilters(SourceId),
     Automation,
     Soundboard,
+    Info(String),
 }
 
 #[derive(Debug)]
@@ -313,6 +323,7 @@ impl Command {
             Command::SetSourceFilters { source, .. } => Some(CoalesceKey::SourceFilters(*source)),
             Command::SetAutomation { .. } => Some(CoalesceKey::Automation),
             Command::SetSoundboard { .. } => Some(CoalesceKey::Soundboard),
+            Command::SetInfo { key, .. } => Some(CoalesceKey::Info(key.clone())),
             _ => None,
         }
     }
@@ -627,6 +638,22 @@ impl Command {
                     changes: vec![Change::SoundboardChanged],
                 })
             }
+            SetInfo { key, value } => {
+                if key.trim().is_empty() {
+                    return Err(CommandError::Invalid("stream info needs a name".into()));
+                }
+                let old = match value {
+                    Some(v) => project.info.insert(key.clone(), v),
+                    None => project.info.remove(&key),
+                };
+                Ok(Applied {
+                    inverse: SetInfo {
+                        key: key.clone(),
+                        value: old,
+                    },
+                    changes: vec![Change::InfoChanged { key }],
+                })
+            }
             SetProjectAudio { audio } => {
                 let old = std::mem::replace(&mut project.audio, audio);
                 Ok(Applied {
@@ -889,6 +916,39 @@ mod tests {
         .apply(p)
         .unwrap();
         id
+    }
+
+    #[test]
+    fn stream_info_sets_removes_and_undoes() {
+        use estream_project::InfoValue;
+        let (mut p, _) = project();
+        let set = |key: &str, value: Option<InfoValue>| Command::SetInfo {
+            key: key.into(),
+            value,
+        };
+        let a = set("game", Some(InfoValue::text("PUBG")))
+            .apply(&mut p)
+            .unwrap();
+        assert_eq!(a.changes, vec![Change::InfoChanged { key: "game".into() }]);
+        assert_eq!(a.inverse, set("game", None));
+        let b = set("game", Some(InfoValue::text("Apex")))
+            .apply(&mut p)
+            .unwrap();
+        assert_eq!(b.inverse, set("game", Some(InfoValue::text("PUBG"))));
+        b.inverse.apply(&mut p).unwrap();
+        assert_eq!(p.info["game"], InfoValue::text("PUBG"));
+        a.inverse.apply(&mut p).unwrap();
+        assert!(p.info.is_empty());
+        assert!(set(" ", Some(InfoValue::text("x"))).apply(&mut p).is_err());
+        // Repeated edits of one value merge into one undo step; different values don't.
+        assert_eq!(
+            set("game", None).coalesce_key(),
+            set("game", Some(InfoValue::stopped())).coalesce_key()
+        );
+        assert_ne!(
+            set("game", None).coalesce_key(),
+            set("start", None).coalesce_key()
+        );
     }
 
     #[test]

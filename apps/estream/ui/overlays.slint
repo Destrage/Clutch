@@ -1,6 +1,6 @@
 import { Theme, Platform } from "theme.slint";
 import { Icons } from "icons.slint";
-import { PaletteEntry, Preset, SetupLine, SourceType, SettingsForm, DestinationRow, LiveRow, CanvasForm, CanvasSize, ShareForm, ObsImportForm } from "types.slint";
+import { PaletteEntry, Preset, SetupLine, SourceType, SettingsForm, DestinationRow, LiveRow, InfoRow, CanvasForm, CanvasSize, ShareForm, ObsImportForm } from "types.slint";
 import { Button, IconButton, Icon, Badge, TextField, TextArea, NumberField, Select, Slider, ValueSlider, Toggle, SectionTitle } from "widgets.slint";
 import { KindIcon } from "panels.slint";
 import { PropEditor } from "inspector.slint";
@@ -2306,6 +2306,11 @@ export component SettingsDialog inherits Modal {
 /// Live destinations, opened from the chevron next to Go Live.
 export component LivePanel inherits Rectangle {
     in property <[LiveRow]> rows;
+    /// Stream info of the open setup, shown on its pages.
+    in property <[InfoRow]> info;
+    callback set-info(string, string);
+    callback start-countdown(string, string);
+    callback stop-countdown(string);
     /// Live: the stream details can be edited.
     in property <bool> streaming;
     callback edit-details();
@@ -2402,6 +2407,64 @@ export component LivePanel inherits Rectangle {
                         kind: r.state == 0 || r.state == 4 ? "default" : "ghost";
                         tooltip: (r.state == 0 || r.state == 4 ? "Go live on " : "End the stream on ") + r.name;
                         clicked => { root.toggle(i); }
+                    }
+                }
+            }
+            // Stream info: shared by every page of the setup, on every canvas.
+            if root.info.length > 0: Rectangle { height: 1px; background: Theme.border; }
+            if root.info.length > 0: VerticalLayout {
+                spacing: 2px;
+                Text { text: "Stream info"; color: Theme.text; font-size: Theme.font-m; font-weight: 700; }
+                Text {
+                    text: "Shown on this setup's pages, on every canvas";
+                    color: Theme.text-faint;
+                    font-size: Theme.font-xs;
+                    wrap: word-wrap;
+                }
+            }
+            for f in root.info: HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: f.label;
+                    width: 96px;
+                    color: Theme.text-muted;
+                    font-size: Theme.font-s;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                if f.kind != 2: TextField {
+                    text: f.value;
+                    label: f.label;
+                    input-type: f.kind == 1 ? InputType.decimal : InputType.text;
+                    edited(t) => { root.set-info(f.key, t); }
+                }
+                if f.kind == 2: HorizontalLayout {
+                    spacing: 6px;
+                    horizontal-stretch: 1;
+                    Text {
+                        text: f.running ? f.value : "Off";
+                        min-width: 48px;
+                        color: f.running ? Theme.text : Theme.text-faint;
+                        font-size: Theme.font-m;
+                        font-weight: f.running ? 700 : 400;
+                        vertical-alignment: center;
+                        accessible-role: text;
+                        accessible-label: f.label + (f.running ? ": " + f.value + " left" : ": not running");
+                    }
+                    spec := TextField {
+                        placeholder: "5 or 21:00";
+                        label: "Minutes, or a time to count to, for " + f.label;
+                        accepted(t) => { root.start-countdown(f.key, t); self.text = ""; }
+                    }
+                    Button {
+                        text: "Start";
+                        tooltip: "Count down the minutes typed (5 when empty), or to the time typed (21:00)";
+                        clicked => { root.start-countdown(f.key, spec.text); spec.text = ""; }
+                    }
+                    if f.running: Button {
+                        text: "Stop";
+                        kind: "ghost";
+                        clicked => { root.stop-countdown(f.key); }
                     }
                 }
             }

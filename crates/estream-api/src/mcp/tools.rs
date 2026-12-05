@@ -271,6 +271,68 @@ const TOOLS: &[Tool] = &[
         read_only: false,
         destructive: true,
     },
+    Tool {
+        name: "get_stream_info",
+        title: "Get stream info",
+        description: "The open setup's stream info: the shared values its scene pages and text \n            sources show (tonight's game, next stream, countdowns), with each countdown's time \n            left.",
+        params: none,
+        read_only: true,
+        destructive: false,
+    },
+    Tool {
+        name: "set_stream_info",
+        title: "Set stream info",
+        description: "Sets a stream info value (e.g. game = Apex Legends). Every page and text source \n            of the setup that shows it updates at once, on every canvas.",
+        params: || {
+            (
+                json!({
+                    "name": { "type": "string", "description": "e.g. game, next_stream" },
+                    "value": { "type": "string" },
+                }),
+                &["name", "value"],
+            )
+        },
+        read_only: false,
+        destructive: false,
+    },
+    Tool {
+        name: "start_countdown",
+        title: "Start countdown",
+        description: "Starts a stream info countdown for some minutes, or to a local clock time. \n            Pages on every canvas show the same time left.",
+        params: || {
+            (
+                json!({
+                    "name": { "type": "string", "description": "The countdown's name, e.g. start or brb." },
+                    "minutes": { "type": "number", "description": "Minutes to count down (5 when neither is given)." },
+                    "until": { "type": "string", "description": "A local time to count to, 24-hour, e.g. 21:00." },
+                }),
+                &["name"],
+            )
+        },
+        read_only: false,
+        destructive: false,
+    },
+    Tool {
+        name: "stop_countdown",
+        title: "Stop countdown",
+        description: "Stops a stream info countdown.",
+        params: || (json!({ "name": { "type": "string" } }), &["name"]),
+        read_only: false,
+        destructive: false,
+    },
+    Tool {
+        name: "reload_browser_source",
+        title: "Reload web page",
+        description: "Reloads a web page (browser) source, e.g. after its files changed.",
+        params: || {
+            (
+                json!({ "source": { "type": "string", "description": "Name of a browser source." } }),
+                &["source"],
+            )
+        },
+        read_only: false,
+        destructive: false,
+    },
 ];
 
 /// The `tools/list` entries.
@@ -865,6 +927,25 @@ pub fn call(studio: &mut dyn Studio, name: &str, args: &Value, allow_outputs: bo
         "start_streaming" | "stop_streaming" if !allow_outputs => Err(ALLOW_OUTPUTS_HINT.into()),
         "start_streaming" => set_output(studio, Output::Stream, true, "The stream"),
         "stop_streaming" => set_output(studio, Output::Stream, false, "The stream"),
+        "get_stream_info" => Ok(crate::stream_info::list(&engine(studio)?.snapshot())),
+        "set_stream_info" => {
+            crate::stream_info::set(studio, arg_str(args, "name")?, arg_str(args, "value")?)
+                .and_then(ok)
+        }
+        "start_countdown" => {
+            let minutes = args.get("minutes").and_then(Value::as_f64);
+            crate::stream_info::start(
+                studio,
+                arg_str(args, "name")?,
+                minutes,
+                opt_str(args, "until"),
+            )
+            .and_then(ok)
+        }
+        "stop_countdown" => crate::stream_info::stop(studio, arg_str(args, "name")?).and_then(ok),
+        "reload_browser_source" => {
+            crate::stream_info::reload(studio, arg_str(args, "source")?).and_then(ok)
+        }
         other => Err(format!("Clutch has no tool named “{other}”")),
     }
 }

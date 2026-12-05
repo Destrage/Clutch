@@ -665,6 +665,34 @@ pub fn handle(
                     studio.stop_pads();
                     json!({})
                 }
+                "GetStreamInfo" => {
+                    let p = engine(studio)?.snapshot();
+                    crate::stream_info::list(&p)
+                }
+                "SetStreamInfo" => {
+                    let d = Args(&data);
+                    let message = crate::stream_info::set(studio, d.str("name")?, d.str("value")?)
+                        .map_err(not_found)?;
+                    json!({ "message": message })
+                }
+                "StartCountdown" => {
+                    let d = Args(&data);
+                    let minutes = data.get("minutes").and_then(Value::as_f64);
+                    let until = data.get("until").and_then(Value::as_str);
+                    let message = crate::stream_info::start(studio, d.str("name")?, minutes, until)
+                        .map_err(not_found)?;
+                    json!({ "message": message })
+                }
+                "StopCountdown" => {
+                    let message = crate::stream_info::stop(studio, Args(&data).str("name")?)
+                        .map_err(not_found)?;
+                    json!({ "message": message })
+                }
+                "ReloadBrowserSource" => {
+                    let message = crate::stream_info::reload(studio, Args(&data).str("source")?)
+                        .map_err(not_found)?;
+                    json!({ "message": message })
+                }
                 other => {
                     return Err(RequestError::new(
                         st::UNKNOWN_REQUEST_TYPE,

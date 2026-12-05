@@ -550,3 +550,46 @@ fn soundboard_hotkeys_and_steps_play_pads() {
     s.runner.run(&mut s.host, macro_id, now);
     assert_eq!(s.host.pads, [id.to_string(), "stop".to_owned()]);
 }
+
+#[test]
+fn countdown_finished_fires_and_info_steps_change_stream_info() {
+    use estream_project::InfoValue;
+    let mut s = setup();
+    s.host
+        .engine
+        .execute(Command::SetInfo {
+            key: "round".into(),
+            value: Some(InfoValue::Number { value: 1.0 }),
+        })
+        .unwrap();
+    s.set(vec![mac(
+        "Go live",
+        vec![Trigger::CountdownFinished {
+            key: "start".into(),
+        }],
+        vec![
+            Step::SetInfo {
+                key: "game".into(),
+                value: "Apex".into(),
+            },
+            Step::SetInfo {
+                key: "round".into(),
+                value: "2".into(),
+            },
+            Step::StopCountdown { key: "brb".into() },
+            Step::Action { id: "done".into() },
+        ],
+    )]);
+    s.tick(0);
+    s.runner.countdown_finished("other", s.t0);
+    s.tick(1);
+    assert!(s.host.actions.is_empty());
+    s.runner.countdown_finished("start", s.t0);
+    s.tick(2);
+    assert_eq!(s.host.actions, ["done"]);
+    let p = s.host.engine.snapshot();
+    assert_eq!(p.info["game"], InfoValue::text("Apex"));
+    // A value that holds a number stays a number.
+    assert_eq!(p.info["round"], InfoValue::Number { value: 2.0 });
+    assert_eq!(p.info["brb"], InfoValue::stopped());
+}

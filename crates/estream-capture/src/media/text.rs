@@ -2,6 +2,7 @@
 //! color emoji), rasterized on a worker thread with outline, shadow and
 //! gradient, and optionally read from a file that is watched for changes.
 
+use super::text_vars;
 use super::upload::{CpuTexture, Pixels};
 use cosmic_text::{Align, Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, SwashCache};
 use estream_core::{Rgba8, Timestamp};
@@ -273,7 +274,8 @@ pub fn render(settings: &TextSettings, text: &str) -> Pixels {
     out
 }
 
-/// Worker: renders on settings changes and when the watched file changes.
+/// Worker: renders on settings changes, when the watched file changes, and when the text's
+/// placeholders show something new (checked a few times a second, only for text with them).
 fn spawn_renderer() -> (Sender<TextSettings>, Receiver<Result<Pixels, String>>) {
     let (settings_tx, settings_rx) = channel::<TextSettings>();
     let (out_tx, out_rx) = channel();
@@ -282,9 +284,15 @@ fn spawn_renderer() -> (Sender<TextSettings>, Receiver<Result<Pixels, String>>) 
         .spawn(move || {
             let mut settings: Option<TextSettings> = None;
             let mut file_stamp: Option<SystemTime> = None;
+            // The text as typed or read, and as last rendered (placeholders filled).
+            let mut raw: Option<Result<String, String>> = None;
+            let mut shown: Option<Result<String, String>> = None;
             loop {
-                let mut dirty = false;
-                match settings_rx.recv_timeout(Duration::from_millis(300)) {
+                let live = raw
+                    .as_ref()
+                    .is_some_and(|r| r.as_ref().is_ok_and(|t| text_vars::has_placeholders(t)));
+                let wait = Duration::from_millis(if live { 100 } else { 300 });
+                match settings_rx.recv_timeout(wait) {
                     Ok(new) => {
                         // Coalesce bursts (e.g. typing) into one render.
                         let mut latest = new;
@@ -293,32 +301,32 @@ fn spawn_renderer() -> (Sender<TextSettings>, Receiver<Result<Pixels, String>>) 
                         }
                         settings = Some(latest);
                         file_stamp = None;
-                        dirty = true;
+                        raw = None;
+                        shown = None;
                     }
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                     Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
                 }
                 let Some(s) = &settings else { continue };
-                let text = if s.from_file {
+                if s.from_file {
                     let stamp = std::fs::metadata(&s.file).and_then(|m| m.modified()).ok();
-                    if stamp != file_stamp {
+                    if stamp != file_stamp || raw.is_none() {
                         file_stamp = stamp;
-                        dirty = true;
+                        raw = Some(match std::fs::read_to_string(&s.file) {
+                            Ok(t) => Ok(t.trim_end_matches(['\r', '\n']).to_owned()),
+                            Err(e) => Err(format!("Can't read {}: {e}", s.file)),
+                        });
                     }
-                    if !dirty {
-                        continue;
-                    }
-                    match std::fs::read_to_string(&s.file) {
-                        Ok(t) => Ok(t.trim_end_matches(['\r', '\n']).to_owned()),
-                        Err(e) => Err(format!("Can't read {}: {e}", s.file)),
-                    }
-                } else {
-                    if !dirty {
-                        continue;
-                    }
-                    Ok(s.text.clone())
-                };
-                let result = text.map(|t| render(s, &t));
+                } else if raw.is_none() {
+                    raw = Some(Ok(s.text.clone()));
+                }
+                let Some(text) = &raw else { continue };
+                let now = text.clone().map(|t| text_vars::fill(&t));
+                if shown.as_ref() == Some(&now) {
+                    continue;
+                }
+                shown = Some(now.clone());
+                let result = now.map(|t| render(s, &t));
                 if out_tx.send(result).is_err() {
                     return;
                 }

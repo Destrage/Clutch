@@ -219,6 +219,24 @@ impl Runner {
         }
     }
 
+    /// Fires the macros waiting for stream info countdown `key` to finish.
+    pub fn countdown_finished(&mut self, key: &str, now: Instant) {
+        let ids: Vec<MacroId> = self
+            .automation
+            .macros
+            .iter()
+            .filter(|m| {
+                m.triggers
+                    .iter()
+                    .any(|t| matches!(t, Trigger::CountdownFinished { key: k } if k.trim() == key))
+            })
+            .map(|m| m.id)
+            .collect();
+        for id in ids {
+            self.start(id, now, false);
+        }
+    }
+
     pub fn tick(&mut self, host: &mut dyn Host, now: Instant) {
         self.sync(host, now);
         self.collect_triggers(host, now);
@@ -600,6 +618,38 @@ pub fn execute(host: &mut dyn Host, step: &Step) -> Result<(), String> {
             Ok(())
         }
         Step::Wait { .. } => Ok(()),
+        Step::SetInfo { key, value } => {
+            let p = host
+                .engine()
+                .ok_or("no scene collection is open")?
+                .snapshot();
+            let value = match p.info.get(key.trim()) {
+                Some(estream_project::InfoValue::Number { .. }) => {
+                    estream_project::InfoValue::Number {
+                        value: value.trim().replace(',', ".").parse().map_err(|_| {
+                            format!("“{key}” holds a number, and “{value}” isn't one")
+                        })?,
+                    }
+                }
+                _ => estream_project::InfoValue::text(value.clone()),
+            };
+            engine_cmd(
+                host,
+                Command::SetInfo {
+                    key: key.trim().to_owned(),
+                    value: Some(value),
+                },
+            )
+        }
+        Step::StartCountdown { key, spec } => host.start_countdown(key.trim(), spec),
+        Step::StopCountdown { key } => engine_cmd(
+            host,
+            Command::SetInfo {
+                key: key.trim().to_owned(),
+                value: Some(estream_project::InfoValue::stopped()),
+            },
+        ),
+        Step::ReloadSource { source } => host.reload_source(*source),
     }
 }
 
@@ -629,6 +679,7 @@ pub fn trigger_summary(m: &Macro, project: &Project) -> String {
                 Some(g) => format!("On {} in {g}", event.label().to_lowercase()),
                 None => format!("On {}", event.label().to_lowercase()),
             },
+            Trigger::CountdownFinished { key } => format!("When countdown “{key}” ends"),
         })
         .collect();
     if parts.is_empty() {
