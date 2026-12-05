@@ -720,18 +720,17 @@ export component InspectorPanel inherits Panel {
                             Button { text: "Refresh"; icon: Icons.refresh; has-icon: true; tooltip: "Reload the page"; clicked => { root.browser-reload(); } }
                         }
                     }
-                    if root.browser-inputs: HorizontalLayout {
-                        spacing: 8px;
+                    // Stacked: beside a wrapping note the button got squeezed and clipped.
+                    if root.browser-inputs: VerticalLayout {
+                        spacing: 6px;
                         Text {
                             text: "Its inputs can take their values from stream variables of the same names.";
                             color: Theme.text-muted;
                             font-size: Theme.font-xs;
-                            vertical-alignment: center;
-                            horizontal-stretch: 1;
                             wrap: word-wrap;
                         }
-                        VerticalLayout {
-                            alignment: center;
+                        HorizontalLayout {
+                            alignment: start;
                             Button {
                                 text: "Connect to variables";
                                 icon: Icons.link;

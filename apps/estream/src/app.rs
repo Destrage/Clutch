@@ -3110,7 +3110,7 @@ impl App {
             "close" => self.obs_import = None,
             "import" => self.run_obs_import(),
             "file" => {
-                let Some(path) = rfd::FileDialog::new()
+                let Some(path) = crate::file_dialog::new()
                     .set_title("Choose an OBS scene collection")
                     .add_filter("Scene collection", &["json"])
                     .pick_file()
@@ -4755,7 +4755,7 @@ impl App {
                         .and_then(|i| v.options.get(i))
                         .map(|o| Value::String(o.clone())),
                     "browse" => {
-                        let mut dialog = rfd::FileDialog::new().set_title("Choose a file");
+                        let mut dialog = crate::file_dialog::new().set_title("Choose a file");
                         let ext = v.filter.extensions();
                         if !ext.is_empty() {
                             dialog = dialog.add_filter("Supported files", ext);
@@ -6590,7 +6590,7 @@ impl App {
     /// Picks a stinger video and makes it the transition (switching halfway by default).
     fn choose_stinger(&mut self) {
         use estream_project::{Transition, TransitionKind as K};
-        let Some(path) = rfd::FileDialog::new()
+        let Some(path) = crate::file_dialog::new()
             .set_title("Stinger video (with transparency)")
             .add_filter("Video", estream_media::player::VIDEO_EXTENSIONS)
             .pick_file()
@@ -9328,7 +9328,7 @@ impl App {
         use estream_clips::Integration;
         use estream_clips::integrations::gsi;
         if field == "clip-folder-browse" {
-            let Some(folder) = rfd::FileDialog::new()
+            let Some(folder) = crate::file_dialog::new()
                 .set_title("Clips folder")
                 .set_directory(self.settings.clips.folder(&self.settings.recording))
                 .pick_folder()
@@ -10319,7 +10319,7 @@ impl App {
                 };
                 match field {
                     "event-sound-pick" => {
-                        let Some(path) = rfd::FileDialog::new()
+                        let Some(path) = crate::file_dialog::new()
                             .set_title(format!("Sound for {}", kind.label()))
                             .add_filter("Sound", &["wav", "ogg", "mp3", "flac", "m4a"])
                             .pick_file()
@@ -10513,7 +10513,7 @@ impl App {
     }
 
     pub fn settings_browse(&mut self) {
-        if let Some(folder) = rfd::FileDialog::new()
+        if let Some(folder) = crate::file_dialog::new()
             .set_title("Recording folder")
             .set_directory(&self.settings.recording.folder)
             .pick_folder()
@@ -12483,7 +12483,7 @@ impl App {
         let Some(file) = estream_gpu::filter::kind(&def.kind).and_then(|k| k.file) else {
             return;
         };
-        let Some(path) = rfd::FileDialog::new()
+        let Some(path) = crate::file_dialog::new()
             .set_title(file.label)
             .add_filter(file.label, file.extensions)
             .pick_file()
@@ -13107,7 +13107,7 @@ impl App {
             _ => return,
         };
         let filters: Vec<&str> = filters.iter().map(String::as_str).collect();
-        let mut dialog = rfd::FileDialog::new().set_title("Choose a file");
+        let mut dialog = crate::file_dialog::new().set_title("Choose a file");
         if !filters.is_empty() {
             dialog = dialog.add_filter("Supported files", &filters);
         }

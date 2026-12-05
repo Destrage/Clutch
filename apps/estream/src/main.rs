@@ -9,6 +9,7 @@ mod chat;
 mod clips;
 mod emotes;
 mod encoder_probe;
+mod file_dialog;
 mod golive;
 mod http;
 mod interact;

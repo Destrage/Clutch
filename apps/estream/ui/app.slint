@@ -788,6 +788,10 @@ export component AppWindow inherits Window {
                         act(k, id, v) => {
                             root.var-act(k, id, v);
                             if (k == "hide") { root.variables-open = false; main-keys.focus(); }
+                            // Once a change is made, Ctrl+Z undoes it rather than the text field's typing.
+                            if (k == "apply" || k == "revert" || k == "start" || k == "stop" || k == "remove" || k == "move") {
+                                main-keys.focus();
+                            }
                         }
                     }
                     // The full mixer, on demand (bottom right).
