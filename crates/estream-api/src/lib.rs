@@ -9,6 +9,7 @@ pub mod handlers;
 pub mod mcp;
 pub mod protocol;
 pub mod server;
+pub mod stream_info;
 pub mod studio;
 pub mod views;
 

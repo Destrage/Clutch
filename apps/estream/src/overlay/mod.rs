@@ -8,7 +8,9 @@
 //! when it changes, then `alert`s, the kept chat lines and new ones, or soundboard effects).
 
 pub mod alerts;
+pub mod audio;
 pub mod chat;
+pub mod live;
 pub mod soundboard;
 
 use serde_json::Value;
@@ -40,6 +42,85 @@ pub fn page_url(page: &str, source: &str) -> String {
     }
 }
 
+/// Local pages served by the server: the page file per source id. The page's folder is served
+/// with it.
+static PAGES: RwLock<Option<HashMap<String, PathBuf>>> = RwLock::new(None);
+
+/// Serves the local page `file` of browser source `source` and returns its address
+/// (`/p/<token>/<source>/<file name>`), or `None` when the server isn't running. The token is
+/// in the path so the page's relative links carry it.
+pub fn serve_page(file: &Path, source: &str) -> Option<String> {
+    let (base, token) = BASE.read().ok()?.clone()?;
+    let name = file.file_name()?.to_str()?;
+    PAGES
+        .write()
+        .ok()?
+        .get_or_insert_with(HashMap::new)
+        .insert(source.to_owned(), file.to_path_buf());
+    Some(format!("{base}/p/{token}/{source}/{}", encode_path(name)))
+}
+
+/// Percent-encodes a path segment (keeps letters, digits and `-._~`).
+fn encode_path(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// Undoes percent-encoding; `None` for broken escapes or text that isn't UTF-8.
+fn decode_path(s: &str) -> Option<String> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// The file `rest` asks for inside `page`'s folder, or `None` when it would leave the folder
+/// (`..`, an absolute path, or a link that leads outside).
+fn page_file(page: &Path, rest: &str) -> Option<PathBuf> {
+    use std::path::Component;
+    let root = page.parent()?.canonicalize().ok()?;
+    let rest = decode_path(rest)?;
+    let rest = rest.trim_start_matches('/');
+    if rest.is_empty() {
+        return Some(page.to_path_buf());
+    }
+    let rel = Path::new(rest);
+    if rest.contains('\\') || rel.components().any(|c| !matches!(c, Component::Normal(_))) {
+        return None;
+    }
+    let full = root.join(rel).canonicalize().ok()?;
+    full.starts_with(&root).then_some(full)
+}
+
+/// Forgets the local pages of sources other than `keep`.
+pub fn retain_pages(keep: &[String]) {
+    if let Ok(mut p) = PAGES.write()
+        && let Some(p) = p.as_mut()
+    {
+        p.retain(|s, _| keep.contains(s));
+    }
+}
+
+/// The page script: `Clutch.on(...)` for fields and live state (see `clutch.js`).
+const CLUTCH_JS: &str = include_str!("clutch.js");
+
 /// A new random token.
 pub fn new_token() -> String {
     estream_clips::integrations::gsi::new_token()
@@ -59,6 +140,9 @@ struct Shared {
     /// The latest messages per source, replayed to pages that connect (see `send_kept`).
     backlog: Mutex<HashMap<String, std::collections::VecDeque<String>>>,
     clients: Mutex<Vec<Client>>,
+    /// The latest state messages (`info`, `air`, `outputs`) by (source, type); source "" is
+    /// every page. Pages get them as they connect.
+    states: Mutex<HashMap<(String, String), String>>,
 }
 
 pub struct OverlayServer {
@@ -123,6 +207,35 @@ impl OverlayServer {
         }
     }
 
+    /// Sets the setup's stream info, sending it to every page when it changed.
+    pub fn set_info(&self, info: &Value) {
+        self.set_state(None, "info", info);
+    }
+
+    /// Sets a state message (`{ "type": kind, kind: value }`) of `source`'s pages, or of every
+    /// page, sending it when it changed. Pages that connect later get the latest one.
+    pub fn set_state(&self, source: Option<&str>, kind: &str, value: &Value) {
+        let msg = serde_json::json!({ "type": kind, kind: value }).to_string();
+        let key = (source.unwrap_or_default().to_owned(), kind.to_owned());
+        let changed = self.shared.states.lock().is_ok_and(|mut s| {
+            let changed = s.get(&key) != Some(&msg);
+            if changed {
+                s.insert(key, msg.clone());
+            }
+            changed
+        });
+        if changed {
+            self.send(source, &msg);
+        }
+    }
+
+    /// Forgets the state messages of pages other than `keep` (shared ones stay).
+    pub fn retain_states(&self, keep: &[String]) {
+        if let Ok(mut s) = self.shared.states.lock() {
+            s.retain(|(source, _), _| source.is_empty() || keep.contains(source));
+        }
+    }
+
     /// Forgets sources that are gone.
     pub fn retain_sources(&self, keep: &[String]) {
         if let Ok(mut c) = self.shared.configs.lock() {
@@ -154,9 +267,30 @@ impl OverlayServer {
             .is_ok_and(|c| c.iter().any(|c| c.source == source))
     }
 
+    /// A handle that sends to pages from another thread.
+    pub fn sender(&self) -> PageSender {
+        PageSender(self.shared.clone())
+    }
+
     /// Sends a message to the pages of `source`, or to every page.
     pub fn send(&self, source: Option<&str>, message: &str) {
-        if let Ok(mut clients) = self.shared.clients.lock() {
+        self.shared.send(source, message);
+    }
+}
+
+/// Sends messages to pages (from any thread).
+#[derive(Clone)]
+pub struct PageSender(Arc<Shared>);
+
+impl PageSender {
+    pub fn send(&self, source: Option<&str>, message: &str) {
+        self.0.send(source, message);
+    }
+}
+
+impl Shared {
+    fn send(&self, source: Option<&str>, message: &str) {
+        if let Ok(mut clients) = self.clients.lock() {
             clients.retain(|c| {
                 if source.is_some_and(|s| s != c.source) {
                     return true;
@@ -261,6 +395,18 @@ fn handle(mut stream: TcpStream, shared: &Shared, token: &str) -> std::io::Resul
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     let req = read_request(&stream)?;
+    // The page script holds nothing private, so pages can load it from `/clutch.js`.
+    if req.path == "/clutch.js" {
+        return respond(
+            &mut stream,
+            "200 OK",
+            "text/javascript; charset=utf-8",
+            CLUTCH_JS.as_bytes(),
+        );
+    }
+    if let Some(rest) = req.path.strip_prefix("/p/") {
+        return serve_local_page(&mut stream, &req, rest, token);
+    }
     if !req.query.get("t").is_some_and(|t| same(t, token)) {
         return respond(&mut stream, "403 Forbidden", "text/plain", b"forbidden");
     }
@@ -297,6 +443,30 @@ fn handle(mut stream: TcpStream, shared: &Shared, token: &str) -> std::io::Resul
     }
 }
 
+/// `/p/<token>/<source>/<path>`: a file of a local page's folder.
+fn serve_local_page(
+    stream: &mut TcpStream,
+    req: &Request,
+    rest: &str,
+    token: &str,
+) -> std::io::Result<()> {
+    let mut parts = rest.splitn(3, '/');
+    let (Some(t), Some(source)) = (parts.next(), parts.next()) else {
+        return respond(stream, "404 Not Found", "text/plain", b"not found");
+    };
+    if !same(t, token) {
+        return respond(stream, "403 Forbidden", "text/plain", b"forbidden");
+    }
+    let page = PAGES
+        .read()
+        .ok()
+        .and_then(|p| p.as_ref()?.get(source).cloned());
+    match page.and_then(|page| page_file(&page, parts.next().unwrap_or(""))) {
+        Some(file) if file.is_file() => serve_file(stream, &file, req.headers.get("range")),
+        _ => respond(stream, "404 Not Found", "text/plain", b"not found"),
+    }
+}
+
 fn content_type(path: &Path) -> &'static str {
     match path
         .extension()
@@ -304,6 +474,17 @@ fn content_type(path: &Path) -> &'static str {
         .map(str::to_ascii_lowercase)
         .as_deref()
     {
+        Some("html" | "htm") => "text/html; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("js" | "mjs") => "text/javascript; charset=utf-8",
+        Some("json") => "application/json",
+        Some("txt") => "text/plain; charset=utf-8",
+        Some("svg") => "image/svg+xml",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("mov") => "video/quicktime",
+        Some("woff") => "font/woff",
+        Some("flac") => "audio/flac",
+        Some("m4a") => "audio/mp4",
         Some("webm") => "video/webm",
         Some("mp4") => "video/mp4",
         Some("webp") => "image/webp",
@@ -384,6 +565,19 @@ fn websocket(mut stream: TcpStream, req: &Request, shared: &Shared) -> std::io::
     if let Some(config) = config {
         let _ = tx.send(serde_json::json!({ "type": "config", "config": config }).to_string());
     }
+    let states: Vec<String> = shared
+        .states
+        .lock()
+        .map(|s| {
+            s.iter()
+                .filter(|((src, _), _)| src.is_empty() || *src == source)
+                .map(|(_, m)| m.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    for message in states {
+        let _ = tx.send(message);
+    }
     let kept = shared
         .backlog
         .lock()
@@ -452,6 +646,62 @@ mod tests {
         let by_path = format!("/asset/{}?t=secret", file.display());
         assert!(get(port, &by_path, "").starts_with("HTTP/1.1 404"));
         let _ = std::fs::remove_file(&file);
+    }
+
+    #[test]
+    fn local_pages_serve_their_folder_only() {
+        let base = std::env::temp_dir().join(format!("clutch-page-{}", std::process::id()));
+        let dir = base.join("my page");
+        std::fs::create_dir_all(dir.join("assets")).unwrap();
+        std::fs::write(dir.join("index.html"), "<p>hi</p>").unwrap();
+        std::fs::write(dir.join("style.css"), "p{}").unwrap();
+        std::fs::write(dir.join("assets").join("a b.txt"), "spaced").unwrap();
+        std::fs::write(base.join("secret.txt"), "nope").unwrap();
+        // Registered as `serve_page` does (its address depends on the running server).
+        PAGES
+            .write()
+            .unwrap()
+            .get_or_insert_with(HashMap::new)
+            .insert("pg1".into(), dir.join("index.html"));
+        let server = OverlayServer::start(0, "tok").unwrap();
+        let port = server.port();
+        let page = get(port, "/p/tok/pg1/index.html", "");
+        assert!(
+            page.starts_with("HTTP/1.1 200") && page.contains("text/html"),
+            "{page}"
+        );
+        assert!(get(port, "/p/tok/pg1/", "").ends_with("<p>hi</p>"));
+        let css = get(port, "/p/tok/pg1/style.css", "");
+        assert!(css.contains("text/css") && css.ends_with("p{}"), "{css}");
+        assert!(get(port, "/p/tok/pg1/assets/a%20b.txt", "").ends_with("spaced"));
+        assert!(get(port, "/p/bad/pg1/index.html", "").starts_with("HTTP/1.1 403"));
+        assert!(get(port, "/p/tok/other/index.html", "").starts_with("HTTP/1.1 404"));
+        for escape in [
+            "/p/tok/pg1/../secret.txt",
+            "/p/tok/pg1/%2e%2e/secret.txt",
+            "/p/tok/pg1/assets/..%2f..%2fsecret.txt",
+            "/p/tok/pg1/..%5csecret.txt",
+            "/p/tok/pg1/C:%5cWindows%5cwin.ini",
+        ] {
+            let r = get(port, escape, "");
+            assert!(r.starts_with("HTTP/1.1 404"), "{escape}: {r}");
+        }
+        // The page script needs no token.
+        assert!(get(port, "/clutch.js", "").contains("window.Clutch"));
+        retain_pages(&[]);
+        assert!(get(port, "/p/tok/pg1/index.html", "").starts_with("HTTP/1.1 404"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn page_paths_round_trip() {
+        assert_eq!(encode_path("my page.html"), "my%20page.html");
+        assert_eq!(
+            decode_path("my%20page.html").as_deref(),
+            Some("my page.html")
+        );
+        assert_eq!(decode_path("%zz"), None);
+        assert_eq!(decode_path("%2"), None);
     }
 
     #[test]

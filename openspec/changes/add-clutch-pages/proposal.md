@@ -19,9 +19,10 @@ overlay server and turns their settings into Inspector fields. This change opens
 the user's own pages.
 
 ## What Changes
-- **Page folders.** A browser source can show a page folder instead of a URL: an `index.html`
-  plus its files. Clutch serves the folder from the overlay server over `http://127.0.0.1`, so
-  Web Audio and `fetch()` work as on any website. Pages outside Clutch keep working unchanged.
+- **Pages served by Clutch.** A browser source showing a local HTML file can have Clutch serve
+  it, with the files in its folder, from the overlay server over `http://127.0.0.1` ("Serve
+  through Clutch", on by itself when the folder has a `clutch.json`). Web Audio and `fetch()`
+  then work as on any website. Other pages keep working unchanged.
 - **Fields defined by the page.** A `clutch.json` in the folder lists the page's fields (text,
   number, on/off, color, image, choice, list, date and time, countdown). The Inspector shows
   them like the Alerts settings. Changes reach the page at once, without a reload.
@@ -53,15 +54,16 @@ the user's own pages.
 - Affected specs: browser-source, automation, remote-api, video-sources.
 - Affected code:
   - `apps/estream/src/overlay/mod.rs`: `/p/<token>/<source>/...` folder route, `/clutch.js`,
-    new push messages.
-  - New `apps/estream/src/overlay/pages.rs`: `clutch.json` parsing to a `PropertySchema`,
-    field values to `config`.
-  - `crates/estream-capture/src/media/browser.rs`: page-folder setting, off-air frame rate,
-    reload on show.
+    state messages; `overlay/live.rs` (on air) and `overlay/audio.rs` (sound analysis).
+  - New `crates/estream-capture/src/media/page_fields.rs`: `clutch.json` to Inspector settings
+    and field values; `text_vars.rs`: text placeholders.
+  - `crates/estream-capture/src/media/browser.rs`: "Serve through Clutch", off-air frame rate
+    cap, reload on show.
   - `crates/estream-project`: `Project.info` (shared values) with serde defaults.
-  - `crates/estream-engine`: `SetInfo`, `StartCountdown`, `ReloadSource` commands; on-air
-    events per item.
-  - `crates/estream-audio`: optional spectrum tap (worker thread, never on the audio thread).
+  - `crates/estream-engine`: the `SetInfo` command (countdowns are info values with an end
+    time, so starting and stopping one is `SetInfo` too).
+  - Sound analysis: a mixer sink copies into a lock-free ring; a worker thread analyses it
+    (nothing on the audio thread beyond the copy).
   - `crates/estream-automation`: Start countdown step, Countdown finished trigger.
   - `crates/estream-api`: requests and MCP tools for info, countdowns and reload.
   - `crates/estream-capture/src/media/text.rs`: placeholder substitution.

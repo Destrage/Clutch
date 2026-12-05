@@ -1,12 +1,13 @@
 ## ADDED Requirements
 
-### Requirement: Page Folders
-A browser source SHALL be able to show a page folder: an `index.html` and its files, served by
-Clutch over a loopback `http` address that needs the install's token. Only files inside the
+### Requirement: Pages Served by Clutch
+A browser source showing a local HTML file SHALL be able to have Clutch serve it and the files
+in its folder over a loopback `http` address that needs the install's token. This SHALL be on
+when the user turns it on, or when the folder holds a `clutch.json`. Only files inside the
 folder SHALL be served. Relative links in the page SHALL resolve within the folder.
 
 #### Scenario: Page with its own files
-- **WHEN** the user picks a folder whose `index.html` links `style.css` and `assets/logo.png`
+- **WHEN** the user picks a local page that links `style.css` and `assets/logo.png`, with Serve through Clutch on
 - **THEN** the page shows with its style and logo
 
 #### Scenario: Path outside the folder
@@ -14,7 +15,7 @@ folder SHALL be served. Relative links in the page SHALL resolve within the fold
 - **THEN** the server answers 404 and serves nothing outside the folder
 
 #### Scenario: Audio analysis in a page
-- **WHEN** a page folder plays its own music file through Web Audio and reads its frequency data
+- **WHEN** a page Clutch serves plays its own music file through Web Audio and reads its frequency data
 - **THEN** the data follows the music instead of being silent
 
 ### Requirement: Page Fields
@@ -74,13 +75,13 @@ canvas mix at about 30 times a second. Audio data SHALL only be produced while a
 - **THEN** the page receives silent bands
 
 ### Requirement: Off-Air Pages
-A browser source SHALL offer "Slow down when off air", on by default for page folders: while
-its item is off air the page renders at 1 frame per second, and at its set rate again as soon
-as it is on air. It SHALL also offer "Reload when shown", which reloads the page each time its
+A browser source SHALL offer "Slow down when off air", on by default for pages Clutch serves:
+while no canvas shows it (after the scene transition) the page renders at 1 frame per second,
+and at its set rate again as soon as it is on air or in the Preview. It SHALL also offer "Reload when shown", which reloads the page each time its
 item goes on air.
 
 #### Scenario: Off air
-- **WHEN** a page folder's scene is not on air on any canvas
+- **WHEN** the scene of a page Clutch serves is not on air on any canvas
 - **THEN** the page renders at 1 frame per second
 
 #### Scenario: Back on air

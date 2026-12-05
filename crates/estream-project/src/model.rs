@@ -22,6 +22,9 @@ pub struct Project {
     /// Soundboard pads and pages.
     #[serde(default, skip_serializing_if = "crate::Soundboard::is_empty")]
     pub soundboard: crate::Soundboard,
+    /// Stream info shared by the setup's pages and text sources.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub info: crate::Info,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -415,6 +418,7 @@ impl Project {
             transition: crate::Transition::default(),
             automation: crate::Automation::default(),
             soundboard: crate::Soundboard::default(),
+            info: crate::Info::new(),
         }
     }
 

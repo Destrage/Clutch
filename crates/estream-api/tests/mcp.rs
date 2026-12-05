@@ -20,6 +20,7 @@ struct FakeStudio {
     markers: usize,
     played: Vec<String>,
     stops: usize,
+    reloaded: Vec<SourceId>,
 }
 
 fn index(o: Output) -> usize {
@@ -117,6 +118,26 @@ impl Studio for FakeStudio {
     fn stop_pads(&mut self) {
         self.stops += 1;
     }
+    fn start_countdown(&mut self, key: &str, spec: &str) -> Result<(), String> {
+        let minutes: i64 = spec.parse().map_err(|_| format!("bad spec {spec}"))?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        self.engine
+            .execute(estream_engine::Command::SetInfo {
+                key: key.into(),
+                value: Some(estream_project::InfoValue::ending_at(
+                    now + minutes * 60_000,
+                )),
+            })
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+    fn reload_source(&mut self, source: SourceId) -> Result<(), String> {
+        self.reloaded.push(source);
+        Ok(())
+    }
 }
 
 /// Scenes "Gameplay" (on air: "Box", "Mic", "Overlay") and "BRB"; a source with a secret in
@@ -152,6 +173,7 @@ fn studio() -> FakeStudio {
         markers: 0,
         played: Vec::new(),
         stops: 0,
+        reloaded: Vec::new(),
     }
 }
 
@@ -383,6 +405,11 @@ fn lists_tools_with_safety_annotations() {
         "stop_recording",
         "start_streaming",
         "stop_streaming",
+        "get_stream_info",
+        "set_stream_info",
+        "start_countdown",
+        "stop_countdown",
+        "reload_browser_source",
     ] {
         assert!(names.contains(&expected), "{expected} missing");
     }
@@ -648,4 +675,68 @@ fn read_tools_never_return_secrets() {
     );
     assert!(scene.contains("\"Overlay\""));
     assert!(scene.contains("\"muted\""));
+}
+
+#[test]
+fn stream_info_countdowns_and_page_reloads() {
+    let mut s = studio();
+    let page = SourceDef::new("Starting Soon", "browser", json!({}));
+    let page_id = page.id;
+    s.engine
+        .execute(estream_engine::Command::AddSource {
+            source: page,
+            index: usize::MAX,
+        })
+        .unwrap();
+    let mut mcp = Mcp::start(0, TOKEN.into()).unwrap();
+    let session = connect(&mut mcp, &mut s);
+    let mut call = |s: &mut FakeStudio, name: &str, args: Value| {
+        tool(&mut mcp, s, false, &session, name, args)
+    };
+    let (err, text) = call(
+        &mut s,
+        "set_stream_info",
+        json!({ "name": "game", "value": "Apex" }),
+    );
+    assert!(!err, "{text}");
+    let info = &s.engine.snapshot().info;
+    assert_eq!(info["game"], estream_project::InfoValue::text("Apex"));
+    let (err, text) = call(
+        &mut s,
+        "start_countdown",
+        json!({ "name": "start", "minutes": 5 }),
+    );
+    assert!(!err, "{text}");
+    assert!(text.contains("started"), "{text}");
+    let (err, text) = call(&mut s, "get_stream_info", json!({}));
+    assert!(!err);
+    let v: Value = serde_json::from_str(&text).unwrap();
+    let list = v["stream_info"].as_array().unwrap();
+    let start = list.iter().find(|i| i["name"] == "start").unwrap();
+    assert_eq!(start["type"], "countdown");
+    assert_eq!(start["running"], true);
+    assert!(start["remaining_seconds"].as_f64().unwrap() > 290.0);
+    // A countdown can't be set as text.
+    let (err, _) = call(
+        &mut s,
+        "set_stream_info",
+        json!({ "name": "start", "value": "x" }),
+    );
+    assert!(err);
+    let (err, _) = call(&mut s, "stop_countdown", json!({ "name": "start" }));
+    assert!(!err);
+    assert_eq!(
+        s.engine.snapshot().info["start"],
+        estream_project::InfoValue::stopped()
+    );
+    // Pages reload by name; other names list the pages there are.
+    let (err, _) = call(
+        &mut s,
+        "reload_browser_source",
+        json!({ "source": "starting soon" }),
+    );
+    assert!(!err);
+    assert_eq!(s.reloaded, [page_id]);
+    let (err, text) = call(&mut s, "reload_browser_source", json!({ "source": "Box" }));
+    assert!(err && text.contains("Starting Soon"), "{text}");
 }

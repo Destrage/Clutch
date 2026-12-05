@@ -5,6 +5,7 @@
 //! page after a crash (with back-off), and stops it when no pages are left. Sources never
 //! block: commands go through a channel and page state is read with `try_lock`.
 
+use crate::media::page_fields;
 use crate::media::upload::{CpuTexture, Pixels};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use estream_audio::{AudioSource, BLOCK, Block};
@@ -19,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
@@ -154,7 +155,12 @@ pub enum HelperState {
 }
 
 struct State {
+    /// What each page shows, as sent to the helper (frame rate capped, see `asked`).
     wanted: HashMap<String, PageConfig>,
+    /// Each page's config as its source asked, before a frame rate cap.
+    asked: HashMap<String, PageConfig>,
+    /// Frame rate caps by page (pages that aren't on air).
+    caps: HashMap<String, u32>,
     pages: HashMap<String, PageState>,
     helper: HelperState,
     /// Bumped whenever the helper (re)starts.
@@ -195,6 +201,8 @@ impl BrowserHost {
         let host = Arc::new(Self {
             state: Mutex::new(State {
                 wanted: HashMap::new(),
+                asked: HashMap::new(),
+                caps: HashMap::new(),
                 pages: HashMap::new(),
                 helper: HelperState::Starting,
                 generation: 0,
@@ -245,6 +253,8 @@ impl BrowserHost {
     /// Shows `config` in page `id` (creating it if needed).
     pub fn set_page(&self, id: &str, config: PageConfig) {
         let mut state = self.lock();
+        state.asked.insert(id.to_owned(), config.clone());
+        let config = capped(config, state.caps.get(id).copied());
         let existing = state.wanted.insert(id.to_owned(), config.clone());
         match existing {
             Some(old) if old == config => {}
@@ -258,10 +268,29 @@ impl BrowserHost {
 
     pub fn remove_page(&self, id: &str) {
         let mut state = self.lock();
+        state.asked.remove(id);
         if state.wanted.remove(id).is_some() {
             state.pages.remove(id);
             self.send(&Cmd::Close { id });
             self.wake.notify_all();
+        }
+    }
+
+    /// Caps page `id`'s frame rate (`None` lifts the cap). The page keeps running, so its
+    /// timers and audio go on; the cap stays until lifted, also across `set_page`.
+    pub fn set_rate_cap(&self, id: &str, cap: Option<u32>) {
+        let mut state = self.lock();
+        match cap {
+            Some(c) => state.caps.insert(id.to_owned(), c.max(1)),
+            None => state.caps.remove(id),
+        };
+        let Some(asked) = state.asked.get(id).cloned() else {
+            return;
+        };
+        let config = capped(asked, cap);
+        if state.wanted.get(id) != Some(&config) {
+            state.wanted.insert(id.to_owned(), config.clone());
+            self.send(&Cmd::Update { id, page: &config });
         }
     }
 
@@ -450,6 +479,14 @@ impl BrowserHost {
     }
 }
 
+/// `config` with its frame rate at most `cap`.
+fn capped(mut config: PageConfig, cap: Option<u32>) -> PageConfig {
+    if let Some(cap) = cap {
+        config.fps = config.fps.min(cap.max(1));
+    }
+    config
+}
+
 static HELPER_PID: Mutex<Option<u32>> = Mutex::new(None);
 
 // ---------------------------------------------------------------- settings
@@ -463,6 +500,8 @@ struct BrowserSettings {
     height: u32,
     fps: u32,
     css: String,
+    /// Serve the local file (and its folder) through Clutch instead of opening it from disk.
+    serve: bool,
     #[serde(rename = "_source_id")]
     source_id: String,
 }
@@ -476,6 +515,7 @@ impl Default for BrowserSettings {
             height: 600,
             fps: 30,
             css: DEFAULT_CSS.into(),
+            serve: false,
             source_id: String::new(),
         }
     }
@@ -489,7 +529,8 @@ impl BrowserSettings {
     fn page(&self) -> Option<PageConfig> {
         let url = if !self.file.trim().is_empty() {
             let path = PathBuf::from(self.file.trim());
-            format!("file:///{}", path.to_string_lossy().replace('\\', "/"))
+            self.served(&path)
+                .unwrap_or_else(|| format!("file:///{}", path.to_string_lossy().replace('\\', "/")))
         } else {
             self.url.trim().to_owned()
         };
@@ -502,10 +543,66 @@ impl BrowserSettings {
         })
     }
 
+    /// Whether the local file goes through Clutch: asked for, or the page lists fields.
+    fn serves(&self, path: &Path) -> bool {
+        self.serve || page_fields::manifest_path(path).is_some_and(|m| m.is_file())
+    }
+
+    /// The address Clutch serves the local file at, when it should and the server runs.
+    fn served(&self, path: &Path) -> Option<String> {
+        if !self.serves(path) || self.source_id.is_empty() {
+            return None;
+        }
+        (SERVER.get()?)(path, &self.source_id)
+    }
+
     /// The page id: the engine-provided source id (shared by the video and audio sides).
     fn id(&self) -> Option<String> {
         (!self.source_id.is_empty()).then(|| self.source_id.clone())
     }
+}
+
+/// Gives the address a local page is served at (`(file, source id)`), registering it.
+pub type ServeFn = dyn Fn(&Path, &str) -> Option<String> + Send + Sync;
+
+static SERVER: OnceLock<Box<ServeFn>> = OnceLock::new();
+
+/// Lets browser sources serve local pages through Clutch's overlay server (set once, by the
+/// app, before sources are created).
+pub fn set_server(serve: impl Fn(&Path, &str) -> Option<String> + Send + Sync + 'static) {
+    let _ = SERVER.set(Box::new(serve));
+}
+
+/// The settings of a browser source, with its page's fields when it lists any.
+fn schema_for(settings: &Value) -> PropertySchema {
+    let mut schema = schema();
+    let file = settings
+        .get("file")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default();
+    if file.is_empty() {
+        return schema;
+    }
+    // Pages Clutch serves slow down off air unless the user turned it off.
+    if BrowserSettings::parse(settings).serves(Path::new(file))
+        && let Some(p) = schema
+            .properties
+            .iter_mut()
+            .find(|p| p.key == "slow_off_air")
+    {
+        p.default = Value::Bool(true);
+    }
+    match page_fields::load(Path::new(file)) {
+        Some(Ok(m)) => schema.properties.extend(m.properties()),
+        Some(Err(e)) => {
+            if let Some(p) = schema.properties.iter_mut().find(|p| p.key == "serve") {
+                p.hint = format!("Page fields can't be read from clutch.json: {e}");
+            }
+        }
+        None => {}
+    }
+    schema
 }
 
 pub fn schema() -> PropertySchema {
@@ -520,9 +617,17 @@ pub fn schema() -> PropertySchema {
             "",
         )
         .hint("Used instead of the URL when set"),
+        Property::bool("serve", "Serve through Clutch", false).hint(
+            "Lets the page analyse its own audio and load its files; on by itself when the page has a clutch.json",
+        ),
         Property::int("width", "Width", 16, 7680, 800),
         Property::int("height", "Height", 16, 4320, 600),
         Property::int("fps", "Frame rate", 1, 60, 30),
+        Property::bool("slow_off_air", "Slow down when off air", false).hint(
+            "The page runs at 1 frame per second while no canvas shows it; on by itself for pages served through Clutch",
+        ),
+        Property::bool("reload_on_show", "Reload when shown", false)
+            .hint("Starts the page over each time its scene goes on air"),
         Property::bool("interactive", "Interactive", false).hint(
             "Clicks, scrolling and typing in the preview go to the page; hold Alt to move it",
         ),
@@ -535,7 +640,7 @@ pub fn source_type() -> SourceType {
         "browser",
         "Browser",
         "Web pages: alerts, chat, widgets (runs in its own process)",
-        |_| schema(),
+        schema_for,
         |_, settings| Ok(Box::new(BrowserVideo::new(settings))),
     )
     .with_audio(|settings| Ok(Box::new(BrowserAudio::new(settings))))
@@ -628,6 +733,23 @@ impl AudioSource for PageAudio {
     fn status(&self) -> SourceStatus {
         self.inner.status()
     }
+}
+
+/// Whether browser source `settings` slows down off air: as set, else when Clutch serves it.
+pub fn slows_off_air(settings: &Value) -> bool {
+    settings
+        .get("slow_off_air")
+        .and_then(Value::as_bool)
+        .unwrap_or_else(|| {
+            let s = BrowserSettings::parse(settings);
+            let file = s.file.trim();
+            !file.is_empty() && s.serves(Path::new(file))
+        })
+}
+
+/// Caps the frame rate of browser source `id` while it isn't on air (`None` lifts it).
+pub fn set_rate_cap(id: &str, cap: Option<u32>) {
+    host().set_rate_cap(id, cap);
 }
 
 /// Reloads the page of browser source `id` (the refresh action).

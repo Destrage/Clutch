@@ -377,6 +377,18 @@ export struct LiveRow {
     health: int,
 }
 
+/// A shared stream info value in the live panel (game, next stream, countdowns).
+export struct InfoRow {
+    key: string,
+    label: string,
+    /// 0 text, 1 number, 2 countdown
+    kind: int,
+    /// Text and numbers: the value. Countdowns: the time left while running.
+    value: string,
+    /// Countdowns: running.
+    running: bool,
+}
+
 /// A Discord webhook in Settings → Stream → Sharing.
 export struct ShareWebhookRow {
     name: string,
@@ -591,9 +603,9 @@ export struct MacroRow {
 
 /// One trigger of the selected macro.
 export struct TriggerRow {
-    /// "hotkey" | "focus" | "interval" | "scene" | "output" | "game"
+    /// "hotkey" | "focus" | "interval" | "scene" | "output" | "game" | "countdown"
     kind: string,
-    /// Hotkey chord or window pattern.
+    /// Hotkey chord, window pattern, or countdown name.
     text: string,
     /// Interval seconds.
     number: float,
@@ -621,6 +633,10 @@ export struct StepRow {
     number: float,
     /// Clip seconds after.
     after: float,
+    /// Stream info and countdown steps: the value's name.
+    text: string,
+    /// Stream info: the value to set. Countdown: minutes or a time (`5`, `21:00`).
+    text2: string,
 }
 
 export struct AutomationForm {

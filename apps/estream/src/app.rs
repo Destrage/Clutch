@@ -9,9 +9,9 @@ use crate::settings::{
 };
 use crate::ui::{
     AppWindow, AudioInspect, CanvasBox, CanvasForm, CanvasSize, CanvasTab, ColorPicking,
-    DestCanvas, DestinationRow, FilterParamRow, FilterRow, GradientStopRow, Guide, Inspect,
-    InspectorFolds, LayerRow, LiveRow, MediaInspect, MixerStrip, ObsImportForm, PaletteEntry,
-    Platform, Preset, PropRow, SceneRow, SettingsForm, SetupLine, SourceType, Theme,
+    DestCanvas, DestinationRow, FilterParamRow, FilterRow, GradientStopRow, Guide, InfoRow,
+    Inspect, InspectorFolds, LayerRow, LiveRow, MediaInspect, MixerStrip, ObsImportForm,
+    PaletteEntry, Platform, Preset, PropRow, SceneRow, SettingsForm, SetupLine, SourceType, Theme,
     VideoFilterRow,
 };
 use estream_core::{BlendMode, BoundsMode, CanvasId, ItemId, Rational, Rgba8, SceneId, SourceId};
@@ -99,6 +99,15 @@ pub struct App {
     /// the Start buttons, and a click whose press and release straddled that was lost.
     live_model: Rc<VecModel<LiveRow>>,
     live_active_model: Rc<VecModel<LiveRow>>,
+    /// Stream info rows of the live panel, and what each is.
+    info_model: Rc<VecModel<InfoRow>>,
+    info_entries: Vec<crate::stream_info::Entry>,
+    /// Browser sources: on air or not, and their frame rate cap off air.
+    page_air: HashMap<SourceId, PageAir>,
+    /// Countdowns whose end has fired "Countdown finished" (name, end).
+    countdowns_done: std::collections::HashSet<(String, i64)>,
+    /// Sound analysis for pages that ask for it: (source or canvas mix, canvas, bands).
+    page_audio: HashMap<SourceId, (PageAudioKey, crate::overlay::audio::Analysis)>,
     meter_holds: HashMap<SourceId, [(f32, Instant); 2]>,
     mixer_at: Instant,
     /// Programs Desktop Audio carries twice (left out, also carried), checked once a second.
@@ -966,6 +975,18 @@ fn hex(c: Rgba8) -> String {
 }
 
 /// Updates a model in place, touching only rows that changed.
+/// What a page's sound analysis listens to: a source (or the canvas mix), the canvas, bands.
+type PageAudioKey = (Option<SourceId>, CanvasId, usize);
+
+/// A browser source's on-air state, for its page.
+struct PageAir {
+    on: bool,
+    /// When it went off air (and isn't previewed), for the slow-down grace period.
+    off_since: Option<Instant>,
+    /// Its frame rate is capped.
+    capped: bool,
+}
+
 fn sync_model<T: Clone + PartialEq + 'static>(model: &VecModel<T>, rows: Vec<T>) {
     if model.row_count() != rows.len() {
         model.set_vec(rows);
@@ -1161,6 +1182,11 @@ impl App {
             selected_source: None,
             mixer_model: Rc::new(VecModel::default()),
             live_model: Rc::new(VecModel::default()),
+            info_model: Rc::new(VecModel::default()),
+            info_entries: Vec::new(),
+            page_air: HashMap::new(),
+            countdowns_done: Default::default(),
+            page_audio: HashMap::new(),
             live_active_model: Rc::new(VecModel::default()),
             meter_holds: HashMap::new(),
             mixer_at: Instant::now(),
@@ -1314,6 +1340,7 @@ impl App {
         window.set_mixer_strips(ModelRc::from(app.mixer_model.clone()));
         window.set_live_rows(ModelRc::from(app.live_model.clone()));
         window.set_live_active_rows(ModelRc::from(app.live_active_model.clone()));
+        window.set_info_rows(ModelRc::from(app.info_model.clone()));
         Rc::new(RefCell::new(app))
     }
 
@@ -1684,11 +1711,21 @@ impl App {
             return;
         }
         self.overlay_synced = Instant::now();
+        self.check_countdowns();
+        let category = self.setup_category();
         let (Some(server), Some(engine)) = (&self.overlay, &self.engine) else {
             return;
         };
         use crate::overlay::alerts;
         let snapshot = engine.snapshot();
+        // Stream info as pages and the live panel show it: "game" falls back to the setup's
+        // saved category until the user sets it.
+        let mut shown = snapshot.info.clone();
+        if let Some(c) = category
+            && !shown.contains_key("game")
+        {
+            shown.insert("game".into(), estream_project::InfoValue::text(c));
+        }
         let mut keep = Vec::new();
         for def in snapshot.sources.iter().filter(|d| d.kind == alerts::KIND) {
             let id = def.id.to_string();
@@ -1718,8 +1755,171 @@ impl App {
             self.chat_overlays.push((id.clone(), def.settings.clone()));
             keep.push(id);
         }
+        // Alerts and Chat overlays need the live chat; local pages don't.
         self.has_overlays = !keep.is_empty();
+        Self::sync_info_rows(&mut self.info_entries, &self.info_model, &snapshot, &shown);
+        // Text sources' placeholders ({game}, {uptime}, {time}).
+        let now = crate::stream_info::now_ms();
+        estream_capture::media::text_vars::set(estream_capture::media::text_vars::Vars {
+            info: shown.clone(),
+            stream_started_ms: self
+                .stream
+                .as_ref()
+                .map(|s| (now - s.elapsed().as_millis() as i64) / 1000 * 1000),
+            time: chrono::Local::now().format("%-I:%M %p").to_string(),
+        });
+        let info = estream_project::info::to_page(&shown);
+        server.set_info(&info);
+        // Browser sources: where they're on air (pages are told, and slow down off air), and
+        // the field values of local pages that list fields.
+        use crate::overlay::live;
+        use estream_capture::media::{browser, page_fields};
+        let grace = Duration::from_millis(u64::from(snapshot.transition.duration_ms) + 500);
+        let preview = self.preview_scene;
+        let mut pages = Vec::new();
+        let mut listening = Vec::new();
+        for def in snapshot.sources.iter().filter(|d| d.kind == "browser") {
+            let id = def.id.to_string();
+            pages.push(id.clone());
+            let canvases = live::on_air(&snapshot, def.id);
+            server.set_state(Some(&id), "air", &live::air_message(&snapshot, &canvases));
+            let on = !canvases.is_empty();
+            let previewed = preview.is_some_and(|s| live::scene_shows(&snapshot, s, def.id));
+            let air = self.page_air.entry(def.id).or_insert(PageAir {
+                on,
+                off_since: None,
+                capped: false,
+            });
+            if on
+                && !air.on
+                && def
+                    .settings
+                    .get("reload_on_show")
+                    .and_then(serde_json::Value::as_bool)
+                    == Some(true)
+            {
+                browser::reload(&id);
+            }
+            air.on = on;
+            let cap = if on || previewed || !browser::slows_off_air(&def.settings) {
+                air.off_since = None;
+                false
+            } else {
+                air.off_since.get_or_insert_with(Instant::now).elapsed() >= grace
+            };
+            if cap != air.capped {
+                browser::set_rate_cap(&id, cap.then_some(1));
+                air.capped = cap;
+            }
+            let file = def.settings.get("file").and_then(serde_json::Value::as_str);
+            let Some(file) = file.map(str::trim).filter(|f| !f.is_empty()) else {
+                continue;
+            };
+            if let Some(Ok(m)) = page_fields::load(std::path::Path::new(file)) {
+                server.set_config(
+                    &id,
+                    m.values(&def.settings, &info, &|p| server.asset_url(p)),
+                );
+                // Sound analysis, only while a page that asks for it is open.
+                if let Some(ask) = &m.audio
+                    && server.has_page(&id)
+                {
+                    let canvas = match &ask.canvas {
+                        Some(name) => snapshot.canvases.iter().find(|c| c.name == *name),
+                        None => snapshot.canvases.first(),
+                    };
+                    let source = match &ask.source {
+                        Some(name) => snapshot
+                            .sources
+                            .iter()
+                            .find(|s| s.name == *name)
+                            .map(|s| Some(s.id)),
+                        None => Some(None),
+                    };
+                    if let (Some(canvas), Some(source)) = (canvas, source) {
+                        let key = (source, canvas.id, ask.band_count());
+                        if self.page_audio.get(&def.id).map(|(k, _)| k) != Some(&key) {
+                            self.page_audio.remove(&def.id);
+                            match crate::overlay::audio::start(
+                                source,
+                                key.2,
+                                id.clone(),
+                                server.sender(),
+                            ) {
+                                Ok((sink, analysis)) => {
+                                    engine.add_track_sink(canvas.id, sink);
+                                    self.page_audio.insert(def.id, (key, analysis));
+                                }
+                                Err(e) => {
+                                    tracing::warn!(error = %e, "page sound analysis didn't start")
+                                }
+                            }
+                        }
+                        listening.push(def.id);
+                    }
+                }
+                keep.push(id);
+            }
+        }
+        self.page_audio.retain(|id, _| listening.contains(id));
+        self.page_air
+            .retain(|id, _| pages.contains(&id.to_string()));
+        // Streaming and recording, for uptime.
+        let now = crate::stream_info::now_ms();
+        // Whole seconds, so the message only changes when an output starts or stops.
+        let since = |elapsed: Duration| (now - elapsed.as_millis() as i64 + 500) / 1000 * 1000;
+        let outputs = serde_json::json!({
+            "streaming": self.stream.is_some(),
+            "started_at_ms": self.stream.as_ref().map(|s| since(s.elapsed())),
+            "recording": self.recording.is_some(),
+            "recording_started_at_ms": self.recording.as_ref().map(|r| since(r.elapsed())),
+        });
+        server.set_state(None, "outputs", &outputs);
+        crate::overlay::retain_pages(&pages);
+        server.retain_states(&pages);
         server.retain_sources(&keep);
+    }
+
+    /// Scene changes and stream info edits reach pages at once: scene changes as a
+    /// `transition` message, and the next overlay sync runs now (on air, info).
+    fn tell_pages(&mut self, changes: &[estream_engine::Change]) {
+        use estream_engine::Change;
+        let scene_changed = changes.iter().find_map(|c| match c {
+            Change::ActiveSceneChanged { scene, .. } => Some(*scene),
+            _ => None,
+        });
+        let info_changed = changes
+            .iter()
+            .any(|c| matches!(c, Change::InfoChanged { .. }));
+        if scene_changed.is_none() && !info_changed {
+            return;
+        }
+        self.overlay_synced = Instant::now() - Duration::from_secs(1);
+        let (Some(scene), Some(server), Some(engine)) =
+            (scene_changed, &self.overlay, &self.engine)
+        else {
+            return;
+        };
+        let snapshot = engine.snapshot();
+        let t = &snapshot.transition;
+        let point_ms = match &t.kind {
+            estream_project::TransitionKind::Stinger { point_ms, .. } => *point_ms,
+            estream_project::TransitionKind::Cut => 0,
+            _ => t.duration_ms / 2,
+        };
+        let name = scene
+            .and_then(|s| snapshot.scenes.iter().find(|x| x.id == s))
+            .map(|s| s.name.clone());
+        let msg = serde_json::json!({
+            "type": "transition",
+            "transition": {
+                "to_scene": name,
+                "kind": t.kind.label(),
+                "duration_ms": t.duration_ms,
+                "point_ms": point_ms,
+            },
+        });
+        server.send(None, &msg.to_string());
     }
 
     /// Plays the sound chosen for `kind` on the monitoring device, or Clutch's built-in one when
@@ -3200,6 +3400,7 @@ impl App {
         estream_media::music_source::register(&mut registry);
         // Overlay pages need the server's address before their sources are created.
         self.start_overlay_server();
+        estream_capture::media::browser::set_server(crate::overlay::serve_page);
         registry.register(crate::overlay::alerts::source_type());
         registry.register(crate::overlay::chat::source_type());
         registry.register(crate::overlay::soundboard::source_type());
@@ -3473,9 +3674,10 @@ impl App {
         {
             for event in events {
                 match event {
-                    Event::Changed { .. } => {
+                    Event::Changed { changes, .. } => {
                         self.dirty = true;
                         changed = true;
+                        self.tell_pages(&changes);
                     }
                     Event::Saved { .. } => {
                         self.dirty = false;
@@ -4305,6 +4507,156 @@ impl App {
         fill_fields(&mut inspect, &item.fill, self.fill_stop);
         motion_ui::animation_fields(&mut inspect, &item.animations);
         (selection_box, inspect)
+    }
+
+    // ------------------------------------------------------------ stream info
+
+    /// Lists the open setup's stream info in the live panel (countdowns show their time left).
+    fn sync_info_rows(
+        entries: &mut Vec<crate::stream_info::Entry>,
+        model: &VecModel<InfoRow>,
+        project: &estream_project::Project,
+        shown: &estream_project::Info,
+    ) {
+        use crate::stream_info::Kind;
+        *entries = crate::stream_info::entries(project);
+        let now = crate::stream_info::now_ms();
+        let rows = entries
+            .iter()
+            .map(|e| {
+                let v = shown.get(&e.key);
+                let running = matches!(
+                    v,
+                    Some(
+                        estream_project::InfoValue::Countdown {
+                            ends_at_ms: Some(_),
+                            ..
+                        } | estream_project::InfoValue::Countdown {
+                            paused_left_ms: Some(_),
+                            ..
+                        }
+                    )
+                );
+                InfoRow {
+                    key: e.key.as_str().into(),
+                    label: e.label.as_str().into(),
+                    kind: match e.kind {
+                        Kind::Text => 0,
+                        Kind::Number => 1,
+                        Kind::Countdown => 2,
+                    },
+                    value: v.map(|v| v.display(now)).unwrap_or_default().into(),
+                    running,
+                }
+            })
+            .collect();
+        sync_model(model, rows);
+    }
+
+    /// The open setup's saved game category (Kick's, else Twitch's), for the "game" info.
+    fn setup_category(&self) -> Option<String> {
+        let setup = self.collection_name();
+        let own: Vec<_> = self
+            .settings
+            .destinations
+            .iter()
+            .map(|d| d.own_details(&setup))
+            .collect();
+        let kick = own
+            .iter()
+            .filter_map(|d| d.kick.as_ref())
+            .map(|k| &k.category);
+        let twitch = own
+            .iter()
+            .filter_map(|d| d.twitch.as_ref())
+            .map(|t| &t.category);
+        kick.chain(twitch)
+            .map(|c| c.trim())
+            .find(|c| !c.is_empty())
+            .map(str::to_owned)
+    }
+
+    /// Sets a text or number value as it is typed: one undo step per value, and no full
+    /// refresh (only pages show it).
+    fn info_set(&mut self, key: &str, text: &str) {
+        let Some(entry) = self.info_entries.iter().find(|e| e.key == key) else {
+            return;
+        };
+        let Some(value) = crate::stream_info::typed(entry.kind, text) else {
+            return;
+        };
+        let Some(engine) = &self.engine else { return };
+        let command = Command::SetInfo {
+            key: key.to_owned(),
+            value: Some(value),
+        };
+        match engine.execute(command) {
+            Ok(_) => self.dirty = true,
+            Err(e) => self.toast(e.to_string(), true),
+        }
+    }
+
+    /// Starts a countdown for the minutes typed, or to the time typed.
+    fn info_start(&mut self, key: &str, spec: &str) {
+        if let Err(e) = self.start_countdown_now(key, spec) {
+            self.toast(e, true);
+        }
+    }
+
+    /// Starts countdown `key` for the minutes in `spec`, or to the clock time in it.
+    fn start_countdown_now(&mut self, key: &str, spec: &str) -> Result<(), String> {
+        if key.trim().is_empty() {
+            return Err("Which countdown? Give it a name".into());
+        }
+        let now = chrono::Local::now();
+        let length = crate::stream_info::countdown_length(spec, now.naive_local())?;
+        let ends = now.timestamp_millis() + length.num_milliseconds();
+        let engine = self.engine.as_ref().ok_or("no setup is open")?;
+        engine
+            .execute(Command::SetInfo {
+                key: key.trim().to_owned(),
+                value: Some(estream_project::InfoValue::ending_at(ends)),
+            })
+            .map_err(|e| e.to_string())?;
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Fires "Countdown finished" once for each countdown that has just reached zero (not for
+    /// ones that ended long ago, e.g. in a setup opened later).
+    fn check_countdowns(&mut self) {
+        let Some(engine) = &self.engine else { return };
+        let snapshot = engine.snapshot();
+        let now = crate::stream_info::now_ms();
+        let mut done = Vec::new();
+        for (key, v) in &snapshot.info {
+            if let estream_project::InfoValue::Countdown {
+                ends_at_ms: Some(end),
+                paused_left_ms: None,
+            } = v
+                && *end <= now
+                && now - *end < 10_000
+                && self.countdowns_done.insert((key.clone(), *end))
+            {
+                done.push(key.clone());
+            }
+        }
+        if done.is_empty() {
+            return;
+        }
+        if let Some(mut runner) = self.runner.take() {
+            for key in &done {
+                runner.countdown_finished(key, Instant::now());
+            }
+            self.runner = Some(runner);
+        }
+    }
+
+    fn info_stop(&mut self, key: &str) {
+        self.exec(Command::SetInfo {
+            key: key.to_owned(),
+            value: Some(estream_project::InfoValue::stopped()),
+        });
     }
 
     // ------------------------------------------------------------ commands
@@ -10565,6 +10917,10 @@ impl App {
                                     games.iter().position(|n| n == g).map_or(0, |i| i as i32)
                                 });
                             }
+                            Trigger::CountdownFinished { key } => {
+                                row.kind = "countdown".into();
+                                row.text = key.as_str().into();
+                            }
                         }
                         row
                     })
@@ -10626,6 +10982,24 @@ impl App {
                                     .map_or(-1, |i| i as i32);
                             }
                             Step::StopSounds => row.kind = "stop-sounds".into(),
+                            Step::SetInfo { key, value } => {
+                                row.kind = "info".into();
+                                row.text = key.as_str().into();
+                                row.text2 = value.as_str().into();
+                            }
+                            Step::StartCountdown { key, spec } => {
+                                row.kind = "countdown".into();
+                                row.text = key.as_str().into();
+                                row.text2 = spec.as_str().into();
+                            }
+                            Step::StopCountdown { key } => {
+                                row.kind = "countdown-stop".into();
+                                row.text = key.as_str().into();
+                            }
+                            Step::ReloadSource { source } => {
+                                row.kind = "reload".into();
+                                row.index = source_pos(*source);
+                            }
                         }
                         row
                     })
@@ -10781,6 +11155,9 @@ impl App {
                             game: None,
                             event: estream_project::GameEventKind::Kill,
                         },
+                        6 => Trigger::CountdownFinished {
+                            key: "start".into(),
+                        },
                         _ => Trigger::Output {
                             output: OutputKind::Stream,
                             started: true,
@@ -10877,6 +11254,20 @@ impl App {
                         None => return,
                     },
                     10 => Step::StopSounds,
+                    11 => Step::SetInfo {
+                        key: "game".into(),
+                        value: String::new(),
+                    },
+                    12 => Step::StartCountdown {
+                        key: "start".into(),
+                        spec: "5".into(),
+                    },
+                    13 => Step::StopCountdown {
+                        key: "start".into(),
+                    },
+                    14 => Step::ReloadSource {
+                        source: p.sources.first().map_or_else(SourceId::new, |s| s.0),
+                    },
                     _ => Step::Wait { ms: 1000 },
                 });
             }),
@@ -10911,8 +11302,11 @@ impl App {
                 let Some((id, _)) = p.sources.get(n) else {
                     return;
                 };
-                if let Some(Step::SourceVisible { source, .. } | Step::SourceMute { source, .. }) =
-                    m.steps.get_mut(i)
+                if let Some(
+                    Step::SourceVisible { source, .. }
+                    | Step::SourceMute { source, .. }
+                    | Step::ReloadSource { source },
+                ) = m.steps.get_mut(i)
                 {
                     *source = *id;
                 }
@@ -10966,7 +11360,7 @@ impl App {
     }
 
     pub fn automation_text(&mut self, field: &str, index: i32, text: &str) {
-        use estream_project::Trigger;
+        use estream_project::{Step, Trigger};
         let i = index.max(0) as usize;
         match field {
             "name" if !text.trim().is_empty() => {
@@ -10979,6 +11373,35 @@ impl App {
                     if let Some(Trigger::WindowFocus { pattern: p }) = m.triggers.get_mut(i) {
                         *p = pattern;
                     }
+                });
+            }
+            "trigger-countdown" => {
+                let name = text.trim().to_owned();
+                self.change_macro(|m, _| {
+                    if let Some(Trigger::CountdownFinished { key }) = m.triggers.get_mut(i) {
+                        *key = name;
+                    }
+                });
+            }
+            "step-key" => {
+                let name = text.trim().to_owned();
+                self.change_macro(|m, _| {
+                    if let Some(
+                        Step::SetInfo { key, .. }
+                        | Step::StartCountdown { key, .. }
+                        | Step::StopCountdown { key },
+                    ) = m.steps.get_mut(i)
+                    {
+                        *key = name;
+                    }
+                });
+            }
+            "step-value" => {
+                let v = text.to_owned();
+                self.change_macro(|m, _| match m.steps.get_mut(i) {
+                    Some(Step::SetInfo { value, .. }) => *value = v,
+                    Some(Step::StartCountdown { spec, .. }) => *spec = v,
+                    _ => {}
                 });
             }
             _ => {}
@@ -13441,6 +13864,20 @@ impl estream_automation::Host for App {
     }
 }
 
+impl App {
+    fn reload_page(&mut self, source: SourceId) -> Result<(), String> {
+        let p = self.engine.as_ref().ok_or("no setup is open")?.snapshot();
+        match p.source(source) {
+            Some(s) if s.kind == "browser" => {
+                estream_capture::media::browser::reload(&source.to_string());
+                Ok(())
+            }
+            Some(_) => Err("that source isn't a web page".into()),
+            None => Err("the source no longer exists".into()),
+        }
+    }
+}
+
 /// This machine's LAN address (what remote controllers on other devices connect to).
 fn local_ip() -> Option<String> {
     // Connecting a UDP socket sends nothing; it only picks the outgoing interface.
@@ -13598,6 +14035,14 @@ impl estream_api::Studio for App {
         Ok((!active && output == Output::Record)
             .then(|| self.last_recording.clone())
             .flatten())
+    }
+
+    fn start_countdown(&mut self, key: &str, spec: &str) -> Result<(), String> {
+        self.start_countdown_now(key, spec)
+    }
+
+    fn reload_source(&mut self, source: SourceId) -> Result<(), String> {
+        self.reload_page(source)
     }
 
     fn save_replay(&mut self) -> Result<(), String> {
@@ -14599,6 +15044,9 @@ pub fn install(app: &Shared, w: &AppWindow) -> Vec<slint::Timer> {
     on!(on_clips_text, |a, f, s| a.clips_text(&f, &s));
     on!(on_settings_text, |a, k, v| a.settings_text(&k, &v));
     on!(on_live_toggle, |a, i| a.live_toggle(i.max(0) as usize));
+    on!(on_info_set, |a, k, v| a.info_set(&k, &v));
+    on!(on_info_start, |a, k, v| a.info_start(&k, &v));
+    on!(on_info_stop, |a, k| a.info_stop(&k));
     on!(on_transition_set, |a, k, v| a.transition_set(&k, v));
     on!(on_studio_go, |a, m| a.studio_go(&m));
     on!(on_shader_apply, |a, c| a.shader_apply(&c));
