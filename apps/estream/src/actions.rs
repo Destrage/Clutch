@@ -61,6 +61,7 @@ pub enum Action {
     OpenAutomation,
     ToggleSoundboard,
     EditSoundboard,
+    ToggleVariables,
     StopSounds,
     OpenStats,
     OpenClips,
@@ -217,6 +218,7 @@ actions! {
     OpenAutomation, "automation", "Automation: hotkeys and macros…", "General", None, true;
     ToggleSoundboard, "soundboard.toggle", "Reactions", "General", None, true;
     EditSoundboard, "soundboard.edit", "Edit reactions…", "General", None, true;
+    ToggleVariables, "variables.toggle", "Variables", "General", None, true;
     StopSounds, "soundboard.stop", "Stop all reactions", "Output", None, true;
     OpenStats, "stats", "Stats and health…", "General", None, true;
     OpenClips, "clips.open", "Clips…", "General", None, true;

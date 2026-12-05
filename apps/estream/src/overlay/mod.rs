@@ -140,9 +140,11 @@ struct Shared {
     /// The latest messages per source, replayed to pages that connect (see `send_kept`).
     backlog: Mutex<HashMap<String, std::collections::VecDeque<String>>>,
     clients: Mutex<Vec<Client>>,
-    /// The latest state messages (`info`, `air`, `outputs`) by (source, type); source "" is
+    /// The latest state messages (`variables`, `air`, `outputs`) by (source, type); source "" is
     /// every page. Pages get them as they connect.
     states: Mutex<HashMap<(String, String), String>>,
+    /// Messages pages sent (`{ "type": "set", … }`), by source, for the app to handle.
+    requests: Mutex<Vec<(String, Value)>>,
 }
 
 pub struct OverlayServer {
@@ -207,9 +209,18 @@ impl OverlayServer {
         }
     }
 
-    /// Sets the setup's stream info, sending it to every page when it changed.
-    pub fn set_info(&self, info: &Value) {
-        self.set_state(None, "info", info);
+    /// Sets every stream variable by name, sending them to every page when they changed.
+    pub fn set_variables(&self, variables: &Value) {
+        self.set_state(None, "variables", variables);
+    }
+
+    /// What pages asked to change since the last call: (source id, message), oldest first.
+    pub fn take_requests(&self) -> Vec<(String, Value)> {
+        self.shared
+            .requests
+            .lock()
+            .map(|mut r| std::mem::take(&mut *r))
+            .unwrap_or_default()
     }
 
     /// Sets a state message (`{ "type": kind, kind: value }`) of `source`'s pages, or of every
@@ -587,23 +598,52 @@ fn websocket(mut stream: TcpStream, req: &Request, shared: &Shared) -> std::io::
         let _ = tx.send(message);
     }
     if let Ok(mut clients) = shared.clients.lock() {
-        clients.push(Client { source, tx });
+        clients.push(Client {
+            source: source.clone(),
+            tx,
+        });
     }
-    stream.set_read_timeout(None)?;
+    // Sends as messages come; between them, looks briefly for messages from the page.
+    stream.set_read_timeout(Some(Duration::from_millis(1)))?;
     let mut socket = WebSocket::from_raw_socket(stream, Role::Server, None);
+    let mut pinged = std::time::Instant::now();
     loop {
-        match rx.recv_timeout(PING_EVERY) {
+        match rx.recv_timeout(Duration::from_millis(15)) {
             Ok(text) => {
                 if socket.send(Message::text(text)).is_err() {
                     return Ok(());
                 }
+                continue;
             }
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                if socket.send(Message::Ping(Vec::new().into())).is_err() {
-                    return Ok(());
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+        }
+        if pinged.elapsed() >= PING_EVERY {
+            pinged = std::time::Instant::now();
+            if socket.send(Message::Ping(Vec::new().into())).is_err() {
+                return Ok(());
+            }
+        }
+        match socket.read() {
+            Ok(Message::Text(text)) => {
+                // Only small JSON requests; anything else is ignored.
+                if text.len() <= 64 * 1024
+                    && let Ok(msg) = serde_json::from_str::<Value>(&text)
+                    && msg.get("type").and_then(Value::as_str) == Some("set")
+                    && let Ok(mut r) = shared.requests.lock()
+                    && r.len() < 256
+                {
+                    r.push((source.clone(), msg));
                 }
             }
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+            Ok(Message::Close(_)) => return Ok(()),
+            Ok(_) => {}
+            Err(tungstenite::Error::Io(e))
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) => {}
+            Err(_) => return Ok(()),
         }
     }
 }

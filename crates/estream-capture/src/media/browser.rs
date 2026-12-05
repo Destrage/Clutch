@@ -628,6 +628,8 @@ pub fn schema() -> PropertySchema {
         ),
         Property::bool("reload_on_show", "Reload when shown", false)
             .hint("Starts the page over each time its scene goes on air"),
+        Property::bool("page_sets", "Page can change variables", false)
+            .hint("Lets a page Clutch serves change stream variables with Clutch.set"),
         Property::bool("interactive", "Interactive", false).hint(
             "Clicks, scrolling and typing in the preview go to the page; hold Alt to move it",
         ),

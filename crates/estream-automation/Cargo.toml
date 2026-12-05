@@ -10,6 +10,7 @@ description = "Macros, triggers and global hotkeys for eStream"
 workspace = true
 
 [dependencies]
+serde_json.workspace = true
 estream-api.workspace = true
 estream-core.workspace = true
 estream-engine.workspace = true
@@ -30,6 +31,3 @@ ashpd = { version = "0.13.13", default-features = false, features = ["async-io",
 futures-util = "0.3.34"
 pollster.workspace = true
 x11rb = "0.13.2"
-
-[dev-dependencies]
-serde_json.workspace = true

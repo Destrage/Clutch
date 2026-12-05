@@ -1,16 +1,23 @@
-//! Placeholders in text sources: `{game}` and other stream info by name, `{countdown:start}`
-//! (or `{start}`) as the countdown's time left, `{uptime}` and `{time}`. `{{` and `}}` write a
+//! Placeholders in text sources: `{game}` and any other stream variable by name, `{start}` (or
+//! `{countdown:start}`) as a countdown's time left, and the built-in `{uptime}`, `{time}`,
+//! `{title}` and `{category}`. `{{` and `}}` write a
 //! brace. Unknown names stay as typed, so a typo shows.
 //!
 //! The app keeps the values current with [`set`]; text sources read them when they redraw.
 
-use estream_engine::project::{Info, info::clock};
+use estream_engine::project::{
+    Variable,
+    variables::{clock, named},
+};
 use std::sync::RwLock;
 
 /// What placeholders show.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Vars {
-    pub info: Info,
+    pub variables: Vec<Variable>,
+    /// The setup's saved stream title and category.
+    pub title: String,
+    pub category: String,
     /// When the stream started (ms since 1970), `None` while offline.
     pub stream_started_ms: Option<i64>,
     /// The clock as the user reads it (e.g. "9:05 PM").
@@ -92,9 +99,11 @@ fn value(name: &str, vars: &Vars, now_ms: i64) -> Option<String> {
                 .unwrap_or_default(),
         ),
         "time" => Some(vars.time.clone()),
+        "title" => Some(vars.title.clone()),
+        "category" => Some(vars.category.clone()),
         _ => {
             let key = name.strip_prefix("countdown:").unwrap_or(name).trim();
-            vars.info.get(key).map(|v| v.display(now_ms))
+            named(&vars.variables, key).map(|v| v.value.display(now_ms))
         }
     }
 }
@@ -102,21 +111,23 @@ fn value(name: &str, vars: &Vars, now_ms: i64) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use estream_engine::project::InfoValue;
+    use estream_engine::project::{Countdown, VarValue};
 
     fn vars() -> Vars {
-        let mut info = Info::new();
-        info.insert("game".into(), InfoValue::text("Apex"));
-        info.insert("start".into(), InfoValue::ending_at(65_000));
         Vars {
-            info,
+            variables: vec![
+                Variable::new("game", VarValue::Text("Apex".into())),
+                Variable::new("start", VarValue::Countdown(Countdown::ending_at(65_000))),
+            ],
+            title: "Ranked grind".into(),
+            category: String::new(),
             stream_started_ms: Some(0),
             time: "9:05 PM".into(),
         }
     }
 
     #[test]
-    fn placeholders_fill_from_stream_info() {
+    fn placeholders_fill_from_variables() {
         let v = vars();
         assert_eq!(fill_with("Playing {game}", &v, 0), "Playing Apex");
         assert_eq!(
@@ -133,6 +144,7 @@ mod tests {
         assert_eq!(fill_with("{{game}} {", &v, 0), "{game} {");
         assert_eq!(fill_with("a } b", &v, 0), "a } b");
         assert_eq!(fill_with("{ game }", &v, 0), "Apex");
+        assert_eq!(fill_with("{title}", &v, 0), "Ranked grind");
     }
 
     #[test]

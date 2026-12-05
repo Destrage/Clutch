@@ -552,34 +552,47 @@ fn soundboard_hotkeys_and_steps_play_pads() {
 }
 
 #[test]
-fn countdown_finished_fires_and_info_steps_change_stream_info() {
-    use estream_project::InfoValue;
+fn countdown_and_variable_triggers_fire_and_steps_set_variables() {
+    use estream_project::{Countdown, VarValue, Variable};
     let mut s = setup();
-    s.host
-        .engine
-        .execute(Command::SetInfo {
-            key: "round".into(),
-            value: Some(InfoValue::Number { value: 1.0 }),
-        })
-        .unwrap();
-    s.set(vec![mac(
-        "Go live",
-        vec![Trigger::CountdownFinished {
-            key: "start".into(),
-        }],
-        vec![
-            Step::SetInfo {
-                key: "game".into(),
-                value: "Apex".into(),
-            },
-            Step::SetInfo {
-                key: "round".into(),
-                value: "2".into(),
-            },
-            Step::StopCountdown { key: "brb".into() },
-            Step::Action { id: "done".into() },
-        ],
-    )]);
+    for v in [
+        Variable::new("game", VarValue::Text("PUBG".into())),
+        Variable::new("round", VarValue::Number(1.0)),
+        Variable::new("brb", VarValue::Countdown(Countdown::ending_at(99))),
+    ] {
+        s.host
+            .engine
+            .execute(Command::AddVariable {
+                variable: v,
+                index: usize::MAX,
+            })
+            .unwrap();
+    }
+    s.set(vec![
+        mac(
+            "Go live",
+            vec![Trigger::CountdownFinished {
+                key: "start".into(),
+            }],
+            vec![
+                Step::SetVariable {
+                    key: "game".into(),
+                    value: "Apex".into(),
+                },
+                Step::SetVariable {
+                    key: "round".into(),
+                    value: "2".into(),
+                },
+                Step::StopCountdown { key: "brb".into() },
+                Step::Action { id: "done".into() },
+            ],
+        ),
+        mac(
+            "Game changed",
+            vec![Trigger::VariableChanged { key: "game".into() }],
+            vec![Step::Action { id: "game".into() }],
+        ),
+    ]);
     s.tick(0);
     s.runner.countdown_finished("other", s.t0);
     s.tick(1);
@@ -588,8 +601,34 @@ fn countdown_finished_fires_and_info_steps_change_stream_info() {
     s.tick(2);
     assert_eq!(s.host.actions, ["done"]);
     let p = s.host.engine.snapshot();
-    assert_eq!(p.info["game"], InfoValue::text("Apex"));
-    // A value that holds a number stays a number.
-    assert_eq!(p.info["round"], InfoValue::Number { value: 2.0 });
-    assert_eq!(p.info["brb"], InfoValue::stopped());
+    let value = |n: &str| {
+        estream_project::variables::named(&p.variables, n)
+            .unwrap()
+            .value
+            .clone()
+    };
+    assert_eq!(value("game"), VarValue::Text("Apex".into()));
+    // Typed text is read as the variable's type.
+    assert_eq!(value("round"), VarValue::Number(2.0));
+    assert_eq!(value("brb"), VarValue::Countdown(Countdown::default()));
+    s.runner.variable_changed("game", s.t0);
+    s.tick(3);
+    assert_eq!(s.host.actions, ["done", "game"]);
+}
+
+#[test]
+fn set_variable_says_what_fits() {
+    use estream_project::{VarValue, Variable};
+    let s = setup();
+    s.host
+        .engine
+        .execute(Command::AddVariable {
+            variable: Variable::new("score", VarValue::Number(0.0)),
+            index: 0,
+        })
+        .unwrap();
+    let p = s.host.engine.snapshot();
+    let err = Command::set_variable(&p, "score", &serde_json::json!("high")).unwrap_err();
+    assert_eq!(err, "“score” takes a number");
+    assert!(Command::set_variable(&p, "nope", &serde_json::json!(1)).is_err());
 }

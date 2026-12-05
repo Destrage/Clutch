@@ -22,9 +22,9 @@ pub struct Project {
     /// Soundboard pads and pages.
     #[serde(default, skip_serializing_if = "crate::Soundboard::is_empty")]
     pub soundboard: crate::Soundboard,
-    /// Stream info shared by the setup's pages and text sources.
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub info: crate::Info,
+    /// Stream variables, in the order the Variables panel lists them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variables: Vec<crate::Variable>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -311,6 +311,9 @@ pub struct SourceDef {
     /// Video filters, applied in order wherever the source appears.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub filters: Vec<FilterDef>,
+    /// Settings bound to stream variables (setting key to variable).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub bindings: std::collections::BTreeMap<String, estream_core::VariableId>,
 }
 
 /// How a source is monitored (heard locally by the streamer).
@@ -400,6 +403,7 @@ impl SourceDef {
             settings,
             audio: AudioConfig::default(),
             filters: Vec::new(),
+            bindings: Default::default(),
         }
     }
 }
@@ -418,7 +422,7 @@ impl Project {
             transition: crate::Transition::default(),
             automation: crate::Automation::default(),
             soundboard: crate::Soundboard::default(),
-            info: crate::Info::new(),
+            variables: Vec::new(),
         }
     }
 

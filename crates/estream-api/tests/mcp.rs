@@ -124,13 +124,13 @@ impl Studio for FakeStudio {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_millis() as i64;
+        let command = estream_engine::Command::set_variable(
+            &self.engine.snapshot(),
+            key,
+            &json!(now + minutes * 60_000),
+        )?;
         self.engine
-            .execute(estream_engine::Command::SetInfo {
-                key: key.into(),
-                value: Some(estream_project::InfoValue::ending_at(
-                    now + minutes * 60_000,
-                )),
-            })
+            .execute(command)
             .map(|_| ())
             .map_err(|e| e.to_string())
     }
@@ -405,8 +405,9 @@ fn lists_tools_with_safety_annotations() {
         "stop_recording",
         "start_streaming",
         "stop_streaming",
-        "get_stream_info",
-        "set_stream_info",
+        "list_variables",
+        "set_variable",
+        "create_variable",
         "start_countdown",
         "stop_countdown",
         "reload_browser_source",
@@ -678,7 +679,7 @@ fn read_tools_never_return_secrets() {
 }
 
 #[test]
-fn stream_info_countdowns_and_page_reloads() {
+fn variables_countdowns_and_page_reloads() {
     let mut s = studio();
     let page = SourceDef::new("Starting Soon", "browser", json!({}));
     let page_id = page.id;
@@ -693,14 +694,48 @@ fn stream_info_countdowns_and_page_reloads() {
     let mut call = |s: &mut FakeStudio, name: &str, args: Value| {
         tool(&mut mcp, s, false, &session, name, args)
     };
+    for (name, kind) in [
+        ("game", "text"),
+        ("start", "countdown"),
+        ("round", "number"),
+    ] {
+        let (err, text) = call(
+            &mut s,
+            "create_variable",
+            json!({ "name": name, "type": kind }),
+        );
+        assert!(!err, "{text}");
+    }
     let (err, text) = call(
         &mut s,
-        "set_stream_info",
+        "set_variable",
         json!({ "name": "game", "value": "Apex" }),
     );
     assert!(!err, "{text}");
-    let info = &s.engine.snapshot().info;
-    assert_eq!(info["game"], estream_project::InfoValue::text("Apex"));
+    let value = |s: &FakeStudio, n: &str| {
+        estream_project::variables::named(&s.engine.snapshot().variables, n)
+            .unwrap()
+            .value
+            .clone()
+    };
+    assert_eq!(
+        value(&s, "game"),
+        estream_project::VarValue::Text("Apex".into())
+    );
+    // Values are read as the type, and refused when they don't fit.
+    let (err, _) = call(
+        &mut s,
+        "set_variable",
+        json!({ "name": "round", "value": "3" }),
+    );
+    assert!(!err);
+    assert_eq!(value(&s, "round"), estream_project::VarValue::Number(3.0));
+    let (err, text) = call(
+        &mut s,
+        "set_variable",
+        json!({ "name": "round", "value": "high" }),
+    );
+    assert!(err && text.contains("takes a number"), "{text}");
     let (err, text) = call(
         &mut s,
         "start_countdown",
@@ -708,10 +743,10 @@ fn stream_info_countdowns_and_page_reloads() {
     );
     assert!(!err, "{text}");
     assert!(text.contains("started"), "{text}");
-    let (err, text) = call(&mut s, "get_stream_info", json!({}));
+    let (err, text) = call(&mut s, "list_variables", json!({}));
     assert!(!err);
     let v: Value = serde_json::from_str(&text).unwrap();
-    let list = v["stream_info"].as_array().unwrap();
+    let list = v["variables"].as_array().unwrap();
     let start = list.iter().find(|i| i["name"] == "start").unwrap();
     assert_eq!(start["type"], "countdown");
     assert_eq!(start["running"], true);
@@ -719,15 +754,15 @@ fn stream_info_countdowns_and_page_reloads() {
     // A countdown can't be set as text.
     let (err, _) = call(
         &mut s,
-        "set_stream_info",
+        "set_variable",
         json!({ "name": "start", "value": "x" }),
     );
     assert!(err);
     let (err, _) = call(&mut s, "stop_countdown", json!({ "name": "start" }));
     assert!(!err);
     assert_eq!(
-        s.engine.snapshot().info["start"],
-        estream_project::InfoValue::stopped()
+        value(&s, "start"),
+        estream_project::VarValue::Countdown(Default::default())
     );
     // Pages reload by name; other names list the pages there are.
     let (err, _) = call(

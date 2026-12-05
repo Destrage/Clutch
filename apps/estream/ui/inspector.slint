@@ -12,6 +12,100 @@ import { AudioSettings } from "sound.slint";
 import { KindIcon } from "panels.slint";
 import { ColorSwatch } from "color.slint";
 
+// One line of the binding menu.
+component BindItem inherits Rectangle {
+    in property <string> text;
+    in property <image> icon;
+    in property <bool> checked;
+    callback clicked;
+    height: 28px * Theme.grow;
+    border-radius: Theme.radius-s;
+    background: ta.has-hover ? Theme.hover : root.checked ? Theme.accent-soft : transparent;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 8px;
+        VerticalLayout { alignment: center; Icon { source: root.icon; size: 14px; tint: Theme.text-muted; } }
+        Text {
+            text: root.text;
+            color: Theme.text;
+            font-size: Theme.font-m;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// The link button beside a setting: bind it to a stream variable, make a variable from it, or
+// unbind it.
+component BindButton inherits Rectangle {
+    in property <PropRow> prop;
+    callback bind(string);
+    width: 24px;
+    height: 24px;
+    IconButton {
+        size: 24px;
+        icon-size: 14px;
+        icon: Icons.link;
+        toggled: root.prop.bound != "";
+        tooltip: root.prop.bound != "" ? "Bound to the variable " + root.prop.bound : "Take this from a stream variable";
+        clicked => { menu.show(); }
+    }
+    menu := PopupWindow {
+        x: root.width - self.width;
+        y: root.height + 4px;
+        width: 240px;
+        height: min(items.preferred-height, 340px * Theme.grow);
+        Rectangle {
+            background: Theme.surface-3;
+            border-radius: Theme.radius-m;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            drop-shadow-blur: 16px;
+            drop-shadow-color: #00000060;
+            Flickable {
+                content-height: items.preferred-height;
+                items := VerticalLayout {
+                    padding: 4px;
+                    BindItem {
+                        text: "Make a variable from this";
+                        icon: Icons.plus;
+                        clicked => { root.bind("+"); }
+                    }
+                    if root.prop.bound != "": BindItem {
+                        text: "Unbind";
+                        icon: Icons.x;
+                        clicked => { root.bind("-"); }
+                    }
+                    Rectangle { height: 1px; background: Theme.border; }
+                    if root.prop.bind-choices.length == 0: Text {
+                        text: "No variables of this type yet";
+                        color: Theme.text-faint;
+                        font-size: Theme.font-s;
+                        height: 28px * Theme.grow;
+                        vertical-alignment: center;
+                        horizontal-alignment: center;
+                    }
+                    for name in root.prop.bind-choices: BindItem {
+                        text: name;
+                        icon: Icons.braces;
+                        checked: name == root.prop.bound;
+                        clicked => { root.bind(name); }
+                    }
+                }
+            }
+        }
+    }
+}
+
 // Editor for one generic source property.
 export component PropEditor inherits VerticalLayout {
     in property <PropRow> prop;
@@ -29,6 +123,9 @@ export component PropEditor inherits VerticalLayout {
     callback gradient(string, int, float);
     callback gradient-color(int, color);
     callback gradient-text(int, string);
+    /// Binding: a variable's name, "+" (make a variable from this), "-" (unbind) or "open"
+    /// (show the bound variable in the Variables panel).
+    callback bind(string);
 
     property <int> stop: clamp(root.prop.stop, 0, max(0, root.prop.stops.length - 1));
     property <GradientStopRow> current: root.prop.stops.length > 0 ? root.prop.stops[root.stop] : { at: 0, color: #000000, hex: "" };
@@ -37,30 +134,98 @@ export component PropEditor inherits VerticalLayout {
     property <bool> number: root.prop.kind == "int" || root.prop.kind == "float";
     property <bool> slider: root.number && root.prop.step > 0
         && (root.prop.maximum - root.prop.minimum) / root.prop.step <= 1000;
+    /// Not bound to a variable: the setting's own editor shows.
+    property <bool> free: root.prop.bound == "";
 
     spacing: 4px;
-    if prop.kind != "bool" && !root.slider: Text {
-        text: root.prop.label;
-        color: Theme.text-muted;
-        font-size: Theme.font-s;
-        wrap: word-wrap;
+    if (prop.kind != "bool" && !root.slider) || !root.free: HorizontalLayout {
+        spacing: 6px;
+        Text {
+            text: root.prop.label;
+            color: Theme.text-muted;
+            font-size: Theme.font-s;
+            wrap: word-wrap;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        if root.prop.bindable: BindButton {
+            prop: root.prop;
+            bind(v) => { root.bind(v); }
+        }
     }
-    if prop.kind == "bool": Toggle {
-        label: root.prop.label;
-        checked: root.prop.flag;
-        toggled(v) => { root.set-flag(v); }
+    // Bound to a variable: its name and value instead of the editor.
+    if !root.free: Rectangle {
+        height: chip.preferred-height;
+        border-radius: Theme.radius-s;
+        background: Theme.accent.with-alpha(0.10);
+        border-width: 1px;
+        border-color: chip-ta.has-hover ? Theme.accent : Theme.accent.with-alpha(0.35);
+        accessible-role: button;
+        accessible-label: root.prop.label + " is bound to the variable " + root.prop.bound;
+        accessible-action-default => { root.bind("open"); }
+        chip := HorizontalLayout {
+            padding: 6px;
+            spacing: 6px;
+            VerticalLayout { alignment: center; Icon { source: Icons.braces; size: 14px; tint: Theme.accent; } }
+            Text {
+                text: root.prop.bound;
+                color: Theme.accent;
+                font-size: Theme.font-s;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+            Text {
+                text: root.prop.bound-value;
+                color: Theme.text-muted;
+                font-size: Theme.font-s;
+                vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+        }
+        chip-ta := TouchArea {
+            mouse-cursor: MouseCursor.pointer;
+            clicked => { root.bind("open"); }
+        }
     }
-    if root.slider: ValueSlider {
-        label: root.prop.label;
-        value: root.prop.number;
-        minimum: root.prop.minimum;
-        maximum: root.prop.maximum;
-        step: root.prop.step;
-        decimals: root.prop.decimals;
-        changed(v) => { root.set-number(v); }
-        committed => { root.commit(); }
+    if root.free && prop.kind == "bool": HorizontalLayout {
+        spacing: 6px;
+        Toggle {
+            label: root.prop.label;
+            checked: root.prop.flag;
+            horizontal-stretch: 1;
+            toggled(v) => { root.set-flag(v); }
+        }
+        if root.prop.bindable: VerticalLayout {
+            alignment: center;
+            BindButton {
+                prop: root.prop;
+                bind(v) => { root.bind(v); }
+            }
+        }
     }
-    if root.number && !root.slider: NumberField {
+    if root.free && root.slider: HorizontalLayout {
+        spacing: 6px;
+        ValueSlider {
+            label: root.prop.label;
+            value: root.prop.number;
+            minimum: root.prop.minimum;
+            maximum: root.prop.maximum;
+            step: root.prop.step;
+            decimals: root.prop.decimals;
+            horizontal-stretch: 1;
+            changed(v) => { root.set-number(v); }
+            committed => { root.commit(); }
+        }
+        if root.prop.bindable: VerticalLayout {
+            alignment: start;
+            BindButton {
+                prop: root.prop;
+                bind(v) => { root.bind(v); }
+            }
+        }
+    }
+    if root.free && root.number && !root.slider: NumberField {
         label: "";
         value: root.prop.number;
         minimum: root.prop.minimum;
@@ -70,25 +235,25 @@ export component PropEditor inherits VerticalLayout {
         changed(v) => { root.set-number(v); }
         committed => { root.commit(); }
     }
-    if prop.kind == "text": TextField {
+    if root.free && prop.kind == "text": TextField {
         text: root.prop.text;
         label: root.prop.label;
         edited(t) => { root.set-text(t); }
         accepted => { root.commit(); }
     }
-    if prop.kind == "multiline": TextArea {
+    if root.free && prop.kind == "multiline": TextArea {
         text: root.prop.text;
         label: root.prop.label;
         edited(t) => { root.set-text(t); }
     }
-    if prop.kind == "select": Select {
+    if root.free && prop.kind == "select": Select {
         label: root.prop.label;
         options: root.prop.options;
         current-index: root.prop.index;
         selected(i) => { root.set-index(i); }
         opening => { root.refresh(); }
     }
-    if prop.kind == "path": HorizontalLayout {
+    if root.free && prop.kind == "path": HorizontalLayout {
         spacing: 6px;
         TextField {
             text: root.prop.text;
@@ -98,11 +263,11 @@ export component PropEditor inherits VerticalLayout {
         }
         Button { text: "Browse…"; clicked => { root.browse(); } }
     }
-    if prop.kind == "button": HorizontalLayout {
+    if root.free && prop.kind == "button": HorizontalLayout {
         alignment: start;
         Button { text: root.prop.text; clicked => { root.browse(); } }
     }
-    if prop.kind == "color": HorizontalLayout {
+    if root.free && prop.kind == "color": HorizontalLayout {
         spacing: 6px;
         ColorSwatch {
             value: root.prop.color;
@@ -118,7 +283,7 @@ export component PropEditor inherits VerticalLayout {
     }
     // A gradient: a preview bar with a handle per color (drag to move, click the bar to add),
     // the selected color, and the shape.
-    if prop.kind == "gradient": VerticalLayout {
+    if root.free && prop.kind == "gradient": VerticalLayout {
         spacing: 8px;
         bar := Rectangle {
             height: 30px;
@@ -344,6 +509,9 @@ export component InspectorPanel inherits Panel {
     callback media-seek(float);
     in property <bool> browser: false;
     in property <string> browser-status;
+    /// The selected page lists inputs that name variables (Connect to variables).
+    in property <bool> browser-inputs;
+    callback browser-connect();
     callback browser-reload();
     in property <[string]> video-filter-kinds;
     callback vfilter-add(int);
@@ -364,6 +532,8 @@ export component InspectorPanel inherits Panel {
     callback prop-gradient-text(string, int, string);
     callback prop-index(string, int);
     callback prop-browse(string);
+    /// A setting's link button: (key, variable name | "+" | "-" | "open").
+    callback prop-bind(string, string);
     callback prop-refresh();
     /// Close the panel (deselect).
     callback close();
@@ -533,6 +703,7 @@ export component InspectorPanel inherits Panel {
                         gradient-color(i, c) => { root.prop-gradient-color(prop.key, i, c); }
                         gradient-text(i, t) => { root.prop-gradient-text(prop.key, i, t); }
                         browse => { root.prop-browse(prop.key); }
+                        bind(v) => { root.prop-bind(prop.key, v); }
                         commit => { root.commit(); }
                         refresh => { root.prop-refresh(); }
                     }
@@ -547,6 +718,27 @@ export component InspectorPanel inherits Panel {
                         VerticalLayout {
                             alignment: center;
                             Button { text: "Refresh"; icon: Icons.refresh; has-icon: true; tooltip: "Reload the page"; clicked => { root.browser-reload(); } }
+                        }
+                    }
+                    if root.browser-inputs: HorizontalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: "Its inputs can take their values from stream variables of the same names.";
+                            color: Theme.text-muted;
+                            font-size: Theme.font-xs;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                            wrap: word-wrap;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Button {
+                                text: "Connect to variables";
+                                icon: Icons.link;
+                                has-icon: true;
+                                tooltip: "Bind each input to the variable it names, making the ones this setup doesn't have";
+                                clicked => { root.browser-connect(); }
+                            }
                         }
                     }
                 }

@@ -72,7 +72,7 @@ pub trait Studio {
     ) -> Result<Option<PathBuf>, String>;
     /// Saves a clip of the replay buffer (the clip hotkey's length). Saving finishes in the
     /// background; the file is reported through [`Studio::last_replay`] once written.
-    /// Starts stream info countdown `key` for the minutes, or to the local clock time, in
+    /// Starts countdown variable `key` for the minutes, or to the local clock time, in
     /// `spec` (`5`, `2.5`, `21:00`).
     fn start_countdown(&mut self, _key: &str, _spec: &str) -> Result<(), String> {
         Err("countdowns aren't available here".into())

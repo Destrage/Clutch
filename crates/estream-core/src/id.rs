@@ -74,6 +74,11 @@ define_id!(
     PadId,
     "pad"
 );
+define_id!(
+    /// Identifies a stream variable.
+    VariableId,
+    "var"
+);
 
 #[cfg(test)]
 mod tests {

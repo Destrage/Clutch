@@ -129,8 +129,10 @@ pub enum Trigger {
         game: Option<String>,
         event: GameEventKind,
     },
-    /// A stream info countdown (by name) reaches zero.
+    /// A countdown variable (by name) reaches zero.
     CountdownFinished { key: String },
+    /// A variable (by name) gets a new value.
+    VariableChanged { key: String },
 }
 
 /// The kinds of game event a trigger can wait for (see the clip integrations).
@@ -228,12 +230,13 @@ pub enum Step {
     Wait {
         ms: u32,
     },
-    /// Sets a shared stream info value (text, or a number when it holds one).
-    SetInfo {
+    /// Sets a variable (by name) to a value typed as text, read as the variable's type.
+    #[serde(alias = "set_info")]
+    SetVariable {
         key: String,
         value: String,
     },
-    /// Starts a stream info countdown: minutes (`5`) or a clock time to count to (`21:00`).
+    /// Starts a countdown variable: minutes (`5`) or a clock time to count to (`21:00`).
     StartCountdown {
         key: String,
         spec: String,

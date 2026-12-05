@@ -162,6 +162,13 @@ export struct PropRow {
     center-y: float,
     radius: float,
     preview: image,
+    /// Can be bound to a stream variable; `bound` names the variable it is bound to.
+    bindable: bool,
+    bound: string,
+    /// The bound variable's value, as text.
+    bound-value: string,
+    /// The variables that fit this setting.
+    bind-choices: [string],
 }
 export struct Inspect {
     has: bool,
@@ -378,15 +385,31 @@ export struct LiveRow {
 }
 
 /// A shared stream info value in the live panel (game, next stream, countdowns).
-export struct InfoRow {
-    key: string,
-    label: string,
-    /// 0 text, 1 number, 2 countdown
+export struct VarRow {
+    id: string,
+    name: string,
+    /// 0 text, 1 number, 2 on/off, 3 color, 4 file, 5 choice, 6 list, 7 countdown
     kind: int,
-    /// Text and numbers: the value. Countdowns: the time left while running.
-    value: string,
-    /// Countdowns: running.
+    /// The value as text (the edit waiting for Apply, if any); countdowns: the time left.
+    text: string,
+    /// On/off: the value.
+    on: bool,
+    /// Color: the value.
+    color: color,
+    /// Choice: the options and the chosen one.
+    options: [string],
+    index: int,
+    /// Choice: the options, one per line (for editing them).
+    options-text: string,
+    /// Countdown: running.
     running: bool,
+    /// Edited, not yet applied.
+    pending: bool,
+    shared: bool,
+    /// How many source settings are bound to it.
+    uses: int,
+    /// Built in (uptime, time, title, category): read-only.
+    builtin: bool,
 }
 
 /// A Discord webhook in Settings → Stream → Sharing.

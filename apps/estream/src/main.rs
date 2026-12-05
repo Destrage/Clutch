@@ -30,12 +30,12 @@ mod share;
 mod shell;
 mod soundboard;
 mod speedtest;
-mod stream_info;
 #[cfg(test)]
 mod theme_contrast;
 mod tour;
 mod twitch;
 mod update;
+mod variables_ui;
 mod viewers;
 mod youtube;
 mod zoom;

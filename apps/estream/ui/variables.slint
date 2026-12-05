@@ -1,0 +1,315 @@
+// The Variables panel: the setup's stream variables, each with an editor for its type. Edits
+// wait for Apply (all at once, one undo step); countdowns start and stop at once.
+
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { VarRow } from "types.slint";
+import { Button, IconButton, Icon, TextField, TextArea, Toggle, Select } from "widgets.slint";
+import { ColorSwatch } from "color.slint";
+
+// A variable's name, type, options and sharing; moving and removing it.
+component VarSettings inherits Rectangle {
+    in property <VarRow> entry;
+    in property <[string]> kinds;
+    callback act(string, string, string);
+    width: 24px;
+    height: 24px;
+    IconButton {
+        icon: Icons.settings;
+        size: 24px;
+        icon-size: 14px;
+        tooltip: "Name, type, sharing";
+        clicked => { popup.show(); }
+    }
+    popup := PopupWindow {
+        x: root.width - self.width;
+        y: root.height + 4px;
+        width: 280px;
+        height: body.preferred-height;
+        close-policy: close-on-click-outside;
+        Rectangle {
+            background: Theme.surface-3;
+            border-radius: Theme.radius-m;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            drop-shadow-blur: 16px;
+            drop-shadow-color: #00000060;
+        }
+        body := VerticalLayout {
+            padding: 10px;
+            spacing: 8px;
+            Text { text: "Name"; color: Theme.text-muted; font-size: Theme.font-s; }
+            TextField {
+                text: root.entry.name;
+                label: "Name";
+                accepted(t) => { root.act("rename", root.entry.id, t); }
+            }
+            Text { text: "Type"; color: Theme.text-muted; font-size: Theme.font-s; }
+            Select {
+                label: "Type";
+                options: root.kinds;
+                current-index: root.entry.kind;
+                selected(i) => { root.act("retype", root.entry.id, i); }
+            }
+            if root.entry.kind == 5: VerticalLayout {
+                spacing: 6px;
+                Text { text: "Options, one per line"; color: Theme.text-muted; font-size: Theme.font-s; }
+                opts := TextArea {
+                    text: root.entry.options-text;
+                    label: "Options, one per line";
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    Button { text: "Save options"; clicked => { root.act("options", root.entry.id, opts.text); } }
+                }
+            }
+            Toggle {
+                label: "Same in every setup";
+                checked: root.entry.shared;
+                toggled(v) => { root.act("share", root.entry.id, v ? "true" : "false"); }
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                Button { text: "Move up"; kind: "ghost"; clicked => { root.act("move", root.entry.id, "-1"); } }
+                Button { text: "Move down"; kind: "ghost"; clicked => { root.act("move", root.entry.id, "1"); } }
+                Rectangle { horizontal-stretch: 1; }
+                Button {
+                    text: "Remove";
+                    kind: "danger";
+                    tooltip: root.entry.uses > 0 ? "Settings bound to it go back to their own values" : "";
+                    clicked => { root.act("remove", root.entry.id, ""); }
+                }
+            }
+        }
+    }
+}
+
+export component VariablesPanel inherits Rectangle {
+    in property <[VarRow]> vars;
+    in property <[string]> kinds;
+    /// Edits waiting for Apply.
+    in property <int> pending;
+    callback act(string, string, string);
+
+    /// The height that fits every row (the studio panel uses it, up to the space it has).
+    out property <length> fit-height: body.preferred-height;
+
+    background: Theme.surface;
+    border-radius: Theme.radius-l;
+    border-width: 1px;
+    border-color: Theme.border;
+    clip: true;
+    accessible-role: groupbox;
+    accessible-label: "Variables";
+    TouchArea { scroll-event(e) => { EventResult.accept } }
+
+    body := VerticalLayout {
+        padding: 10px;
+        spacing: 8px;
+        HorizontalLayout {
+            spacing: 8px;
+            VerticalLayout { alignment: center; Icon { source: Icons.braces; size: 16px; tint: Theme.text-muted; } }
+            Text {
+                text: "Variables";
+                color: Theme.text;
+                font-size: Theme.font-m;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            if root.pending > 0: Button {
+                text: "Revert";
+                kind: "ghost";
+                tooltip: "Drop the edits that aren't applied";
+                clicked => { root.act("revert", "", ""); }
+            }
+            Button {
+                text: root.pending > 1 ? "Apply " + root.pending : "Apply";
+                kind: root.pending > 0 ? "primary" : "default";
+                enabled: root.pending > 0;
+                tooltip: "Every source using these variables changes at once";
+                clicked => { root.act("apply", "", ""); }
+            }
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    icon: Icons.x;
+                    tooltip: "Close";
+                    clicked => { root.act("hide", "", ""); }
+                }
+            }
+        }
+        if root.vars.length == 0: Text {
+            text: "Values your scenes show: tonight's game, a logo, a countdown. Add one here, or use a setting's link button in the Inspector.";
+            color: Theme.text-muted;
+            font-size: Theme.font-s;
+            wrap: word-wrap;
+        }
+        Flickable {
+            vertical-stretch: 1;
+            min-height: min(rows.preferred-height, 120px);
+            preferred-height: rows.preferred-height;
+            content-height: rows.preferred-height;
+            rows := VerticalLayout {
+                spacing: 6px;
+                for v in root.vars: HorizontalLayout {
+                    spacing: 8px;
+                    opacity: v.builtin ? 0.7 : 1;
+                    // A bar marks edits waiting for Apply.
+                    Rectangle {
+                        width: 3px;
+                        border-radius: 1.5px;
+                        background: v.pending ? Theme.accent : transparent;
+                    }
+                    VerticalLayout {
+                        width: 112px;
+                        alignment: center;
+                        HorizontalLayout {
+                            spacing: 4px;
+                            Text {
+                                text: v.name;
+                                color: Theme.text;
+                                font-size: Theme.font-s;
+                                font-weight: 600;
+                                overflow: elide;
+                                vertical-alignment: center;
+                            }
+                            if v.shared: VerticalLayout {
+                                alignment: center;
+                                Icon { source: Icons.globe; size: 12px; tint: Theme.text-faint; }
+                            }
+                        }
+                        Text {
+                            text: v.builtin ? "Built in" : root.kinds[v.kind] + (v.uses == 1 ? " · 1 use" : v.uses > 1 ? " · " + v.uses + " uses" : "");
+                            color: Theme.text-faint;
+                            font-size: Theme.font-xs;
+                            overflow: elide;
+                        }
+                    }
+                    if v.builtin: Text {
+                        text: v.text;
+                        color: Theme.text-muted;
+                        font-size: Theme.font-m;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    if !v.builtin && (v.kind == 0 || v.kind == 1): TextField {
+                        text: v.text;
+                        label: v.name;
+                        input-type: v.kind == 1 ? InputType.decimal : InputType.text;
+                        edited(t) => { root.act("edit", v.id, t); }
+                        accepted => { root.act("apply", "", ""); }
+                    }
+                    if !v.builtin && v.kind == 2: HorizontalLayout {
+                        horizontal-stretch: 1;
+                        Toggle {
+                            label: v.on ? "On" : "Off";
+                            checked: v.on;
+                            toggled(on) => { root.act("edit", v.id, on ? "true" : "false"); }
+                        }
+                    }
+                    if !v.builtin && v.kind == 3: HorizontalLayout {
+                        spacing: 6px;
+                        horizontal-stretch: 1;
+                        ColorSwatch {
+                            value: v.color;
+                            target: "var:" + v.id;
+                            label: v.name;
+                        }
+                        TextField {
+                            text: v.text;
+                            label: v.name;
+                            placeholder: "#rrggbb";
+                            edited(t) => { root.act("edit", v.id, t); }
+                            accepted => { root.act("apply", "", ""); }
+                        }
+                    }
+                    if !v.builtin && v.kind == 4: HorizontalLayout {
+                        spacing: 6px;
+                        horizontal-stretch: 1;
+                        TextField {
+                            text: v.text;
+                            label: v.name;
+                            placeholder: "No file chosen";
+                            edited(t) => { root.act("edit", v.id, t); }
+                        }
+                        Button { text: "Browse…"; clicked => { root.act("browse", v.id, ""); } }
+                    }
+                    if !v.builtin && v.kind == 5: Select {
+                        horizontal-stretch: 1;
+                        label: v.name;
+                        options: v.options;
+                        current-index: v.index;
+                        selected(i) => { root.act("choose", v.id, i); }
+                    }
+                    if !v.builtin && v.kind == 6: TextArea {
+                        horizontal-stretch: 1;
+                        text: v.text;
+                        label: v.name;
+                        edited(t) => { root.act("edit", v.id, t); }
+                    }
+                    if !v.builtin && v.kind == 7: HorizontalLayout {
+                        spacing: 6px;
+                        horizontal-stretch: 1;
+                        Text {
+                            text: v.running ? v.text : "Off";
+                            min-width: 48px;
+                            color: v.running ? Theme.text : Theme.text-faint;
+                            font-size: Theme.font-m;
+                            font-weight: v.running ? 700 : 400;
+                            vertical-alignment: center;
+                            accessible-role: text;
+                            accessible-label: v.name + (v.running ? ": " + v.text + " left" : ": not running");
+                        }
+                        spec := TextField {
+                            placeholder: "5 or 21:00";
+                            label: "Minutes, or a time to count to, for " + v.name;
+                            accepted(t) => { root.act("start", v.id, t); self.text = ""; }
+                        }
+                        Button {
+                            text: "Start";
+                            tooltip: "Count down the minutes typed (5 when empty), or to the time typed (21:00)";
+                            clicked => { root.act("start", v.id, spec.text); spec.text = ""; }
+                        }
+                        if v.running: Button {
+                            text: "Stop";
+                            kind: "ghost";
+                            clicked => { root.act("stop", v.id, ""); }
+                        }
+                    }
+                    if !v.builtin: VerticalLayout {
+                        alignment: center;
+                        VarSettings {
+                            entry: v;
+                            kinds: root.kinds;
+                            act(k, id, value) => { root.act(k, id, value); }
+                        }
+                    }
+                }
+            }
+        }
+        // Add a variable: a name and a type.
+        HorizontalLayout {
+            spacing: 6px;
+            new-name := TextField {
+                placeholder: "New variable, e.g. game";
+                label: "New variable name";
+                accepted(t) => { root.act("add", t, new-kind.current-index); self.text = ""; }
+            }
+            new-kind := Select {
+                width: 120px;
+                label: "Type";
+                options: root.kinds;
+                current-index: 0;
+                selected(i) => { self.current-index = i; }
+            }
+            Button {
+                text: "Add";
+                has-icon: true;
+                icon: Icons.plus;
+                clicked => { root.act("add", new-name.text, new-kind.current-index); new-name.text = ""; }
+            }
+        }
+    }
+}

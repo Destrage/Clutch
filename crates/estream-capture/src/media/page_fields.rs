@@ -1,9 +1,10 @@
-//! Page fields: the settings a page lists in a `clutch.json` next to its HTML file. Clutch
-//! shows them in the Inspector and sends their values to the page (see the overlay server).
+//! Page inputs: the settings a page lists in a `clutch.json` next to its HTML file. Clutch
+//! shows them in the Inspector, where each can hold a value or be bound to a stream variable,
+//! and sends their values to the page (see the overlay server).
 //!
 //! ```json
-//! { "fields": [
-//!     { "id": "game", "type": "text", "label": "Game tonight", "default": "Apex" },
+//! { "inputs": [
+//!     { "id": "game", "type": "text", "label": "Game tonight", "variable": "game" },
 //!     { "id": "tips", "type": "list", "label": "Ticker lines" } ] }
 //! ```
 //!
@@ -11,6 +12,9 @@
 //! every other setting.
 
 use estream_core::Rgba8;
+use estream_engine::project::{
+    Countdown, FileFilter, VarKind, VarValue, Variable, variables::named,
+};
 use estream_engine::{PropKind, Property, SelectOption};
 use serde::Deserialize;
 use serde_json::Value;
@@ -36,9 +40,9 @@ pub struct Field {
     pub default: Value,
     #[serde(default)]
     pub hint: String,
-    /// Shared stream info this field shows (`add-clutch-pages` section 3).
-    #[serde(default)]
-    pub info: Option<String>,
+    /// The variable this input suggests binding to (`"variable": "game"`).
+    #[serde(default, alias = "info")]
+    pub variable: Option<String>,
     /// `number`: range and step.
     #[serde(default)]
     pub min: Option<f64>,
@@ -60,7 +64,8 @@ fn text_type() -> String {
 pub struct Manifest {
     #[serde(default)]
     pub name: String,
-    #[serde(default)]
+    /// The page's inputs (`"inputs"`, or `"fields"` as first written).
+    #[serde(default, rename = "inputs", alias = "fields")]
     pub fields: Vec<Field>,
     /// Sound levels and a spectrum the page wants (`"audio": { "source": "Music" }`).
     #[serde(default)]
@@ -101,68 +106,97 @@ impl Manifest {
         Ok(m)
     }
 
-    /// The Inspector settings for the fields the page keeps itself (shared ones are edited in
-    /// Stream info).
+    /// The Inspector settings for the page's inputs: each can hold a value or be bound to a
+    /// variable, like any setting.
     pub fn properties(&self) -> Vec<Property> {
-        self.fields
-            .iter()
-            .filter(|f| f.shared_key().is_none())
-            .map(Field::property)
-            .collect()
+        self.fields.iter().map(Field::property).collect()
     }
 
-    /// The fields that show shared stream info.
-    pub fn shared(&self) -> impl Iterator<Item = &Field> {
-        self.fields.iter().filter(|f| f.shared_key().is_some())
-    }
-
-    /// The field values to send to the page, from the source settings: defaults where unset,
-    /// colors as CSS, lists as arrays, images as addresses `asset` gives (empty without one).
-    /// Shared fields take their value from `info` (stream info as pages see it), or their
-    /// default.
-    pub fn values(&self, settings: &Value, info: &Value, asset: &dyn Fn(&Path) -> String) -> Value {
+    /// The input values to send to the page, from the source settings (with bound inputs
+    /// already holding their variables' values): defaults where unset, colors as CSS, lists
+    /// as arrays, images as addresses `asset` gives (empty without one), countdowns as
+    /// `{ ends_at_ms, paused_left_ms }` from the countdown variable they are bound to.
+    pub fn values(
+        &self,
+        settings: &Value,
+        vars: &[Variable],
+        asset: &dyn Fn(&Path) -> String,
+    ) -> Value {
         let mut out = serde_json::Map::new();
         for f in &self.fields {
-            if let Some(key) = f.shared_key() {
-                let v = info.get(key).cloned().unwrap_or_else(|| f.shared_default());
-                out.insert(f.id.clone(), v);
-                continue;
-            }
             let v = settings
-                .get(format!("{PREFIX}{}", f.id))
+                .get(f.key())
                 .cloned()
                 .unwrap_or_else(|| f.property().default);
-            out.insert(f.id.clone(), f.page_value(v, asset));
+            let v = if f.kind == "countdown" {
+                countdown(&v, vars)
+            } else {
+                f.page_value(v, asset)
+            };
+            out.insert(f.id.clone(), v);
         }
         Value::Object(out)
     }
 }
 
+/// The countdown a countdown input shows: the variable its value names (`{start}`, as a bound
+/// text setting gets it), or one that isn't running.
+fn countdown(v: &Value, vars: &[Variable]) -> Value {
+    let name = v.as_str().unwrap_or_default().trim();
+    let name = name.strip_prefix('{').and_then(|n| n.strip_suffix('}'));
+    let name = name.map(|n| n.strip_prefix("countdown:").unwrap_or(n).trim());
+    match name.and_then(|n| named(vars, n)).map(|v| &v.value) {
+        Some(VarValue::Countdown(c)) => c.to_json(),
+        _ => Countdown::default().to_json(),
+    }
+}
+
 impl Field {
-    /// The stream info this field shows: its `info` name, and every countdown (by id unless it
-    /// names one), since countdowns are started from Stream info.
-    pub fn shared_key(&self) -> Option<&str> {
-        match self.info.as_deref().map(str::trim) {
+    /// The variable this input suggests binding to: its `variable` name; a countdown without
+    /// one suggests its id, since it only counts with a countdown variable.
+    pub fn suggested(&self) -> Option<&str> {
+        match self.variable.as_deref().map(str::trim) {
             Some(k) if !k.is_empty() => Some(k),
             _ => (self.kind == "countdown").then_some(self.id.as_str()),
         }
     }
 
-    /// How a shared field shows before Stream info has its value.
-    pub fn shared_default(&self) -> Value {
+    /// A new variable named `name` that fits this input, holding its default.
+    pub fn new_variable(&self, name: &str) -> Variable {
+        let kind = VarKind::from_id(&self.kind).unwrap_or(VarKind::Text);
+        let default = self.property().default;
+        let value = VarValue::from_json(kind, &default).unwrap_or_else(|| VarValue::empty(kind));
+        let mut var = Variable::new(name, value);
         match self.kind.as_str() {
-            "countdown" => serde_json::json!({ "ends_at_ms": null, "paused_left_ms": null }),
-            _ if self.default.is_null() => Value::String(String::new()),
-            _ => self.default.clone(),
+            "image" => var.filter = FileFilter::Image,
+            "video" => var.filter = FileFilter::Video,
+            "audio" => var.filter = FileFilter::Audio,
+            _ => {}
         }
+        if kind == VarKind::Choice {
+            var.options = self
+                .options
+                .iter()
+                .filter_map(|o| match o {
+                    Value::Object(m) => m.get("value").and_then(Value::as_str),
+                    o => o.as_str(),
+                })
+                .map(str::to_owned)
+                .collect();
+        }
+        if kind == VarKind::Countdown {
+            var.value = VarValue::Countdown(Countdown::default());
+        }
+        var
     }
 
-    /// The label to show for the field.
+    /// The label to show for the input.
     pub fn title(&self) -> &str {
         self.label()
     }
 
-    fn key(&self) -> String {
+    /// The settings key holding the input's value.
+    pub fn key(&self) -> String {
         format!("{PREFIX}{}", self.id)
     }
 
@@ -184,7 +218,9 @@ impl Field {
                 let d = self.default.as_f64().unwrap_or(min.max(0.0).min(max));
                 Property::float(&key, label, min, max, self.step.unwrap_or(1.0), d)
             }
-            "bool" => Property::bool(&key, label, self.default.as_bool().unwrap_or(false)),
+            "bool" | "toggle" => {
+                Property::bool(&key, label, self.default.as_bool().unwrap_or(false))
+            }
             "color" => Property::new(
                 &key,
                 label,
@@ -239,6 +275,9 @@ impl Field {
                 Property::text(&key, label, true, &d).hint("One per line")
             }
             "multiline" => Property::text(&key, label, true, &text(&self.default)),
+            "countdown" => {
+                Property::text(&key, label, false, "").hint("Bind to a countdown variable")
+            }
             _ => Property::text(&key, label, false, &text(&self.default)),
         };
         if self.hint.is_empty() {
@@ -375,42 +414,70 @@ mod tests {
             "field_logo": "C:/logo.png",
             "field_accent": { "r": 255, "g": 0, "b": 0, "a": 128 },
         });
-        let v = m.values(&settings, &Value::Null, &|p| {
-            format!("/asset/{}", p.display())
-        });
+        let v = m.values(&settings, &[], &|p| format!("/asset/{}", p.display()));
         assert_eq!(v["game"], "PUBG");
         assert_eq!(v["tips"], serde_json::json!(["one", "two"]));
         assert_eq!(v["logo"], "/asset/C:/logo.png");
         assert_eq!(v["accent"], "rgba(255, 0, 0, 0.502)");
         assert_eq!(v["volume"], 0.5);
-        let v = m.values(&serde_json::json!({}), &Value::Null, &|_| String::new());
+        let v = m.values(&serde_json::json!({}), &[], &|_| String::new());
         assert_eq!(v["accent"], "#8ec5ff");
         assert_eq!(v["tips"], serde_json::json!(["Say hi", "Follow"]));
         assert_eq!(v["logo"], "");
     }
 
     #[test]
-    fn shared_fields_come_from_stream_info() {
+    fn inputs_suggest_variables_and_read_countdowns() {
         let m = Manifest::parse(
-            r#"{ "fields": [
-                { "id": "game", "label": "Game tonight", "default": "PUBG", "info": "game" },
+            r#"{ "inputs": [
+                { "id": "game", "label": "Game tonight", "default": "PUBG", "variable": "game" },
                 { "id": "start", "type": "countdown", "label": "Starting in" },
+                { "id": "logo", "type": "image", "variable": "logo" },
+                { "id": "mode", "type": "select", "options": ["chill", "ranked"], "variable": "mode" },
                 { "id": "tips", "type": "list" } ] }"#,
         )
         .unwrap();
-        // Only the page's own field shows in the Inspector.
+        // Every input is a setting, countdowns too.
         let keys: Vec<_> = m.properties().into_iter().map(|p| p.key).collect();
-        assert_eq!(keys, ["field_tips"]);
-        let shared: Vec<_> = m.shared().filter_map(Field::shared_key).collect();
-        assert_eq!(shared, ["game", "start"]);
-        // Values from stream info, defaults without it; a per-source value is ignored.
-        let settings = serde_json::json!({ "field_game": "ignored" });
-        let info = serde_json::json!({ "game": "Apex", "start": { "ends_at_ms": 9 } });
-        let v = m.values(&settings, &info, &|_| String::new());
-        assert_eq!(v["game"], "Apex");
+        assert_eq!(
+            keys,
+            [
+                "field_game",
+                "field_start",
+                "field_logo",
+                "field_mode",
+                "field_tips"
+            ]
+        );
+        let s: Vec<_> = m.fields.iter().map(Field::suggested).collect();
+        assert_eq!(
+            s,
+            [
+                Some("game"),
+                Some("start"),
+                Some("logo"),
+                Some("mode"),
+                None
+            ]
+        );
+        // New variables fit the input.
+        let game = m.fields[0].new_variable("game");
+        assert_eq!(game.value, VarValue::Text("PUBG".into()));
+        assert_eq!(m.fields[1].new_variable("start").kind(), VarKind::Countdown);
+        assert_eq!(m.fields[2].new_variable("logo").filter, FileFilter::Image);
+        let mode = m.fields[3].new_variable("mode");
+        assert_eq!(mode.options, ["chill", "ranked"]);
+        assert_eq!(mode.value, VarValue::Choice("chill".into()));
+        // A countdown input bound to a countdown variable gets its end time.
+        let vars = [Variable::new(
+            "start",
+            VarValue::Countdown(Countdown::ending_at(9)),
+        )];
+        let settings = serde_json::json!({ "field_start": "{start}" });
+        let v = m.values(&settings, &vars, &|_| String::new());
         assert_eq!(v["start"]["ends_at_ms"], 9);
-        let v = m.values(&settings, &Value::Null, &|_| String::new());
         assert_eq!(v["game"], "PUBG");
+        let v = m.values(&serde_json::json!({}), &vars, &|_| String::new());
         assert!(v["start"]["ends_at_ms"].is_null());
     }
 

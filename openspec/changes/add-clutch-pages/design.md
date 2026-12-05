@@ -5,14 +5,14 @@
 pub struct Variable {
     pub id: VariableId,          // stable: bindings use it, so renaming keeps them
     pub name: String,            // unique in the setup; used by {name} and the API
-    pub kind: VarKind,
-    pub value: VarValue,
+    pub value: VarValue,         // its variant is the type
+    pub options: Vec<String>,    // a choice's options
+    pub filter: FileFilter,      // a file's kind: any, image, video, audio
     pub shared: bool,            // same in every setup (shared file)
 }
-pub enum VarKind {
-    Text, Number { min: f64, max: f64, step: f64 }, Toggle, Color,
-    File { filter: FileFilter /* image | video | audio | any */ },
-    Choice { options: Vec<String> }, List, Countdown,
+pub enum VarValue {
+    Text(String), Number(f64), Toggle(bool), Color(Rgba8), File(String),
+    Choice(String), List(Vec<String>), Countdown(Countdown),
 }
 ```
 - `Project.variables: Vec<Variable>` (`serde(default)`, in panel order).
@@ -24,15 +24,20 @@ pub enum VarKind {
 ### Shared variables
 Like shared macros: `variables.json` next to the setups keeps the shared ones. A setup keeps a
 copy (older versions still open it); opening a setup replaces its shared variables from the
-file, matching by id, then by name. A change to a shared variable is saved to the file.
+file, matching by id, then by name (keeping the setup's id, so its bindings hold). A change
+to a shared variable is saved to the file.
 
 ## Commands
 - `SetVariables { set: Vec<(VariableId, VarValue)> }`: Apply sends one, so it is one undo step.
-- `AddVariable`, `RemoveVariable` (unbinds settings that used it, keeping the current value as
-  the fixed value), `UpdateVariable` (name, kind, shared; a kind change converts the value or
-  resets it, and unbinds settings the new kind doesn't fit).
+  Values must fit the variable (type, and a choice's options).
+- `AddVariable`, `RemoveVariable` (unbinds the settings that used it, which go back to their
+  own values), `UpdateVariable` (name, value, options, filter, sharing; the panel converts the
+  value when the type changes), `MoveVariable`.
 - `BindSetting { source, key, variable: Option<VariableId> }`.
-- `Change::VariablesChanged { ids }`.
+- `Change::VariablesChanged { ids, values }`; `values` is set only by `SetVariables`, so
+  "Variable changes" fires for new values, not renames.
+- `Command::set_variable(project, name, json)` reads a value as the variable's type (`"3"` for a
+  number, lines for a list) and says what fits when it doesn't; macros, the API and pages use it.
 
 ## Binding
 - `SourceDef.bindings: BTreeMap<String, VariableId>` (setting key to variable), `serde(default)`.
@@ -81,29 +86,31 @@ file, matching by id, then by name. A change to a shared variable is saved to th
     { "id": "logo", "type": "image", "label": "Logo", "variable": "logo" } ],
   "audio": { "source": "Music", "bands": 32 } }
 ```
-- Inputs become settings `input_<id>` of the browser source, of the matching kind, so they are
+- Inputs become settings `field_<id>` of the browser source, of the matching kind, so they are
   bindable like any setting. (`fields` is read as `inputs` too.)
 - `"variable"` suggests a name. **Connect to variables** (a button on the source) binds each
   such input to the variable of that name, creating missing ones with the input's type and
   default, as one undo step.
-- Countdown inputs are only meaningful bound to a countdown variable; unbound, they show as
-  "not running".
+- A countdown input is a text setting; bound to a countdown variable it holds `{name}`, and the
+  page gets that countdown's `{ ends_at_ms, paused_left_ms }`. Unbound, it isn't running.
 
 ### Messages
 | type | when | body |
 |---|---|---|
 | `config` | connect, on change | the page's inputs, resolved (`Clutch.on("inputs")`) |
-| `variables` | connect, on change | every variable by name, built-ins included |
+| `variables` | connect, on change | every variable by name, with `title` and `category` |
+| `error` | a refused `set` | `{ name, message }` |
 | `air` | connect, on change | `{ on, canvas, width, height, canvases }` |
 | `outputs` | connect, on change | `{ streaming, started_at_ms, recording, recording_started_at_ms }` |
 | `transition` | on a scene change | `{ to_scene, kind, duration_ms, point_ms }` |
 | `audio` | ~30 Hz, only if asked | `{ level, peak, bands }` |
 
 ### Pages setting variables
-With "Page can change variables" on, a page may send `{ "type": "set", "name", "value" }`. The
-server checks the source allows it and the value fits the variable's type, then the app applies
-it as a command (no Apply step: the page is the one editing). Refused sets are answered with an
-`error` message.
+With "Page can change variables" on, a page may send `{ "type": "set", "name", "value" }`
+(`Clutch.set(name, value)`). The server queues it; the app checks the source allows it and the
+value fits, then applies it as a command (no Apply step: the page is the one editing). Refused
+sets are answered with an `error` message. Between sends, the page's socket is read with a 1 ms
+timeout, so messages to the page still go out at once.
 
 ## On air, slowing down, sound
 - On air: a canvas's on-air scene shows the source (visible items, groups too); checked 4 times a
