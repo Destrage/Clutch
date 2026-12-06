@@ -195,6 +195,7 @@ component StepEditor inherits HorizontalLayout {
             : entry.kind == "variable" ? "Set variable"
             : entry.kind == "countdown" ? "Start countdown"
             : entry.kind == "countdown-stop" ? "Stop countdown"
+            : entry.kind == "cycle" ? "Next option"
             : entry.kind == "reload" ? "Reload page"
             : "Wait";
     }
@@ -403,6 +404,28 @@ component StepEditor inherits HorizontalLayout {
             edited(t) => { root.edit-text("step-value", root.index, t); }
         }
         if entry.kind == "countdown-stop": Rectangle { horizontal-stretch: 1; }
+    }
+    if entry.kind == "cycle": HorizontalLayout {
+        spacing: 8px;
+        horizontal-stretch: 1;
+        NameField {
+            width: 140px;
+            horizontal-stretch: 0;
+            label: "Variable";
+            placeholder: "Variable";
+            names: form.cycle-names;
+            none-text: "No choice or on/off variable named that";
+            text: entry.text;
+            edited(t) => { root.edit-text("step-key", root.index, t); }
+        }
+        Select {
+            width: 110px;
+            label: "Direction";
+            options: ["Next", "Previous"];
+            current-index: entry.mode;
+            selected(i) => { root.edit("step-mode", root.index, i); }
+        }
+        Rectangle { horizontal-stretch: 1; }
     }
     if entry.kind == "reload": Select {
         label: "Source";
@@ -664,17 +687,18 @@ export component AutomationDialog inherits Modal {
                         alignment: start;
                         Rectangle { width: 62px; }
                         Button { text: "Set variable"; kind: "ghost"; clicked => { root.edit("step-add", 11, 0); } }
+                        Button { text: "Next option"; kind: "ghost"; clicked => { root.edit("step-add", 16, 0); } }
                         Button { text: "Start countdown"; kind: "ghost"; clicked => { root.edit("step-add", 12, 0); } }
                         Button { text: "Stop countdown"; kind: "ghost"; clicked => { root.edit("step-add", 13, 0); } }
-                        Button { text: "Reload page"; kind: "ghost"; clicked => { root.edit("step-add", 14, 0); } }
-                        Button { text: "If / Otherwise"; kind: "ghost"; clicked => { root.edit("step-add", 15, 0); } }
                     }
-                    if root.form.pad-names.length > 0: HorizontalLayout {
+                    HorizontalLayout {
                         spacing: 4px;
                         alignment: start;
                         Rectangle { width: 62px; }
-                        Button { text: "Play pad"; kind: "ghost"; clicked => { root.edit("step-add", 9, 0); } }
-                        Button { text: "Stop sounds"; kind: "ghost"; clicked => { root.edit("step-add", 10, 0); } }
+                        Button { text: "Reload page"; kind: "ghost"; clicked => { root.edit("step-add", 14, 0); } }
+                        Button { text: "If / Otherwise"; kind: "ghost"; clicked => { root.edit("step-add", 15, 0); } }
+                        if root.form.pad-names.length > 0: Button { text: "Play pad"; kind: "ghost"; clicked => { root.edit("step-add", 9, 0); } }
+                        if root.form.pad-names.length > 0: Button { text: "Stop sounds"; kind: "ghost"; clicked => { root.edit("step-add", 10, 0); } }
                     }
                     if root.form.error != "": Text {
                         text: "Last run: " + root.form.error;

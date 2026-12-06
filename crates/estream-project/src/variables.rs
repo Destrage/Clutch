@@ -53,6 +53,33 @@ impl Variable {
                 _ => true,
             }
     }
+
+    /// The value one step on (one back with `back`): a choice's next option, wrapping
+    /// around (the first, or the last going back, when its value isn't one of them), or an
+    /// on/off flipped. Says why for other types and choices without options.
+    pub fn cycled(&self, back: bool) -> Result<VarValue, String> {
+        match &self.value {
+            VarValue::Toggle(on) => Ok(VarValue::Toggle(!on)),
+            VarValue::Choice(now) => {
+                let n = self.options.len();
+                if n == 0 {
+                    return Err(format!("“{}” has no options to cycle through", self.name));
+                }
+                let i = match (self.options.iter().position(|o| o == now), back) {
+                    (Some(i), false) => (i + 1) % n,
+                    (Some(i), true) => (i + n - 1) % n,
+                    (None, false) => 0,
+                    (None, true) => n - 1,
+                };
+                Ok(VarValue::Choice(self.options[i].clone()))
+            }
+            other => Err(format!(
+                "“{}” is {}: only choices and on/off variables can be cycled",
+                self.name,
+                other.kind().label().to_lowercase()
+            )),
+        }
+    }
 }
 
 /// What a variable holds.
@@ -591,6 +618,26 @@ pub(crate) fn upgrade_info(project: &mut Value) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn choices_cycle_and_toggles_flip() {
+        let mut game = Variable::new("game", VarValue::Choice("Valorant".into()));
+        game.options = vec!["Apex".into(), "PUBG".into(), "Valorant".into()];
+        assert_eq!(game.cycled(false), Ok(VarValue::Choice("Apex".into())));
+        assert_eq!(game.cycled(true), Ok(VarValue::Choice("PUBG".into())));
+        game.value = VarValue::Choice("gone".into());
+        assert_eq!(game.cycled(false), Ok(VarValue::Choice("Apex".into())));
+        assert_eq!(game.cycled(true), Ok(VarValue::Choice("Valorant".into())));
+        game.options.clear();
+        assert!(game.cycled(false).is_err());
+        let live = Variable::new("live", VarValue::Toggle(false));
+        assert_eq!(live.cycled(false), Ok(VarValue::Toggle(true)));
+        let title = Variable::new("title", VarValue::Text("x".into()));
+        assert_eq!(
+            title.cycled(false).unwrap_err(),
+            "“title” is text: only choices and on/off variables can be cycled"
+        );
+    }
 
     #[test]
     fn serde_round_trip() {
