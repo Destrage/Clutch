@@ -967,6 +967,132 @@ export component Select inherits Rectangle {
     }
 }
 
+/// Text matching for pickers, done in Rust.
+export global Matching {
+    /// The names that contain `query` (any case): exact matches first, then those starting
+    /// with it, then the rest; every name when `query` is empty.
+    pure callback names([string], string) -> [string];
+}
+
+/// A name typed or picked from a list (variables, countdowns). Clicking it opens a search box
+/// over it with the names under it: typing narrows the list and edits the name as it goes;
+/// Enter takes the first match, a click takes that name.
+export component NameField inherits Rectangle {
+    in property <string> text;
+    in property <string> placeholder;
+    in property <string> label;
+    in property <[string]> names;
+    /// Shown when nothing matches what's typed (e.g. "No variable named that").
+    in property <string> none-text: "No match";
+    callback edited(string);
+    property <string> query;
+    property <[string]> found: Matching.names(root.names, root.query);
+
+    height: 28px * Theme.grow;
+    preferred-width: 160px;
+    horizontal-stretch: 1;
+    border-radius: Theme.radius-s;
+    background: ta.has-hover ? Theme.surface-3 : Theme.surface-2;
+    border-width: 1px;
+    border-color: Theme.border;
+    accessible-role: combobox;
+    accessible-label: label != "" ? label : placeholder;
+    accessible-value: text;
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 6px;
+        Text {
+            text: root.text != "" ? root.text : root.placeholder;
+            color: root.text != "" ? Theme.text : Theme.text-faint;
+            font-size: Theme.font-m;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        VerticalLayout {
+            alignment: center;
+            Icon { source: Icons.chevron-down; size: 14px; }
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: MouseCursor.text;
+        clicked => {
+            root.query = root.text;
+            popup.show();
+        }
+    }
+    popup := PopupWindow {
+        x: 0;
+        y: 0;
+        width: max(root.width, 220px);
+        height: min(box.preferred-height, 360px * Theme.grow);
+        close-policy: close-on-click-outside;
+        Rectangle {
+            background: Theme.surface-3;
+            border-radius: Theme.radius-m;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            drop-shadow-blur: 16px;
+            drop-shadow-color: #00000060;
+        }
+        box := VerticalLayout {
+            padding: 4px;
+            spacing: 4px;
+            search := TextField {
+                label: root.label;
+                placeholder: root.placeholder;
+                text <=> root.query;
+                init => { self.focus(); }
+                edited(t) => { root.edited(t); }
+                accepted(t) => {
+                    if (root.found.length > 0) {
+                        root.edited(root.found[0]);
+                    }
+                    popup.close();
+                }
+            }
+            if root.found.length == 0: Text {
+                height: 28px * Theme.grow;
+                x: 8px;
+                text: root.names.length == 0 ? "Nothing to pick yet" : root.none-text;
+                color: Theme.text-faint;
+                font-size: Theme.font-s;
+                vertical-alignment: center;
+            }
+            Flickable {
+                height: min(root.found.length * 28px * Theme.grow, 300px * Theme.grow);
+                content-height: found-list.preferred-height;
+                found-list := VerticalLayout {
+                    for name[i] in root.found: Rectangle {
+                        height: 28px * Theme.grow;
+                        border-radius: Theme.radius-s;
+                        background: item-ta.has-hover ? Theme.hover : i == 0 && root.query != "" ? Theme.accent-soft : transparent;
+                        accessible-role: list-item;
+                        accessible-label: name;
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            Text {
+                                text: name;
+                                color: Theme.text;
+                                font-size: Theme.font-m;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                        item-ta := TouchArea {
+                            mouse-cursor: MouseCursor.pointer;
+                            clicked => {
+                                root.edited(name);
+                                popup.close();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 // Card-style panel container. Put a PanelHeader as the first child.
 export component Panel inherits Rectangle {
     background: Theme.surface;

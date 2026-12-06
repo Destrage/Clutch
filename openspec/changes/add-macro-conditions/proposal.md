@@ -40,6 +40,6 @@ started by hand. A macro can't look at a value and choose what to do.
 - Depends on add-clutch-pages (stream variables and the Variable changes trigger).
 - Old macro files load unchanged.
 - Opening a setup in an older Clutch: today a step type it doesn't know fails the whole
-  macro list. This change also makes a macro with an unknown step load switched off, with the
+  macro list. This change also makes a macro with an unknown step load but not run, with the
   step kept as it was, so later versions can add steps safely. Versions released before this
   change still can't read a setup that has If steps.

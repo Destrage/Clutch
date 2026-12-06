@@ -11,8 +11,8 @@ use estream_api::{Output, Studio};
 use estream_core::{CanvasId, MacroId, PadId, SceneId};
 use estream_engine::Command;
 use estream_project::{
-    Automation, Chord, GameEventKind, Macro, OutputKind, Project, Soundboard, Step, Transition,
-    Trigger,
+    Automation, Chord, Condition, GameEventKind, Macro, OutputKind, Project, Soundboard, Step,
+    Transition, Trigger,
 };
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -22,6 +22,11 @@ use std::time::{Duration, Instant};
 pub trait Host: Studio {
     /// Runs a command palette action by id; false if there's no such action.
     fn run_action(&mut self, id: &str) -> bool;
+    /// A built-in variable's value as text (`title`, `category`, `uptime`, `time`), for If
+    /// steps.
+    fn built_in_variable(&self, _key: &str) -> Option<String> {
+        None
+    }
     /// Asks for a clip of `before` seconds before now and `after` seconds after (saved once
     /// the after part is buffered), like the clip hotkey.
     fn save_clip(&mut self, before: Duration, after: Duration) -> Result<(), String>;
@@ -51,8 +56,28 @@ enum HotkeyTarget {
 
 struct Run {
     id: MacroId,
-    step: usize,
+    /// The next step at each level: the macro's own steps, then each If branch entered.
+    next: Vec<usize>,
+    /// The branch taken at each If entered (`true`: Then).
+    branches: Vec<bool>,
     wake: Instant,
+}
+
+/// The step list a run is in: the macro's steps, followed down the Ifs it entered. `None` if
+/// an edit took the branch away.
+fn list_at<'a>(steps: &'a [Step], next: &[usize], branches: &[bool]) -> Option<&'a [Step]> {
+    let mut list = steps;
+    for (level, then) in branches.iter().enumerate() {
+        match list.get(next[level].checked_sub(1)?)? {
+            Step::If {
+                then: yes,
+                otherwise,
+                ..
+            } => list = if *then { yes } else { otherwise },
+            _ => return None,
+        }
+    }
+    Some(list)
 }
 
 /// Watches triggers and runs macros.
@@ -487,10 +512,18 @@ impl Runner {
         }
         starts.push_back(now);
         tracing::info!(name = %m.name, "macro started");
+        if m.steps.iter().any(Step::has_unknown) {
+            self.errors.insert(
+                id,
+                "it has a step from a newer version of Clutch, so it doesn't run here".into(),
+            );
+            return;
+        }
         self.errors.remove(&id);
         self.running.push(Run {
             id,
-            step: 0,
+            next: vec![0],
+            branches: Vec::new(),
             wake: now,
         });
     }
@@ -508,9 +541,33 @@ impl Runner {
                 continue;
             };
             let mut waiting = false;
-            while let Some(step) = m.steps.get(self.running[i].step) {
-                self.running[i].step += 1;
+            loop {
+                let run = &mut self.running[i];
+                let Some(list) = list_at(&m.steps, &run.next, &run.branches) else {
+                    break;
+                };
+                let level = run.next.len() - 1;
+                let Some(step) = list.get(run.next[level]) else {
+                    if level == 0 {
+                        break;
+                    }
+                    // The end of a branch: back to the steps after its If.
+                    run.next.pop();
+                    run.branches.pop();
+                    continue;
+                };
+                run.next[level] += 1;
                 match step {
+                    Step::If { when, .. } => {
+                        let holds = check(host, when).unwrap_or_else(|e| {
+                            tracing::warn!(name = %m.name, error = %e, "macro condition failed");
+                            self.errors.insert(m.id, e);
+                            false
+                        });
+                        let run = &mut self.running[i];
+                        run.next.push(0);
+                        run.branches.push(holds);
+                    }
                     Step::Wait { ms: 0 } => {}
                     Step::Wait { ms } => {
                         self.running[i].wake = now + Duration::from_millis(*ms as u64);
@@ -662,6 +719,63 @@ pub fn execute(host: &mut dyn Host, step: &Step) -> Result<(), String> {
             )
         }
         Step::ReloadSource { source } => host.reload_source(*source),
+        // The runner enters Ifs itself; run alone, an If only checks its condition.
+        Step::If { when, .. } => check(host, when).map(|_| ()),
+        Step::Unknown(_) => Err("this step is from a newer version of Clutch".into()),
+    }
+}
+
+/// Whether an If step's condition holds now. A condition that can't be checked (a missing
+/// variable, a test that doesn't fit its type) is an error that says why.
+pub fn check(host: &dyn Host, when: &Condition) -> Result<bool, String> {
+    match when {
+        Condition::Variable { key, test, value } => {
+            let key = key.trim();
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as i64);
+            let p = host
+                .engine()
+                .ok_or("no scene collection is open")?
+                .snapshot();
+            if let Some(v) = estream_project::variables::named(&p.variables, key) {
+                return test.check(key, &v.value, value, now_ms);
+            }
+            match host.built_in_variable(key) {
+                Some(text) => {
+                    test.check(key, &estream_project::VarValue::Text(text), value, now_ms)
+                }
+                None => Err(format!("there's no variable “{key}”")),
+            }
+        }
+        Condition::SceneOnProgram { scene } => {
+            let p = host
+                .engine()
+                .ok_or("no scene collection is open")?
+                .snapshot();
+            let s = p.scene(*scene).ok_or("the scene no longer exists")?;
+            Ok(p.canvases
+                .iter()
+                .any(|c| c.id == s.canvas && c.active_scene == Some(*scene)))
+        }
+        Condition::OutputRunning { output } => Ok(host.output_status(output_of(*output)).active),
+    }
+}
+
+/// A condition in words: `“game” is Apex`, `“Live” is on program`, `the stream is running`.
+pub fn condition_summary(when: &Condition, project: &Project) -> String {
+    match when {
+        Condition::Variable { key, test, value } if test.takes_value() => {
+            format!("“{}” {} {}", key.trim(), test.label(), value.trim())
+        }
+        Condition::Variable { key, test, .. } => format!("“{}” {}", key.trim(), test.label()),
+        Condition::SceneOnProgram { scene } => format!(
+            "“{}” is on program",
+            project.scene(*scene).map_or("?", |s| s.name.as_str())
+        ),
+        Condition::OutputRunning { output } => {
+            format!("the {} is running", output.label().to_lowercase())
+        }
     }
 }
 

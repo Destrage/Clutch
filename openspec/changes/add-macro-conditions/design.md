@@ -45,6 +45,7 @@ out of the branch, one level at a time. Removing an If asks first when it holds 
 
 ## Unknown steps
 `Macro.steps` loads through a lenient reader. A step whose `type` isn't known is kept as raw
-JSON (`Step::Unknown(Value)`) and written back unchanged. The macro loads switched off, with
-the error "made by a newer Clutch". The runner never runs an unknown step. Releases from this
-one on can then open setups whose macros use steps added later.
+JSON (`Step::Unknown(Value)`) and written back unchanged. The macro keeps its on/off switch
+(so the setting survives the round trip), but the runner won't start it and shows "it has a
+step from a newer version of Clutch". Releases from this one on can then open setups whose
+macros use steps added later.

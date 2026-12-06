@@ -3,7 +3,7 @@
 import { Theme, Platform } from "theme.slint";
 import { Icons } from "icons.slint";
 import { AutomationForm, MacroRow, TriggerRow, StepRow } from "types.slint";
-import { Button, IconButton, TextField, NumberField, Select, Toggle, SectionTitle, EmptyState } from "widgets.slint";
+import { Button, IconButton, TextField, NumberField, Select, Toggle, SectionTitle, EmptyState, NameField } from "widgets.slint";
 import { Modal } from "overlays.slint";
 
 component Label inherits Text {
@@ -127,15 +127,19 @@ component TriggerEditor inherits HorizontalLayout {
             selected(i) => { root.edit("trigger-game", root.index, i); }
         }
     }
-    if entry.kind == "countdown": TextField {
+    if entry.kind == "countdown": NameField {
         label: "Countdown";
-        placeholder: "Countdown name, e.g. start";
+        placeholder: "Pick a countdown";
+        names: form.countdown-names;
+        none-text: "No countdown named that";
         text: entry.text;
         edited(t) => { root.edit-text("trigger-countdown", root.index, t); }
     }
-    if entry.kind == "variable": TextField {
+    if entry.kind == "variable": NameField {
         label: "Variable";
-        placeholder: "Variable name, e.g. game";
+        placeholder: "Pick a variable";
+        names: form.var-names;
+        none-text: "No variable named that";
         text: entry.text;
         edited(t) => { root.edit-text("trigger-countdown", root.index, t); }
     }
@@ -156,16 +160,29 @@ component StepEditor inherits HorizontalLayout {
 
     spacing: 8px;
     height: 30px * Theme.grow;
+    if entry.depth > 0: Rectangle {
+        width: entry.depth * 22px;
+        // A guide line for the branch.
+        Rectangle {
+            x: parent.width - 12px;
+            width: 2px;
+            background: Theme.border;
+        }
+    }
     Text {
         width: 18px;
-        text: (root.index + 1) + ".";
+        text: entry.num;
         color: Theme.text-faint;
         font-size: Theme.font-s;
         vertical-alignment: center;
     }
     Label {
         width: 100px;
-        text: entry.kind == "scene" ? "Switch to"
+        text: entry.kind == "if" ? "If"
+            : entry.kind == "otherwise" ? "Otherwise"
+            : entry.kind == "end" ? "End if"
+            : entry.kind == "unknown" ? "Unknown step"
+            : entry.kind == "scene" ? "Switch to"
             : entry.kind == "visible" ? "Show / hide"
             : entry.kind == "mute" ? "Mute"
             : entry.kind == "output" ? "Output"
@@ -180,6 +197,70 @@ component StepEditor inherits HorizontalLayout {
             : entry.kind == "countdown-stop" ? "Stop countdown"
             : entry.kind == "reload" ? "Reload page"
             : "Wait";
+    }
+    if entry.kind == "if": HorizontalLayout {
+        spacing: 8px;
+        horizontal-stretch: 1;
+        Select {
+            width: 130px;
+            label: "Check";
+            options: ["Variable", "Scene on program", "Output running"];
+            current-index: entry.mode;
+            selected(i) => { root.edit("if-kind", root.index, i); }
+        }
+        if entry.mode == 0: NameField {
+            width: 120px;
+            horizontal-stretch: 0;
+            label: "Variable";
+            placeholder: "Variable";
+            names: form.check-names;
+            none-text: "No variable named that";
+            text: entry.text;
+            edited(t) => { root.edit-text("if-key", root.index, t); }
+        }
+        if entry.mode == 0: Select {
+            width: 120px;
+            label: "Test";
+            options: form.test-names;
+            current-index: entry.test;
+            selected(i) => { root.edit("if-test", root.index, i); }
+        }
+        if entry.mode == 0 && entry.flag: TextField {
+            label: "Value";
+            placeholder: "Apex";
+            text: entry.text2;
+            edited(t) => { root.edit-text("if-value", root.index, t); }
+        }
+        if entry.mode == 0 && !entry.flag: Rectangle { horizontal-stretch: 1; }
+        if entry.mode == 1: Select {
+            label: "Scene";
+            options: form.scene-names;
+            current-index: entry.index;
+            selected(i) => { root.edit("if-scene", root.index, i); }
+        }
+        if entry.mode == 2: Select {
+            label: "Output";
+            options: form.output-names;
+            current-index: entry.index;
+            selected(i) => { root.edit("if-output", root.index, i); }
+        }
+    }
+    if entry.kind == "otherwise" || entry.kind == "end" || entry.kind == "unknown": Text {
+        horizontal-stretch: 1;
+        text: entry.kind == "otherwise" ? "When the If doesn't hold"
+            : entry.kind == "unknown" ? "Made by a newer version of Clutch: this macro doesn't run here"
+            : "";
+        color: entry.kind == "unknown" ? Theme.live : Theme.text-faint;
+        font-size: Theme.font-s;
+        vertical-alignment: center;
+    }
+    if entry.kind == "if" || entry.kind == "otherwise": IconButton {
+        icon: Icons.plus;
+        toggled: entry.target;
+        tooltip: entry.target ? "Add steps at the end of the macro again"
+            : entry.kind == "if" ? "Add steps here (when the If holds)"
+            : "Add steps here (when it doesn't)";
+        clicked => { root.edit("step-target", root.index, 0); }
     }
     if entry.kind == "scene": HorizontalLayout {
         spacing: 8px;
@@ -299,11 +380,13 @@ component StepEditor inherits HorizontalLayout {
     if entry.kind == "variable" || entry.kind == "countdown" || entry.kind == "countdown-stop": HorizontalLayout {
         spacing: 8px;
         horizontal-stretch: 1;
-        TextField {
-            width: 120px;
+        NameField {
+            width: 140px;
             horizontal-stretch: 0;
-            label: "Name";
-            placeholder: entry.kind == "variable" ? "game" : "start";
+            label: entry.kind == "variable" ? "Variable" : "Countdown";
+            placeholder: entry.kind == "variable" ? "Variable" : "Countdown";
+            names: entry.kind == "variable" ? form.var-names : form.countdown-names;
+            none-text: entry.kind == "variable" ? "No variable named that" : "No countdown named that";
             text: entry.text;
             edited(t) => { root.edit-text("step-key", root.index, t); }
         }
@@ -327,21 +410,23 @@ component StepEditor inherits HorizontalLayout {
         current-index: entry.index;
         selected(i) => { root.edit("step-source", root.index, i); }
     }
-    IconButton {
+    if entry.kind == "otherwise" || entry.kind == "end": Rectangle { width: 3 * 28px + 2 * 8px; }
+    if entry.kind != "otherwise" && entry.kind != "end": IconButton {
         icon: Icons.chevron-up;
         tooltip: "Move up";
         enabled: root.index > 0;
         clicked => { root.edit("step-up", root.index, 0); }
     }
-    IconButton {
+    if entry.kind != "otherwise" && entry.kind != "end": IconButton {
         icon: Icons.chevron-down;
         tooltip: "Move down";
         enabled: root.index + 1 < root.count;
         clicked => { root.edit("step-down", root.index, 0); }
     }
-    IconButton {
-        icon: Icons.x;
-        tooltip: "Remove step";
+    if entry.kind != "otherwise" && entry.kind != "end": IconButton {
+        icon: entry.armed ? Icons.trash : Icons.x;
+        tint: entry.armed ? Theme.live : Theme.text-muted;
+        tooltip: entry.armed ? "Click again to remove the If and the steps in it" : "Remove step";
         clicked => { root.edit("step-remove", root.index, 0); }
     }
 }
@@ -492,6 +577,8 @@ export component AutomationDialog inherits Modal {
             }
             Flickable {
                 vertical-stretch: 1;
+                // Rows fit the width: dragging sideways would hide the labels.
+                content-width: self.width;
                 VerticalLayout {
                     alignment: start;
                     spacing: 6px;
@@ -521,6 +608,11 @@ export component AutomationDialog inherits Modal {
                         Button { text: "Window"; kind: "ghost"; clicked => { root.edit("trigger-add", 1, 0); } }
                         Button { text: "Timer"; kind: "ghost"; clicked => { root.edit("trigger-add", 2, 0); } }
                         Button { text: "Scene live"; kind: "ghost"; clicked => { root.edit("trigger-add", 3, 0); } }
+                    }
+                    HorizontalLayout {
+                        spacing: 4px;
+                        alignment: start;
+                        Rectangle { width: 74px; }
                         Button { text: "Output"; kind: "ghost"; clicked => { root.edit("trigger-add", 4, 0); } }
                         Button { text: "Game event"; kind: "ghost"; clicked => { root.edit("trigger-add", 5, 0); } }
                         Button { text: "Countdown ends"; kind: "ghost"; clicked => { root.edit("trigger-add", 6, 0); } }
@@ -541,6 +633,12 @@ export component AutomationDialog inherits Modal {
                         form: root.form;
                         edit(f, n, v) => { root.edit(f, n, v); }
                         edit-text(f, n, s) => { root.edit-text(f, n, s); }
+                    }
+                    if root.form.add-to != "": Text {
+                        text: root.form.add-to;
+                        color: Theme.accent;
+                        font-size: Theme.font-s;
+                        wrap: word-wrap;
                     }
                     HorizontalLayout {
                         spacing: 4px;
@@ -569,6 +667,7 @@ export component AutomationDialog inherits Modal {
                         Button { text: "Start countdown"; kind: "ghost"; clicked => { root.edit("step-add", 12, 0); } }
                         Button { text: "Stop countdown"; kind: "ghost"; clicked => { root.edit("step-add", 13, 0); } }
                         Button { text: "Reload page"; kind: "ghost"; clicked => { root.edit("step-add", 14, 0); } }
+                        Button { text: "If / Otherwise"; kind: "ghost"; clicked => { root.edit("step-add", 15, 0); } }
                     }
                     if root.form.pad-names.length > 0: HorizontalLayout {
                         spacing: 4px;

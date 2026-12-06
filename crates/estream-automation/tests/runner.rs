@@ -632,3 +632,151 @@ fn set_variable_says_what_fits() {
     assert_eq!(err, "“score” takes a number");
     assert!(Command::set_variable(&p, "nope", &serde_json::json!(1)).is_err());
 }
+
+#[test]
+fn ifs_choose_a_branch_and_carry_on_after_it() {
+    use estream_project::{Condition, Test, VarValue, Variable};
+    let mut s = setup();
+    for v in [
+        Variable::new("game", VarValue::Text("PUBG".into())),
+        Variable::new("accent", VarValue::Text(String::new())),
+    ] {
+        s.host
+            .engine
+            .execute(Command::AddVariable {
+                variable: v,
+                index: usize::MAX,
+            })
+            .unwrap();
+    }
+    let is = |game: &str| Condition::Variable {
+        key: "game".into(),
+        test: Test::Is,
+        value: game.into(),
+    };
+    let set = |value: &str| Step::SetVariable {
+        key: "accent".into(),
+        value: value.into(),
+    };
+    let (a, b) = (s.a, s.b);
+    s.set(vec![
+        mac(
+            "Game look",
+            vec![Trigger::VariableChanged { key: "game".into() }],
+            vec![
+                Step::If {
+                    when: is("Apex"),
+                    then: vec![
+                        set("red"),
+                        Step::SwitchScene {
+                            scene: b,
+                            cut: true,
+                        },
+                    ],
+                    // Else if.
+                    otherwise: vec![Step::If {
+                        when: is("pubg"),
+                        then: vec![set("yellow"), Step::Wait { ms: 100 }, set("orange")],
+                        otherwise: vec![set("grey")],
+                    }],
+                },
+                Step::Action { id: "after".into() },
+            ],
+        ),
+        mac(
+            "Only on A",
+            vec![],
+            vec![Step::If {
+                when: Condition::SceneOnProgram { scene: a },
+                then: vec![Step::Action { id: "on a".into() }],
+                otherwise: vec![],
+            }],
+        ),
+        mac(
+            "Bad test",
+            vec![],
+            vec![Step::If {
+                when: Condition::Variable {
+                    key: "game".into(),
+                    test: Test::More,
+                    value: "3".into(),
+                },
+                then: vec![Step::Action { id: "more".into() }],
+                otherwise: vec![Step::Action {
+                    id: "not more".into(),
+                }],
+            }],
+        ),
+    ]);
+    let accent = |s: &Setup| {
+        estream_project::variables::named(&s.host.engine.snapshot().variables, "accent")
+            .unwrap()
+            .value
+            .clone()
+    };
+    s.tick(0);
+    s.runner.variable_changed("game", s.t0);
+    s.tick(1);
+    // PUBG: the inner If's Then, up to its wait.
+    assert_eq!(accent(&s), VarValue::Text("yellow".into()));
+    assert!(s.host.actions.is_empty());
+    s.tick(150);
+    assert_eq!(accent(&s), VarValue::Text("orange".into()));
+    assert_eq!(s.host.actions, ["after"]);
+    assert_eq!(s.program(), a);
+
+    s.runner
+        .run_by_name(&mut s.host, "Only on A", s.t0 + Duration::from_millis(200))
+        .unwrap();
+    assert_eq!(s.host.actions, ["after", "on a"]);
+
+    s.host
+        .engine
+        .execute(Command::set_variable(&s.host.engine.snapshot(), "game", &json!("apex")).unwrap())
+        .unwrap();
+    s.runner.variable_changed("game", s.t0);
+    s.tick(300);
+    assert_eq!(accent(&s), VarValue::Text("red".into()));
+    assert_eq!(s.program(), b);
+    assert_eq!(s.host.actions, ["after", "on a", "after"]);
+
+    // Not on A any more: nothing.
+    s.runner
+        .run_by_name(&mut s.host, "Only on A", s.t0 + Duration::from_millis(400))
+        .unwrap();
+    assert_eq!(s.host.actions.len(), 3);
+
+    // A test that doesn't fit: Otherwise, and an error that says why.
+    s.runner
+        .run_by_name(&mut s.host, "Bad test", s.t0 + Duration::from_millis(500))
+        .unwrap();
+    assert_eq!(s.host.actions.last().unwrap(), "not more");
+    let id = s.host.engine.snapshot().automation.macros[2].id;
+    assert!(s.runner.last_error(id).unwrap().contains("is text"));
+}
+
+#[test]
+fn macros_with_steps_from_a_newer_version_load_but_dont_run() {
+    let mut s = setup();
+    let json = json!({
+        "macros": [{
+            "id": estream_core::MacroId::new(),
+            "name": "Future",
+            "steps": [
+                { "type": "action", "id": "before" },
+                { "type": "launch_rocket", "fuel": 3 }
+            ]
+        }]
+    });
+    let automation: Automation = serde_json::from_value(json.clone()).unwrap();
+    s.set(automation.macros);
+    s.runner.run_by_name(&mut s.host, "Future", s.t0).unwrap();
+    assert!(s.host.actions.is_empty());
+    let id = s.host.engine.snapshot().automation.macros[0].id;
+    assert!(s.runner.last_error(id).unwrap().contains("newer version"));
+    // Saved back unchanged.
+    assert_eq!(
+        serde_json::to_value(&s.host.engine.snapshot().automation).unwrap()["macros"][0]["steps"],
+        json["macros"][0]["steps"]
+    );
+}
