@@ -142,12 +142,14 @@ pub trait Studio {
     }
 
     /// Adds a template's scenes to the open setup or as a new setup, then sets `values`
-    /// (variable name → value) on the variables its pages use. Returns what was done.
+    /// (variable name → value) on the variables its pages use. Without `camera` the
+    /// template's no-camera layout is used. Returns what was done.
     fn apply_template(
         &mut self,
         _template: &str,
         _target: TemplateTarget,
         _values: &serde_json::Map<String, serde_json::Value>,
+        _camera: bool,
     ) -> Result<String, String> {
         Err("templates aren't available here".into())
     }

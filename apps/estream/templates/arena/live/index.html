@@ -1,0 +1,28 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Live frame</title>
+<link rel="stylesheet" href="/templates/shared/base.css">
+<link rel="stylesheet" href="/templates/arena/theme.css">
+</head>
+<body>
+<div id="stage" class="live">
+  <div class="fill a only-portrait"></div><div class="fill b only-portrait"></div>
+  <div class="tabline bug" data-show="logo channel live_label"><div class="mark"><img class="logo" data-src="logo" alt=""></div><div class="tx" data-show="channel"><span data-text="channel"></span></div><div class="badge" data-show="live_label"><span data-text="live_label"></span></div></div>
+  <div class="intro only-portrait">
+    <div class="kicker" data-show="game"><span data-text="game"></span></div>
+    <div class="topic clamp2" data-text="topic"></div>
+  </div>
+  <div class="ring"></div>
+  <div class="dock"><div class="head"><span class="fit" data-text="chat_label"></span></div></div>
+  <div class="lower" data-show="topic game lines">
+    <div class="t" data-show="topic"><span data-text="topic"></span></div>
+    <div class="g" data-show="game"><span data-text="game"></span></div>
+    <div class="r" data-show="lines"><span data-rotate="lines"></span></div>
+  </div>
+</div>
+<script src="/clutch.js"></script>
+<script src="/templates/shared/template.js"></script>
+</body>
+</html>

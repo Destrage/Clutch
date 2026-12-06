@@ -379,11 +379,12 @@ const TOOLS: &[Tool] = &[
         params: || {
             (
                 json!({
-                    "template": { "type": "string", "description": "Name, e.g. Neon, Clean or Frost." },
+                    "template": { "type": "string", "description": "Name, e.g. Frost, Neon, Arena or Clean." },
                     "canvases": { "type": "array", "items": { "type": "string" }, "description": "Canvases of the open setup to add it to (all when left out)." },
                     "new_setup": { "type": "string", "description": "Make a new setup with this name instead (it is opened)." },
                     "layout": { "type": "string", "enum": ["horizontal", "vertical", "both"], "description": "The new setup's canvases (horizontal when left out)." },
                     "values": { "type": "object", "description": "Variable values to set, by name." },
+                    "camera": { "type": "boolean", "description": "Place the user's camera (default true). False uses the template's no-camera layout." },
                 }),
                 &["template"],
             )
@@ -1175,8 +1176,13 @@ pub fn call(studio: &mut dyn Studio, name: &str, args: &Value, allow_outputs: bo
                         .unwrap_or_default(),
                 ),
             };
+            let camera = match args.get("camera") {
+                None | Some(Value::Null) => true,
+                Some(Value::Bool(b)) => *b,
+                Some(_) => return Err("`camera` must be true or false".into()),
+            };
             studio
-                .apply_template(arg_str(args, "template")?, target, &values)
+                .apply_template(arg_str(args, "template")?, target, &values, camera)
                 .and_then(ok)
         }
         "list_macros" => Ok(crate::automation::list(&engine(studio)?.snapshot())),

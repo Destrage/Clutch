@@ -1,0 +1,2 @@
+/* Neon without a camera: the sun stays whole; on a vertical Live the chat panel runs full width. */
+.portrait .live .panel { left: 60px; top: 1110px; width: 960px; height: 630px; }

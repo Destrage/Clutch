@@ -2783,7 +2783,7 @@ export component TemplateDialog inherits Modal {
     in property <TemplateForm> form;
     in-out property <string> channel;
     in-out property <string> topic;
-    /// "pick", "canvas", "layout" (with an index), "apply" or "close".
+    /// "pick", "canvas", "layout", "camera" (with an index), "apply" or "close".
     callback act(string, int);
 
     card-width: 680px;
@@ -2869,6 +2869,16 @@ export component TemplateDialog inherits Modal {
                 options: ["Horizontal 16:9", "Vertical 9:16", "Both, switching together"];
                 current: root.form.layout;
                 selected(i) => { root.act("layout", i); }
+            }
+        }
+        HorizontalLayout {
+            spacing: 10px;
+            Text { text: "Camera"; color: Theme.text-muted; font-size: Theme.font-s; vertical-alignment: center; }
+            Segmented {
+                label: "Camera";
+                options: ["With my camera", "No camera"];
+                current: root.form.camera;
+                selected(i) => { root.act("camera", i); }
             }
         }
         if root.form.error != "": Text { text: root.form.error; color: Theme.live; font-size: Theme.font-s; wrap: word-wrap; width: root.text-width; }

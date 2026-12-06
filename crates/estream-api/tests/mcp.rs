@@ -158,6 +158,7 @@ impl Studio for FakeStudio {
         template: &str,
         target: estream_api::TemplateTarget,
         values: &serde_json::Map<String, Value>,
+        _camera: bool,
     ) -> Result<String, String> {
         self.applied
             .push((template.into(), target, Value::Object(values.clone())));
