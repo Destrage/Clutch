@@ -1,0 +1,11 @@
+/* Clean without a camera: the plate takes the camera's spot and the chat card grows into the column. */
+.hold .card { top: 300px; height: 660px; }
+.ending .socials { top: 300px; }
+.portrait .hold .main { top: 330px; }
+.portrait .hold .count { top: 620px; }
+.portrait .hold .line { top: 830px; }
+.portrait .hold .card { top: 950px; height: 840px; }
+.portrait .ending .main { top: 330px; }
+.portrait .ending .next { top: 690px; }
+.portrait .ending .socials { top: 960px; }
+.portrait .live .card { left: 40px; top: 1100px; width: 1000px; height: 641px; }

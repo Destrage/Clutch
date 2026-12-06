@@ -1,0 +1,8 @@
+/* Frost without a camera: the plate takes the camera's spot and the chat grows into the column. */
+.hold .chatbox { top: 212px; height: 748px; }
+.ending .socials { top: 212px; }
+.portrait .hold .main { top: 330px; }
+.portrait .hold .chatbox { top: 1100px; height: 730px; }
+.portrait .ending .main { top: 330px; }
+.portrait .ending .socials { top: 1000px; }
+.portrait .live .chatbox { left: 40px; top: 1100px; width: 1000px; height: 641px; }

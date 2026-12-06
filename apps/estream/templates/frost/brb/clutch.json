@@ -4,11 +4,13 @@
     { "id": "label", "label": "Heading", "default": "Be right back" },
     { "id": "channel", "label": "Channel name", "variable": "channel", "default": "Your channel" },
     { "id": "topic", "label": "Topic", "variable": "topic", "hint": "Empty shows the stream title" },
-    { "id": "accent", "type": "color", "label": "Accent color", "variable": "accent", "default": "#5ac8fa" },
+    { "id": "game", "label": "Game", "variable": "game", "hint": "Empty shows the stream category" },
+    { "id": "accent", "type": "color", "label": "Accent color", "variable": "accent", "default": "#8ec5ff" },
     { "id": "logo", "type": "image", "label": "Logo", "variable": "logo" },
     { "id": "lines", "type": "list", "label": "Rotating lines", "variable": "lines", "default": ["Say hi in chat", "Follow so you never miss a stream", "Thanks for hanging out"] },
     { "id": "brb", "type": "countdown", "label": "Countdown", "variable": "brb" },
-    { "id": "back_text", "label": "When the countdown ends", "default": "Back any second" }
+    { "id": "back_text", "label": "When the countdown ends", "default": "Back any second" },
+    { "id": "chat_label", "label": "Chat heading", "default": "Chat" }
   ],
   "audio": { "bands": 48 }
 }

@@ -7,19 +7,23 @@
 <link rel="stylesheet" href="/templates/neon/theme.css">
 </head>
 <body>
-<div id="stage" class="starting">
-  <div class="bg"><div class="blob b1"></div><div class="blob b2"></div><div class="blob b3"></div><div class="floor"></div><div class="scan"></div><div class="vignette"></div></div>
+<div id="stage" class="hold starting">
+  <div class="sky"><div class="stars"></div><div class="glowfloor"></div><div class="floor"></div><img class="ghost" data-src="logo" data-show="logo" alt=""><div class="horizon"></div><div class="sun"></div></div>
   <div class="ring"></div>
-  <div class="block">
+  <div class="info">
     <img class="logo" data-src="logo" alt="">
-    <div class="kicker fit" data-text="label"></div>
-    <div class="clock" data-countdown="starting"></div>
-    <div class="soon clamp2" data-done="starting" data-show="soon_text"><span data-text="soon_text"></span></div>
+    <div class="outline fit" data-text="game"></div>
     <div class="topic clamp2" data-text="topic"></div>
-    <div class="row" data-show="game"><span class="pill fit"><span data-text="game"></span></span></div>
-    <div class="line fit" data-rotate="lines"></div>
   </div>
-  <div class="bars" data-bars><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+  <div class="bars" data-bars><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+  <div class="tube fit" data-text="label"></div>
+  <div class="count">
+    <div class="clockbox"><div class="clock" data-countdown="starting"></div></div>
+    <div class="done fit" data-done="starting"><span data-text="soon_text"></span></div>
+  </div>
+  <div class="panel"><div class="head"><span class="fit" data-text="chat_label"></span></div></div>
+  <div class="line fit" data-rotate="lines"></div>
+  <div class="scan"></div>
 </div>
 <script src="/clutch.js"></script>
 <script src="/templates/shared/template.js"></script>

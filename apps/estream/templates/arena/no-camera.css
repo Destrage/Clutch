@@ -1,0 +1,9 @@
+/* Arena without a camera: the plate takes the camera's spot and the chat dock grows into the column. */
+.hold .dock { top: 280px; height: 680px; }
+.ending .socials { top: 300px; }
+.portrait .hold .main { top: 300px; }
+.portrait .hold .bars { top: 900px; }
+.portrait .hold .dock { top: 980px; height: 840px; }
+.portrait .ending .main { top: 300px; }
+.portrait .ending .socials { top: 940px; }
+.portrait .live .dock { left: 40px; top: 1100px; width: 1000px; height: 641px; }

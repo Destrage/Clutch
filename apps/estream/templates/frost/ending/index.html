@@ -8,17 +8,19 @@
 </head>
 <body>
 <div id="stage" class="ending">
-  <div class="bg"><div class="blob b1"></div><div class="blob b2"></div><div class="blob b3"></div><div class="floor"></div><div class="scan"></div><div class="vignette"></div></div>
+  <div class="bg"><div class="aurora"></div><img class="ghost" data-src="logo" data-show="logo" alt=""><div class="flakes"></div><div class="grain"></div></div>
+  <div class="frame"></div>
+  <div class="brand" data-show="logo"><img class="logo" data-src="logo" alt=""></div>
   <div class="ring"></div>
-  <div class="block">
-    <img class="logo" data-src="logo" alt="">
-    <div class="big clamp2" data-text="label"></div>
+  <div class="main">
+    <div class="kicker" data-show="topic"><span data-text="topic"></span></div>
+    <div class="title clamp2" data-text="label"></div>
     <div class="next" data-show="next_stream">
-      <div class="kicker fit" data-text="next_label"></div>
-      <div class="v fit" data-text="next_stream"></div>
+      <div class="kicker"><span data-text="next_label"></span></div>
+      <div class="v clamp2" data-text="next_stream"></div>
     </div>
-    <div class="socials" data-each="socials"><span class="pill fit"><span data-item></span></span></div>
   </div>
+  <div class="socials" data-each="socials"><span class="pill"><span data-item></span></span></div>
 </div>
 <script src="/clutch.js"></script>
 <script src="/templates/shared/template.js"></script>

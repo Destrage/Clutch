@@ -3432,7 +3432,8 @@ impl App {
 
     /// A new setup's project made from a template: the devices the wizard finds for
     /// `purpose` (scenes left to the template), on `preset`'s canvas, plus a vertical one when
-    /// `both`.
+    /// `both`. `choices` says whether the webcam is wanted: without it the template's
+    /// no-camera layout is used.
     fn template_project(
         &mut self,
         template: &crate::templates::Template,
@@ -3446,15 +3447,13 @@ impl App {
             .wizard_detected
             .take()
             .unwrap_or_else(|| self.detect_devices());
-        // Every template has a spot for the camera: use the webcam when there is one.
-        let mut choices = *choices;
-        choices.set(presets::Part::Webcam, true);
-        let base = presets::build_project(purpose, preset, &detected, &choices);
-        crate::templates::new_setup(base, both, template, values)
+        let camera = choices.includes(presets::Part::Webcam, purpose);
+        let base = presets::build_project(purpose, preset, &detected, choices);
+        crate::templates::new_setup(base, both, template, camera, values)
     }
 
     /// The template picker: "open-add" (to the open setup), "open-wizard" (as the new
-    /// setup), "pick", "canvas", "layout", "apply" or "close".
+    /// setup), "pick", "canvas", "layout", "camera", "apply" or "close".
     pub fn template_act(&mut self, what: &str, index: i32) {
         let Some(w) = self.window() else { return };
         let mut form = w.get_template_form();
@@ -3497,12 +3496,17 @@ impl App {
                     canvases: ModelRc::new(VecModel::from(canvases)),
                     canvas: 0,
                     layout: i32::from(vertical),
+                    // "No camera" up front when the open setup has none.
+                    camera: i32::from(snapshot.as_ref().is_some_and(|p| {
+                        what == "open-add" && !p.sources.iter().any(|s| s.kind == "camera")
+                    })),
                     error: "".into(),
                 };
             }
             "pick" => form.picked = index,
             "canvas" => form.canvas = index,
             "layout" => form.layout = index,
+            "camera" => form.camera = index,
             "close" => form.mode = "".into(),
             "apply" => {
                 form.error = match self.template_apply(&form) {
@@ -3618,7 +3622,10 @@ impl App {
                         presets::Purpose::Gaming.preset()
                     }
                 });
-            let choices = self.wizard_choices;
+            // Every template has a spot for the camera: use the webcam when there is one,
+            // unless the look is wanted without a camera.
+            let mut choices = self.wizard_choices;
+            choices.set(presets::Part::Webcam, form.camera == 0);
             let project =
                 self.template_project(t, purpose, preset, form.layout == 2, &choices, &values)?;
             self.finish_wizard(project);
@@ -3633,13 +3640,11 @@ impl App {
                 .map(|c| vec![c.id])
                 .ok_or("That canvas is gone")?,
         };
-        let command = crate::templates::add(
-            &snapshot,
-            &canvases,
-            t,
-            crate::templates::Options::default(),
-            &values,
-        )?;
+        let options = crate::templates::Options {
+            camera: form.camera == 0,
+            ..Default::default()
+        };
+        let command = crate::templates::add(&snapshot, &canvases, t, options, &values)?;
         if self.exec(command) {
             self.toast(
                 format!(
@@ -15275,6 +15280,7 @@ impl estream_api::Studio for App {
         template: &str,
         target: estream_api::TemplateTarget,
         values: &serde_json::Map<String, serde_json::Value>,
+        camera: bool,
     ) -> Result<String, String> {
         let t = crate::templates::find(template).ok_or_else(|| {
             let names: Vec<String> = crate::templates::all()
@@ -15304,13 +15310,11 @@ impl estream_api::Studio for App {
                         })
                         .collect::<Result<_, _>>()?
                 };
-                let command = crate::templates::add(
-                    &snapshot,
-                    &canvases,
-                    &t,
-                    crate::templates::Options::default(),
-                    values,
-                )?;
+                let options = crate::templates::Options {
+                    camera,
+                    ..Default::default()
+                };
+                let command = crate::templates::add(&snapshot, &canvases, &t, options, values)?;
                 let engine = self.engine.as_ref().ok_or("no setup is open")?;
                 engine.execute(command).map_err(|e| e.to_string())?;
                 self.dirty = true;
@@ -15341,12 +15345,14 @@ impl estream_api::Studio for App {
                 } else {
                     presets::Purpose::Vertical
                 };
+                let mut choices = presets::Choices::default();
+                choices.set(presets::Part::Webcam, camera);
                 let project = self.template_project(
                     &t,
                     purpose,
                     purpose.preset(),
                     horizontal && vertical,
-                    &presets::Choices::default(),
+                    &choices,
                     values,
                 )?;
                 if !self.save_setup() {
@@ -16362,9 +16368,10 @@ fn template_card(t: &crate::templates::Template) -> TemplateCard {
     let rgb = |hex: u32| slint::Color::from_rgb_u8((hex >> 16) as u8, (hex >> 8) as u8, hex as u8);
     // (background top, bottom, accent, ink, panel)
     let (top, bottom, accent, ink, panel) = match t.id.as_str() {
-        "neon" => (0x0b0820, 0x07060f, 0xc04bff, 0xf4f1ff, 0x1a1030),
-        "clean" => (0xf6f2eb, 0xefe7db, 0xff6a3d, 0x17130f, 0xffffff),
-        "frost" => (0x1d2b4a, 0x2a1f45, 0x5ac8fa, 0xffffff, 0x3a4a6e),
+        "frost" => (0x0d1a2e, 0x04070d, 0x8ec5ff, 0xeef6ff, 0x14233a),
+        "neon" => (0x1c0a3a, 0x07020f, 0xff3fa4, 0xfff4fb, 0x2a0d45),
+        "arena" => (0x1d2028, 0x0b0c10, 0xffd60a, 0xf5f6f8, 0x23262e),
+        "clean" => (0xf4efe6, 0xebe3d6, 0xff5a1f, 0x16130f, 0xfffdf9),
         _ => (0x1a1a1a, 0x0d0d0d, 0x6aa0ff, 0xffffff, 0x2a2a2a),
     };
     TemplateCard {

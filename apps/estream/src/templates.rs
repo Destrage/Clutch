@@ -80,6 +80,12 @@ pub struct SceneSpec {
     /// Items bottom to top, for a horizontal and a vertical canvas.
     pub h: Vec<Slot>,
     pub v: Vec<Slot>,
+    /// The scene laid out for a setup without a camera (no camera slot), when the look has
+    /// one; otherwise the chat takes the camera's spot where the scene shows no chat.
+    #[serde(default)]
+    pub h_no_camera: Option<Vec<Slot>>,
+    #[serde(default)]
+    pub v_no_camera: Option<Vec<Slot>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -132,7 +138,7 @@ pub fn all() -> Vec<Template> {
             Some(t)
         })
         .collect();
-    let order = ["neon", "clean", "frost"];
+    let order = ["frost", "neon", "arena", "clean"];
     out.sort_by_key(|t| order.iter().position(|o| *o == t.id).unwrap_or(order.len()));
     out
 }
@@ -160,13 +166,19 @@ pub struct Plan {
     pub scenes: Vec<Scene>,
     pub transition: Option<Transition>,
     pub macros: Vec<Macro>,
-    /// The setup has no camera: pages hide the ring drawn around its spot.
+    /// The setup has no camera: pages hide the ring drawn around its spot and load the look's
+    /// `no-camera.css`.
     pub hide_rings: bool,
 }
 
-/// A page's CSS when the camera's ring is hidden (the browser source's default plus a rule).
-const NO_RING_CSS: &str = "body { background-color: rgba(0, 0, 0, 0); margin: 0px auto; \
-    overflow: hidden; } .ring { display: none; }";
+/// A page's CSS without a camera: the template's `no-camera.css` (its no-camera layout; a
+/// missing file changes nothing), the browser source's default, and the camera's ring hidden.
+fn no_camera_css(id: &str) -> String {
+    format!(
+        "@import url(\"/templates/{id}/no-camera.css\"); body {{ background-color: \
+         rgba(0, 0, 0, 0); margin: 0px auto; overflow: hidden; }} .ring {{ display: none; }}"
+    )
+}
 
 impl Plan {
     /// The changes as one batch: one undo step.
@@ -222,6 +234,9 @@ pub struct Options {
     pub transition: bool,
     /// Add the starter macros, switched off.
     pub macros: bool,
+    /// Place the user's camera. Off (or with no camera in the setup) the look's no-camera
+    /// layout is used.
+    pub camera: bool,
 }
 
 impl Default for Options {
@@ -229,6 +244,7 @@ impl Default for Options {
         Self {
             transition: true,
             macros: true,
+            camera: true,
         }
     }
 }
@@ -257,7 +273,7 @@ pub fn plan(
     let mut users: HashMap<SlotKind, Option<SourceId>> = HashMap::new();
     // With no camera, the chat takes the camera's spot on scenes that don't show it already,
     // shaped like the template's chat and with the ring around the spot hidden.
-    let no_camera = !project.sources.iter().any(|s| s.kind == "camera");
+    let no_camera = !options.camera || !project.sources.iter().any(|s| s.kind == "camera");
     let chat_aspect = template
         .scenes
         .iter()
@@ -268,10 +284,22 @@ pub fn plan(
 
     for spec in &template.scenes {
         let mut scene = Scene::new(scene_name(project, canvas, &spec.name), canvas);
-        let slots = if vertical { &spec.v } else { &spec.h };
+        let own = if vertical {
+            &spec.v_no_camera
+        } else {
+            &spec.h_no_camera
+        };
+        let slots = match own {
+            Some(slots) if no_camera => slots,
+            _ if vertical => &spec.v,
+            _ => &spec.h,
+        };
         let shows_chat = slots.iter().any(|s| s.slot == SlotKind::Chat);
         for slot in slots {
             let chat_for_camera = slot.slot == SlotKind::Camera && no_camera && !shows_chat;
+            if slot.slot == SlotKind::Camera && no_camera && !chat_for_camera {
+                continue;
+            }
             let kind = if chat_for_camera {
                 SlotKind::Chat
             } else {
@@ -428,7 +456,7 @@ fn page_source(
         }),
     );
     if out.hide_rings {
-        def.settings["css"] = NO_RING_CSS.into();
+        def.settings["css"] = no_camera_css(&template.id).into();
     }
     for field in &manifest.fields {
         let Some(wanted) = field.suggested() else {
@@ -593,6 +621,7 @@ pub fn add(
         let options = Options {
             macros: options.macros && i == 0,
             transition: options.transition && i == 0,
+            camera: options.camera,
         };
         let part = plan(&work, canvas, template, options)?;
         part.clone().apply(&mut work);
@@ -611,11 +640,13 @@ pub fn add(
 
 /// A new setup made from a template. `project` is the wizard's (its devices are kept, its
 /// scenes make way for the template's); `vertical` adds a 9:16 canvas beside a 16:9 one,
-/// with scene switching linked. Each canvas starts on Starting Soon.
+/// with scene switching linked. Each canvas starts on Starting Soon. Without `camera` the
+/// look's no-camera layout is used.
 pub fn new_setup(
     mut project: Project,
     vertical: bool,
     template: &Template,
+    camera: bool,
     values: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<Project, String> {
     project.scenes.clear();
@@ -637,7 +668,11 @@ pub fn new_setup(
         ));
     }
     let canvases: Vec<CanvasId> = project.canvases.iter().map(|c| c.id).collect();
-    add(&project, &canvases, template, Options::default(), values)?
+    let options = Options {
+        camera,
+        ..Options::default()
+    };
+    add(&project, &canvases, template, options, values)?
         .apply(&mut project)
         .map_err(|e| e.to_string())?;
     for id in canvases {
@@ -757,7 +792,7 @@ mod tests {
         let all = all();
         assert_eq!(
             all.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
-            ["neon", "clean", "frost"]
+            ["frost", "neon", "arena", "clean"]
         );
         for t in &all {
             assert_eq!(t.scenes.len(), 4, "{}", t.id);
@@ -814,18 +849,24 @@ mod tests {
                 .any(|s| s.kind == crate::overlay::chat::KIND)
         );
         assert!(!plan.sources.iter().any(|s| s.kind == "camera"));
-        // The chat takes the camera's spot on Starting Soon, and the pages hide its ring.
+        // Ending has a layout of its own without the camera, so the chat doesn't take its spot,
+        // and the pages hide the camera's ring.
         let chat = plan
             .sources
             .iter()
             .find(|s| s.kind == crate::overlay::chat::KIND)
             .unwrap()
             .id;
-        assert!(plan.scenes[0].items.iter().any(
+        assert_eq!(t.scenes[3].role, Role::Ending);
+        assert!(t.scenes[3].h_no_camera.is_some());
+        assert!(!plan.scenes[3].items.iter().any(
             |i| matches!(i.content, estream_project::ItemContent::Source { source } if source == chat)
-                && i.mask.is_some()
         ));
-        assert!(pages.iter().all(|s| s.settings["css"] == NO_RING_CSS));
+        assert!(
+            pages
+                .iter()
+                .all(|s| s.settings["css"] == no_camera_css(&t.id).as_str())
+        );
         assert!(plan.transition.is_some());
         assert!(plan.macros.iter().all(|m| !m.enabled));
         // On the setup, every binding names a variable it has.
@@ -872,6 +913,86 @@ mod tests {
     }
 
     #[test]
+    fn without_the_camera_the_no_camera_layout_is_used() {
+        for (w, h) in [(1920, 1080), (1080, 1920)] {
+            let vertical = h > w;
+            let mut p = project(w, h);
+            let cam = SourceDef::new("Webcam", "camera", serde_json::json!({}));
+            let cam_id = cam.id;
+            p.sources.push(cam);
+            let canvas = p.canvases[0].id;
+            for t in all() {
+                let options = Options {
+                    camera: false,
+                    ..Default::default()
+                };
+                let plan = plan(&p, canvas, &t, options).expect("plan");
+                assert!(plan.hide_rings, "{}", t.id);
+                for (spec, scene) in t.scenes.iter().zip(&plan.scenes) {
+                    // The user's camera is left out, even though the setup has one.
+                    assert!(
+                        !scene.items.iter().any(|i| i.source_id() == Some(cam_id)),
+                        "{} {}",
+                        t.id,
+                        spec.name
+                    );
+                    let own = if vertical {
+                        &spec.v_no_camera
+                    } else {
+                        &spec.h_no_camera
+                    };
+                    if let Some(slots) = own {
+                        assert!(slots.iter().all(|s| s.slot != SlotKind::Camera));
+                        // Each placed item sits where the no-camera layout puts its slot.
+                        let placed: Vec<_> = scene
+                            .items
+                            .iter()
+                            .map(|i| [i.transform.position.x, i.transform.position.y])
+                            .collect();
+                        for s in slots.iter().filter(|s| s.slot == SlotKind::Page) {
+                            assert!(
+                                placed.contains(&[s.rect[0], s.rect[1]]),
+                                "{} {}: {:?}",
+                                t.id,
+                                spec.name,
+                                s.rect
+                            );
+                        }
+                    }
+                    for i in &scene.items {
+                        let end = i.transform.position + i.transform.bounds;
+                        assert!(
+                            i.transform.position.min_element() >= -1.0
+                                && end.x <= w as f32 + 1.0
+                                && end.y <= h as f32 + 1.0,
+                            "{} {}: {:?}",
+                            t.id,
+                            spec.name,
+                            i.transform
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_stinger_is_shipped_and_small() {
+        for t in all() {
+            if let estream_project::TransitionKind::Stinger { file: path, .. } = &t.transition.kind
+            {
+                let name = path.strip_prefix("template:").expect("a template path");
+                let bytes = file(name).unwrap_or_else(|| panic!("{}: {name} is missing", t.id));
+                assert!(
+                    bytes.len() < 2 * 1024 * 1024,
+                    "{}: the stinger is too big",
+                    t.id
+                );
+            }
+        }
+    }
+
+    #[test]
     fn scene_names_stay_unique_on_a_canvas() {
         let mut p = project(1920, 1080);
         let canvas = p.canvases[0].id;
@@ -893,7 +1014,7 @@ mod tests {
         let mut values = serde_json::Map::new();
         values.insert("channel".into(), serde_json::json!("Destrage"));
         values.insert("topic".into(), serde_json::json!("Ranked grind"));
-        let p = new_setup(project(1920, 1080), true, &t, &values).expect("setup");
+        let p = new_setup(project(1920, 1080), true, &t, true, &values).expect("setup");
         assert_eq!(p.canvases.len(), 2);
         assert_eq!((p.canvases[1].width, p.canvases[1].height), (1080, 1920));
         for c in &p.canvases {
@@ -926,7 +1047,7 @@ mod tests {
         // A value the variable can't take is refused with its name.
         let mut bad = serde_json::Map::new();
         bad.insert("starting".into(), serde_json::json!("soon"));
-        assert!(new_setup(project(1920, 1080), false, &t, &bad).is_err());
+        assert!(new_setup(project(1920, 1080), false, &t, true, &bad).is_err());
     }
 
     #[test]

@@ -168,7 +168,7 @@ actions! {
     Redo, "redo", "Redo", "Edit", Some(Shortcut::ctrl_shift('z')), true;
     Save, "save", "Save setup", "File", Some(Shortcut::ctrl('s')), true;
     AddScene, "scene.add", "New scene", "Scenes", Some(Shortcut::ctrl_shift('n')), true;
-    AddTemplate, "scene.add.template", "Add template scenes (Neon, Clean, Frost)…", "Scenes", None, true;
+    AddTemplate, "scene.add.template", "Add template scenes (Frost, Neon, Arena, Clean)…", "Scenes", None, true;
     CopyTemplatePages, "scene.template.copy", "Copy this setup's template pages to a folder, to edit them…", "Scenes", None, true;
     DuplicateScene, "scene.duplicate", "Duplicate scene", "Scenes", None, true;
     RemoveScene, "scene.remove", "Delete scene", "Scenes", None, true;

@@ -1,36 +1,36 @@
 {
   "name": "Frost",
-  "description": "Frosted glass over slowly drifting color: airy, bright and calm.",
+  "description": "Deep night blue and icy glass, with huge type, a glowing countdown and a music visualizer.",
   "transition": {
-    "kind": { "type": "fade" },
-    "duration_ms": 750,
-    "moves": { "ease": "smooth", "curved": true }
+    "kind": { "type": "stinger", "file": "template:frost/stinger.webm", "point_ms": 383 },
+    "duration_ms": 800,
+    "moves": { "ease": "smooth", "curved": false }
   },
   "masks": {
-    "circle": {
-      "shapes": [{ "shape": "rect", "min": [0, 0], "max": [1, 1], "radius": 1000 }],
+    "frame": {
+      "shapes": [{ "shape": "rect", "min": [0, 0], "max": [1, 1], "radius": 30 }],
       "effects": {
-        "border": { "color": { "r": 255, "g": 255, "b": 255, "a": 200 }, "width": 6, "placement": "outside" },
-        "glow": { "color": { "r": 255, "g": 255, "b": 255, "a": 255 }, "size": 30, "strength": 0.35, "placement": "outside" }
+        "border": { "color": { "r": 214, "g": 236, "b": 255, "a": 150 }, "width": 3, "placement": "inside" },
+        "shadow": { "color": { "r": 0, "g": 8, "b": 20, "a": 255 }, "offset": [0, 18], "softness": 40, "opacity": 0.5 }
       }
     },
-    "rounded": {
-      "shapes": [{ "shape": "rect", "min": [0, 0], "max": [1, 1], "radius": 40 }],
+    "card": {
+      "shapes": [{ "shape": "rect", "min": [0, 0], "max": [1, 1], "radius": 22 }],
       "effects": {
-        "border": { "color": { "r": 255, "g": 255, "b": 255, "a": 200 }, "width": 5, "placement": "outside" },
-        "shadow": { "color": { "r": 0, "g": 20, "b": 40, "a": 255 }, "offset": [0, 12], "softness": 34, "opacity": 0.3 }
+        "border": { "color": { "r": 214, "g": 236, "b": 255, "a": 150 }, "width": 3, "placement": "inside" },
+        "shadow": { "color": { "r": 0, "g": 8, "b": 20, "a": 255 }, "offset": [0, 12], "softness": 30, "opacity": 0.55 }
       }
     }
   },
   "animations": {
     "glide": {
-      "show": { "kind": { "type": "zoom" }, "duration_ms": 500, "ease": "smooth" },
+      "show": { "kind": { "type": "zoom" }, "duration_ms": 520, "ease": "smooth" },
       "hide": { "kind": { "type": "fade" }, "duration_ms": 350, "ease": "smooth" },
       "moves": true
     },
     "slide_right": {
-      "show": { "kind": { "type": "slide", "edge": "right" }, "duration_ms": 520, "ease": "smooth" },
-      "hide": { "kind": { "type": "slide", "edge": "right" }, "duration_ms": 400, "ease": "smooth" },
+      "show": { "kind": { "type": "slide", "edge": "right" }, "duration_ms": 560, "ease": "smooth" },
+      "hide": { "kind": { "type": "slide", "edge": "right" }, "duration_ms": 420, "ease": "smooth" },
       "moves": true
     }
   },
@@ -40,14 +40,28 @@
       "name": "Starting Soon",
       "h": [
         { "slot": "page", "page": "starting", "rect": [0, 0, 1920, 1080] },
-        { "slot": "camera", "rect": [740, 120, 440, 440], "mask": "circle", "animations": "glide" },
-        { "slot": "page", "page": "plate", "rect": [690, 600, 540, 84] },
+        { "slot": "camera", "rect": [1336, 96, 488, 366], "mask": "frame", "animations": "glide" },
+        { "slot": "page", "page": "plate", "rect": [1310, 474, 540, 84] },
+        { "slot": "chat", "rect": [1352, 642, 456, 306], "animations": "slide_right" },
         { "slot": "alerts", "rect": [0, 0, 1920, 1080] }
       ],
       "v": [
         { "slot": "page", "page": "starting", "rect": [0, 0, 1080, 1920] },
-        { "slot": "camera", "rect": [340, 260, 400, 400], "mask": "circle", "animations": "glide" },
-        { "slot": "page", "page": "plate", "rect": [210, 710, 660, 103] },
+        { "slot": "camera", "rect": [240, 180, 600, 450], "mask": "frame", "animations": "glide" },
+        { "slot": "page", "page": "plate", "rect": [270, 646, 540, 84] },
+        { "slot": "chat", "rect": [80, 1532, 920, 286], "animations": "slide_right" },
+        { "slot": "alerts", "rect": [0, 0, 1080, 1920] }
+      ],
+      "h_no_camera": [
+        { "slot": "page", "page": "starting", "rect": [0, 0, 1920, 1080] },
+        { "slot": "page", "page": "plate", "rect": [1310, 96, 540, 84] },
+        { "slot": "chat", "rect": [1352, 274, 456, 674], "animations": "slide_right" },
+        { "slot": "alerts", "rect": [0, 0, 1920, 1080] }
+      ],
+      "v_no_camera": [
+        { "slot": "page", "page": "starting", "rect": [0, 0, 1080, 1920] },
+        { "slot": "page", "page": "plate", "rect": [270, 170, 540, 84] },
+        { "slot": "chat", "rect": [80, 1162, 920, 656], "animations": "slide_right" },
         { "slot": "alerts", "rect": [0, 0, 1080, 1920] }
       ]
     },
@@ -57,17 +71,24 @@
       "h": [
         { "slot": "game", "rect": [0, 0, 1920, 1080] },
         { "slot": "page", "page": "live", "rect": [0, 0, 1920, 1080] },
-        { "slot": "camera", "rect": [40, 590, 384, 288], "mask": "rounded", "animations": "glide" },
-        { "slot": "page", "page": "plate", "rect": [20, 900, 428, 67] },
-        { "slot": "chat", "rect": [1480, 250, 400, 560], "animations": "slide_right" },
+        { "slot": "camera", "rect": [48, 640, 432, 324], "mask": "card", "animations": "glide" },
+        { "slot": "page", "page": "plate", "rect": [44, 976, 440, 68] },
+        { "slot": "chat", "rect": [1516, 312, 352, 522], "animations": "slide_right" },
         { "slot": "alerts", "rect": [0, 0, 1920, 1080] }
       ],
       "v": [
-        { "slot": "game", "rect": [0, 300, 1080, 608] },
+        { "slot": "game", "rect": [0, 360, 1080, 608] },
         { "slot": "page", "page": "live", "rect": [0, 0, 1080, 1920] },
-        { "slot": "camera", "rect": [594, 966, 430, 430], "mask": "rounded", "animations": "glide" },
-        { "slot": "page", "page": "plate", "rect": [578, 1420, 462, 72] },
-        { "slot": "chat", "rect": [50, 966, 500, 760], "animations": "slide_right" },
+        { "slot": "camera", "rect": [40, 1010, 480, 640], "mask": "card", "animations": "glide" },
+        { "slot": "page", "page": "plate", "rect": [30, 1666, 500, 78] },
+        { "slot": "chat", "rect": [576, 1072, 448, 653], "animations": "slide_right" },
+        { "slot": "alerts", "rect": [0, 0, 1080, 1920] }
+      ],
+      "v_no_camera": [
+        { "slot": "game", "rect": [0, 360, 1080, 608] },
+        { "slot": "page", "page": "live", "rect": [0, 0, 1080, 1920] },
+        { "slot": "page", "page": "plate", "rect": [30, 1000, 500, 78] },
+        { "slot": "chat", "rect": [56, 1162, 968, 563], "animations": "slide_right" },
         { "slot": "alerts", "rect": [0, 0, 1080, 1920] }
       ]
     },
@@ -76,16 +97,28 @@
       "name": "Be Right Back",
       "h": [
         { "slot": "page", "page": "brb", "rect": [0, 0, 1920, 1080] },
-        { "slot": "camera", "rect": [760, 120, 400, 400], "mask": "circle", "animations": "glide" },
-        { "slot": "page", "page": "plate", "rect": [690, 560, 540, 84] },
-        { "slot": "chat", "rect": [1460, 250, 420, 560], "animations": "slide_right" },
+        { "slot": "camera", "rect": [1336, 96, 488, 366], "mask": "frame", "animations": "glide" },
+        { "slot": "page", "page": "plate", "rect": [1310, 474, 540, 84] },
+        { "slot": "chat", "rect": [1352, 642, 456, 306], "animations": "slide_right" },
         { "slot": "alerts", "rect": [0, 0, 1920, 1080] }
       ],
       "v": [
         { "slot": "page", "page": "brb", "rect": [0, 0, 1080, 1920] },
-        { "slot": "camera", "rect": [315, 250, 450, 450], "mask": "circle", "animations": "glide" },
-        { "slot": "page", "page": "plate", "rect": [210, 750, 660, 103] },
-        { "slot": "chat", "rect": [90, 1400, 900, 420], "animations": "slide_right" },
+        { "slot": "camera", "rect": [240, 180, 600, 450], "mask": "frame", "animations": "glide" },
+        { "slot": "page", "page": "plate", "rect": [270, 646, 540, 84] },
+        { "slot": "chat", "rect": [80, 1532, 920, 286], "animations": "slide_right" },
+        { "slot": "alerts", "rect": [0, 0, 1080, 1920] }
+      ],
+      "h_no_camera": [
+        { "slot": "page", "page": "brb", "rect": [0, 0, 1920, 1080] },
+        { "slot": "page", "page": "plate", "rect": [1310, 96, 540, 84] },
+        { "slot": "chat", "rect": [1352, 274, 456, 674], "animations": "slide_right" },
+        { "slot": "alerts", "rect": [0, 0, 1920, 1080] }
+      ],
+      "v_no_camera": [
+        { "slot": "page", "page": "brb", "rect": [0, 0, 1080, 1920] },
+        { "slot": "page", "page": "plate", "rect": [270, 170, 540, 84] },
+        { "slot": "chat", "rect": [80, 1162, 920, 656], "animations": "slide_right" },
         { "slot": "alerts", "rect": [0, 0, 1080, 1920] }
       ]
     },
@@ -94,14 +127,24 @@
       "name": "Ending",
       "h": [
         { "slot": "page", "page": "ending", "rect": [0, 0, 1920, 1080] },
-        { "slot": "camera", "rect": [760, 120, 400, 400], "mask": "circle", "animations": "glide" },
-        { "slot": "page", "page": "plate", "rect": [690, 560, 540, 84] },
+        { "slot": "camera", "rect": [1336, 96, 488, 366], "mask": "frame", "animations": "glide" },
+        { "slot": "page", "page": "plate", "rect": [1310, 474, 540, 84] },
         { "slot": "alerts", "rect": [0, 0, 1920, 1080] }
       ],
       "v": [
         { "slot": "page", "page": "ending", "rect": [0, 0, 1080, 1920] },
-        { "slot": "camera", "rect": [340, 230, 400, 400], "mask": "circle", "animations": "glide" },
-        { "slot": "page", "page": "plate", "rect": [210, 680, 660, 103] },
+        { "slot": "camera", "rect": [240, 180, 600, 450], "mask": "frame", "animations": "glide" },
+        { "slot": "page", "page": "plate", "rect": [270, 646, 540, 84] },
+        { "slot": "alerts", "rect": [0, 0, 1080, 1920] }
+      ],
+      "h_no_camera": [
+        { "slot": "page", "page": "ending", "rect": [0, 0, 1920, 1080] },
+        { "slot": "page", "page": "plate", "rect": [1310, 96, 540, 84] },
+        { "slot": "alerts", "rect": [0, 0, 1920, 1080] }
+      ],
+      "v_no_camera": [
+        { "slot": "page", "page": "ending", "rect": [0, 0, 1080, 1920] },
+        { "slot": "page", "page": "plate", "rect": [270, 170, 540, 84] },
         { "slot": "alerts", "rect": [0, 0, 1080, 1920] }
       ]
     }

@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Shipped Templates
-Clutch SHALL ship three templates, Neon, Clean and Frost. Each SHALL provide Starting Soon,
+Clutch SHALL ship four templates: Frost, Neon, Arena and Clean. Each SHALL provide Starting Soon,
 Live, Be Right Back and Ending scenes, in a horizontal version laid out for 16:9 and a vertical
 version laid out for 9:16. Templates SHALL work offline and load nothing from the internet.
 
@@ -54,6 +54,23 @@ switch scenes with the main one. Starter macros SHALL be offered and added switc
 #### Scenario: Undo
 - **WHEN** the user adds a template to an open setup and presses Undo
 - **THEN** the template's scenes, sources and new variables are gone and the setup is as before
+
+### Requirement: Template Without a Camera
+Adding a template SHALL offer "With my camera" and "No camera". With No camera, or when the
+setup has no camera, each scene SHALL use the template's no-camera layout where it has one:
+the camera spot and its ring are left out and the name plate, chat and text move to fill it.
+
+#### Scenario: No camera on a vertical canvas
+- **WHEN** the user adds Frost to a vertical canvas with No camera
+- **THEN** no scene shows the camera or its ring, and the chat sits under the countdown with no gap where the camera was
+
+### Requirement: Template Stinger
+Each shipped template SHALL use its own stinger, a WebM with alpha under 2 MB, as its scene
+transition, while matching items still move between scenes.
+
+#### Scenario: Switch scenes with the stinger
+- **WHEN** the program goes from Arena's Starting Soon to Live
+- **THEN** Arena's stinger plays over the change and the scene switches at its cover point
 
 ### Requirement: Editable Template Copy
 The user SHALL be able to copy a template's pages to a folder of their choice. The template's

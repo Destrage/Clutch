@@ -8,26 +8,22 @@
 </head>
 <body>
 <div id="stage" class="live">
-  <div class="live-frame">
-    <div class="edge"></div>
-    <div class="corner tl"></div><div class="corner tr"></div><div class="corner bl"></div><div class="corner br"></div>
-    <img class="logo logo-top only-landscape" data-src="logo" alt="">
-    <div class="head only-portrait">
-      <img class="logo" data-src="logo" alt="">
-      <div class="topic clamp2" data-text="topic"></div>
-      <div class="row" data-show="game"><span class="pill fit"><span data-text="game"></span></span></div>
-    </div>
-    <div class="rule r1 only-portrait"></div>
-    <div class="rule r2 only-portrait"></div>
-    <div class="bar">
-      <span class="live-dot">LIVE</span>
-      <span class="sep" data-show="topic"></span>
-      <span class="t fit" data-text="topic"></span>
-      <span class="sep" data-show="game"></span>
-      <span class="g fit" data-text="game"></span>
-      <span class="sep" data-show="lines"></span>
-      <span class="r fit" data-rotate="lines"></span>
-    </div>
+  <div class="fill a only-portrait"></div><div class="fill b only-portrait"></div>
+  <div class="edge"></div>
+  <div class="band only-portrait"></div>
+  <div class="chip" data-show="logo channel live_label"><img class="logo" data-src="logo" alt=""><span class="name fit" data-text="channel"></span><span class="badge" data-show="live_label"><span data-text="live_label"></span></span></div>
+  <div class="intro only-portrait">
+    <div class="topic clamp2" data-text="topic"></div>
+    <div data-show="game"><span class="pill fit"><span data-text="game"></span></span></div>
+  </div>
+  <div class="ring"></div>
+  <div class="glass chatbox"><div class="head"><span data-text="chat_label"></span></div></div>
+  <div class="bar" data-show="topic game lines">
+    <span class="t fit" data-text="topic"></span>
+    <span class="sep" data-show="topic"></span>
+    <span class="g fit" data-text="game"></span>
+    <span class="sep" data-show="game"></span>
+    <span class="r fit" data-rotate="lines"></span>
   </div>
 </div>
 <script src="/clutch.js"></script>
