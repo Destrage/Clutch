@@ -160,7 +160,13 @@ pub struct Plan {
     pub scenes: Vec<Scene>,
     pub transition: Option<Transition>,
     pub macros: Vec<Macro>,
+    /// The setup has no camera: pages hide the ring drawn around its spot.
+    pub hide_rings: bool,
 }
+
+/// A page's CSS when the camera's ring is hidden (the browser source's default plus a rule).
+const NO_RING_CSS: &str = "body { background-color: rgba(0, 0, 0, 0); margin: 0px auto; \
+    overflow: hidden; } .ring { display: none; }";
 
 impl Plan {
     /// The changes as one batch: one undo step.
@@ -249,14 +255,36 @@ pub fn plan(
     let mut vars: Vec<Variable> = project.variables.clone();
     let mut pages: HashMap<String, SourceId> = HashMap::new();
     let mut users: HashMap<SlotKind, Option<SourceId>> = HashMap::new();
+    // With no camera, the chat takes the camera's spot on scenes that don't show it already,
+    // shaped like the template's chat and with the ring around the spot hidden.
+    let no_camera = !project.sources.iter().any(|s| s.kind == "camera");
+    let chat_aspect = template
+        .scenes
+        .iter()
+        .flat_map(|s| if vertical { &s.v } else { &s.h })
+        .find(|s| s.slot == SlotKind::Chat)
+        .map_or(0.72, |s| s.rect[2] / s.rect[3].max(1.0));
+    out.hide_rings = no_camera;
 
     for spec in &template.scenes {
         let mut scene = Scene::new(scene_name(project, canvas, &spec.name), canvas);
         let slots = if vertical { &spec.v } else { &spec.h };
+        let shows_chat = slots.iter().any(|s| s.slot == SlotKind::Chat);
         for slot in slots {
-            let [x, y, w, h] = slot.rect;
+            let chat_for_camera = slot.slot == SlotKind::Camera && no_camera && !shows_chat;
+            let kind = if chat_for_camera {
+                SlotKind::Chat
+            } else {
+                slot.slot
+            };
+            let [mut x, y, mut w, h] = slot.rect;
+            if chat_for_camera {
+                let width = h * chat_aspect;
+                x += (w - width) / 2.0;
+                w = width;
+            }
             let bounds = Vec2::new(w, h) * scale;
-            let source = match slot.slot {
+            let source = match kind {
                 SlotKind::Page => {
                     let page = slot.page.as_deref().ok_or("a page slot names no page")?;
                     match pages.get(page) {
@@ -271,7 +299,7 @@ pub fn plan(
                         }
                     }
                 }
-                kind => {
+                _ => {
                     let found = *users
                         .entry(kind)
                         .or_insert_with(|| user_source(project, kind, bounds, &mut out));
@@ -282,9 +310,12 @@ pub fn plan(
                 }
             };
             let mut item = SceneItem::source(source);
+            // A full-canvas layer (alerts, a page background) has nothing to place, and
+            // unlocked it would catch every click meant for the items below it.
+            item.locked = w >= base.x && h >= base.y;
             item.transform = ItemTransform {
                 position: Vec2::new(x, y) * scale,
-                bounds_mode: match slot.slot {
+                bounds_mode: match kind {
                     SlotKind::Page => BoundsMode::Stretch,
                     SlotKind::Camera => BoundsMode::Fill,
                     _ => BoundsMode::Fit,
@@ -298,7 +329,17 @@ pub fn plan(
                     .masks
                     .get(name)
                     .ok_or_else(|| format!("there's no mask “{name}” in {}", template.name))?;
-                item.mask = Some(scale_mask(mask, scale));
+                let mut mask = mask.clone();
+                if chat_for_camera {
+                    // A card, not a circle: chat is text.
+                    for s in &mut mask.shapes {
+                        if let estream_project::MaskGeometry::Rect { radius, .. } = &mut s.geometry
+                        {
+                            *radius = radius.min(26.0);
+                        }
+                    }
+                }
+                item.mask = Some(scale_mask(&mask, scale));
             }
             if let Some(name) = &slot.animations {
                 item.animations = *template
@@ -386,6 +427,9 @@ fn page_source(
             "fps": 30,
         }),
     );
+    if out.hide_rings {
+        def.settings["css"] = NO_RING_CSS.into();
+    }
     for field in &manifest.fields {
         let Some(wanted) = field.suggested() else {
             continue;
@@ -770,6 +814,18 @@ mod tests {
                 .any(|s| s.kind == crate::overlay::chat::KIND)
         );
         assert!(!plan.sources.iter().any(|s| s.kind == "camera"));
+        // The chat takes the camera's spot on Starting Soon, and the pages hide its ring.
+        let chat = plan
+            .sources
+            .iter()
+            .find(|s| s.kind == crate::overlay::chat::KIND)
+            .unwrap()
+            .id;
+        assert!(plan.scenes[0].items.iter().any(
+            |i| matches!(i.content, estream_project::ItemContent::Source { source } if source == chat)
+                && i.mask.is_some()
+        ));
+        assert!(pages.iter().all(|s| s.settings["css"] == NO_RING_CSS));
         assert!(plan.transition.is_some());
         assert!(plan.macros.iter().all(|m| !m.enabled));
         // On the setup, every binding names a variable it has.

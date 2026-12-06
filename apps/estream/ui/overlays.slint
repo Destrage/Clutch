@@ -2828,7 +2828,14 @@ export component TemplateDialog inherits Modal {
                     }
                 }
                 Text { text: card.name; color: Theme.text; font-size: Theme.font-m; font-weight: 700; }
-                Text { text: card.description; color: Theme.text-muted; font-size: Theme.font-s; wrap: word-wrap; }
+                // A set width, so the wrapped height is measured at the card's width.
+                Text {
+                    text: card.description;
+                    color: Theme.text-muted;
+                    font-size: Theme.font-s;
+                    wrap: word-wrap;
+                    width: (root.text-width - 12px * (root.form.templates.length - 1)) / max(1, root.form.templates.length);
+                }
             }
         }
         HorizontalLayout {

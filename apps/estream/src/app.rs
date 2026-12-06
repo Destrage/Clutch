@@ -3446,7 +3446,10 @@ impl App {
             .wizard_detected
             .take()
             .unwrap_or_else(|| self.detect_devices());
-        let base = presets::build_project(purpose, preset, &detected, choices);
+        // Every template has a spot for the camera: use the webcam when there is one.
+        let mut choices = *choices;
+        choices.set(presets::Part::Webcam, true);
+        let base = presets::build_project(purpose, preset, &detected, &choices);
         crate::templates::new_setup(base, both, template, values)
     }
 
