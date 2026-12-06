@@ -185,11 +185,30 @@ impl ItemTransform {
         let crop_max = Vec2::new(crop.right as f32, crop.bottom as f32);
         let cropped = (src - crop_min - crop_max).max(Vec2::ZERO);
 
-        let (uv_min, uv_max) = if src.x > 0.0 && src.y > 0.0 && cropped.x > 0.0 && cropped.y > 0.0 {
-            (crop_min / src, (crop_min + cropped) / src)
-        } else {
-            (Vec2::ZERO, Vec2::ZERO)
-        };
+        let (mut uv_min, mut uv_max) =
+            if src.x > 0.0 && src.y > 0.0 && cropped.x > 0.0 && cropped.y > 0.0 {
+                (crop_min / src, (crop_min + cropped) / src)
+            } else {
+                (Vec2::ZERO, Vec2::ZERO)
+            };
+
+        // Fill covers the box and is trimmed to it (the part kept follows the alignment), so
+        // a mask or border on the item follows the box, not the overflowing picture.
+        let bounds = self.bounds.max(Vec2::ZERO);
+        if self.bounds_mode == BoundsMode::Fill && uv_max.x > uv_min.x && bounds.min_element() > 0.0
+        {
+            let visible = bounds / (bounds / cropped).max_element();
+            let min = crop_min + (cropped - visible) * self.bounds_alignment.factors();
+            uv_min = min / src;
+            uv_max = (min + visible) / src;
+            let matrix = self.placement() * Affine2::from_scale(bounds);
+            return ItemLayout {
+                matrix,
+                size: bounds,
+                uv_min,
+                uv_max,
+            };
+        }
 
         let (size, offset) = match self.bounds_mode {
             BoundsMode::None => (cropped * self.scale, Vec2::ZERO),
@@ -296,7 +315,15 @@ mod tests {
             ..Default::default()
         };
         let l = t.layout(Crop::NONE, Size::new(1920.0, 1080.0));
-        approx(l.size, Vec2::new(1_777.777_8, 1000.0));
+        // Trimmed to the box: the middle 1080 x 1080 of the picture.
+        approx(l.size, Vec2::new(1000.0, 1000.0));
+        let w = 1080.0 / 1920.0;
+        approx(l.uv_min, Vec2::new((1.0 - w) / 2.0, 0.0));
+        approx(l.uv_max, Vec2::new((1.0 + w) / 2.0, 1.0));
+        approx(
+            l.matrix.transform_point2(Vec2::ONE),
+            Vec2::new(1000.0, 1000.0),
+        );
     }
 
     #[test]
