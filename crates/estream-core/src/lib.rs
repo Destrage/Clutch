@@ -8,6 +8,7 @@ pub mod id;
 pub mod paint;
 pub mod rational;
 pub mod status;
+pub mod template_files;
 
 pub use clock::{EngineClock, Timestamp};
 pub use color::Rgba8;
