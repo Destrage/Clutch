@@ -71,6 +71,13 @@ opt-level = 2
 [profile.dev.package.estream-vcam]
 opt-level = 2
 
+# The browser helper converts every pixel of every page frame; unoptimized, pages drop to a few fps.
+[profile.dev.package.estream-browser]
+opt-level = 2
+
+[profile.dev.package.estream-shm]
+opt-level = 2
+
 # DeepFilterNet3 on a debug build cannot keep up with real time.
 [profile.dev.package.estream-denoise]
 opt-level = 2
