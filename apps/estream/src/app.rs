@@ -3432,7 +3432,8 @@ impl App {
 
     /// A new setup's project made from a template: the devices the wizard finds for
     /// `purpose` (scenes left to the template), on `preset`'s canvas, plus a vertical one when
-    /// `both`.
+    /// `both`. `choices` says whether the webcam is wanted: without it the template's
+    /// no-camera layout is used.
     fn template_project(
         &mut self,
         template: &crate::templates::Template,
@@ -3440,18 +3441,14 @@ impl App {
         preset: presets::CanvasPreset,
         both: bool,
         choices: &presets::Choices,
-        camera: bool,
         values: &serde_json::Map<String, serde_json::Value>,
     ) -> Result<Project, String> {
         let detected = self
             .wizard_detected
             .take()
             .unwrap_or_else(|| self.detect_devices());
-        // Every template has a spot for the camera: use the webcam when there is one, unless
-        // the look is wanted without a camera.
-        let mut choices = *choices;
-        choices.set(presets::Part::Webcam, camera);
-        let base = presets::build_project(purpose, preset, &detected, &choices);
+        let camera = choices.includes(presets::Part::Webcam, purpose);
+        let base = presets::build_project(purpose, preset, &detected, choices);
         crate::templates::new_setup(base, both, template, camera, values)
     }
 
@@ -3625,16 +3622,12 @@ impl App {
                         presets::Purpose::Gaming.preset()
                     }
                 });
-            let choices = self.wizard_choices;
-            let project = self.template_project(
-                t,
-                purpose,
-                preset,
-                form.layout == 2,
-                &choices,
-                form.camera == 0,
-                &values,
-            )?;
+            // Every template has a spot for the camera: use the webcam when there is one,
+            // unless the look is wanted without a camera.
+            let mut choices = self.wizard_choices;
+            choices.set(presets::Part::Webcam, form.camera == 0);
+            let project =
+                self.template_project(t, purpose, preset, form.layout == 2, &choices, &values)?;
             self.finish_wizard(project);
             return Ok(());
         }
@@ -15352,13 +15345,14 @@ impl estream_api::Studio for App {
                 } else {
                     presets::Purpose::Vertical
                 };
+                let mut choices = presets::Choices::default();
+                choices.set(presets::Part::Webcam, camera);
                 let project = self.template_project(
                     &t,
                     purpose,
                     purpose.preset(),
                     horizontal && vertical,
-                    &presets::Choices::default(),
-                    camera,
+                    &choices,
                     values,
                 )?;
                 if !self.save_setup() {
