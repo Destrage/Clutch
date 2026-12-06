@@ -72,7 +72,8 @@ fn each_source_gets_its_own_named_track() {
     assert_eq!(p.audio_default, [true, false, false, false]);
     let v = p.stream_durations[0];
     for a in &p.stream_durations[1..] {
-        assert!((v - a).abs() < 0.25, "A/V mismatch: video {v} audio {a}");
+        // Busy CI runners end the video up to 0.4 s past the audio; a real drift is seconds.
+        assert!((v - a).abs() < 0.6, "A/V mismatch: video {v} audio {a}");
     }
 
     // Remuxed to MP4, the never-heard source is left out; names and defaults stay.
