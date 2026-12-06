@@ -686,6 +686,11 @@ export struct AutomationForm {
     /// Where Add step adds, in words (empty: the end of the macro).
     add-to: string,
     test-names: [string],
+    /// Variables by name: every one, the countdowns, and every one plus the built-in ones
+    /// (what an If can check).
+    var-names: [string],
+    countdown-names: [string],
+    check-names: [string],
     scene-names: [string],
     source-names: [string],
     output-names: [string],

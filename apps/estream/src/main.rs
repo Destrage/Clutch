@@ -19,6 +19,7 @@ mod macro_rows;
 mod mask_edit;
 mod mcp_bridge;
 mod montage;
+mod name_match;
 mod oauth;
 mod obs_import;
 mod overlay;

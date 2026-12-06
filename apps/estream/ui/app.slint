@@ -6,7 +6,7 @@ import "fonts/Jost.ttf";
 import { Theme, Platform } from "theme.slint";
 import { Icons } from "icons.slint";
 import { CanvasTab, SceneRow, LayerRow, CanvasBox, Guide, Inspect, PaletteEntry, Preset, SetupLine, SourceType, PropRow, MixerStrip, AudioInspect, SettingsForm, LiveRow, DestinationRow, VideoFilterRow, MediaInspect, AutomationForm, MacroRow, TriggerRow, StepRow, ClipsForm, ClipRow, ClipPlayerState, ClipScrub, MontageForm, StatsForm, StatTile, StatRow, AlertRow, InspectorFolds, CanvasForm, CanvasSize, ShareForm, MaskEditView, MaskInspect, ObsImportForm, PadRow, BoardForm, VarRow } from "types.slint";
-import { VSplitter, HSplitter, TooltipLayer, Hint } from "widgets.slint";
+import { VSplitter, HSplitter, TooltipLayer, Hint, Matching } from "widgets.slint";
 import { Preview } from "preview.slint";
 import { InspectorPanel } from "inspector.slint";
 import { TopBar, ScenesPanel, SourcesPanel, MixerPanel, StatusBar, TransitionColumn, ProgramView, CanvasTabs } from "panels.slint";
@@ -25,7 +25,7 @@ import { GoLiveDialog, StreamDetailsDialog, DetailsSection, DestCanvas } from "g
 import { ColorPicking, ColorPickerPanel } from "color.slint";
 import { TourOverlay, TourStep, TourRect } from "tour.slint";
 
-export { Theme, Platform, ColorPicking }
+export { Theme, Platform, ColorPicking, Matching }
 
 export component AppWindow inherits Window {
     in property <string> window-title: "Clutch";

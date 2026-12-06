@@ -39,3 +39,18 @@ newer version of Clutch, and the step SHALL be saved back unchanged.
 #### Scenario: Setup from a newer Clutch
 - **WHEN** a setup has a macro with a step type this version doesn't know
 - **THEN** the setup and its other macros load, that macro doesn't run and says why, and saving keeps the step
+
+### Requirement: Picking Variable Names
+Wherever the macro editor asks for a variable or countdown name (the Set variable, Start
+countdown and Stop countdown steps, an If that checks a variable, and the Variable changes and
+Countdown ends triggers), the field SHALL list the names it can take, and typing SHALL narrow
+the list to the names that contain what's typed, in any case. The editor's rows SHALL fit its
+width, so it never scrolls sideways.
+
+#### Scenario: Picking from the list
+- **WHEN** the user clicks the name field of a Set variable step
+- **THEN** every variable of the setup is listed, and clicking one fills the field
+
+#### Scenario: Typing narrows the list
+- **WHEN** the user types "ga" in the field
+- **THEN** only names containing "ga" are listed, and Enter takes the first of them

@@ -3,7 +3,7 @@
 import { Theme, Platform } from "theme.slint";
 import { Icons } from "icons.slint";
 import { AutomationForm, MacroRow, TriggerRow, StepRow } from "types.slint";
-import { Button, IconButton, TextField, NumberField, Select, Toggle, SectionTitle, EmptyState } from "widgets.slint";
+import { Button, IconButton, TextField, NumberField, Select, Toggle, SectionTitle, EmptyState, NameField } from "widgets.slint";
 import { Modal } from "overlays.slint";
 
 component Label inherits Text {
@@ -127,15 +127,19 @@ component TriggerEditor inherits HorizontalLayout {
             selected(i) => { root.edit("trigger-game", root.index, i); }
         }
     }
-    if entry.kind == "countdown": TextField {
+    if entry.kind == "countdown": NameField {
         label: "Countdown";
-        placeholder: "Countdown name, e.g. start";
+        placeholder: "Pick a countdown";
+        names: form.countdown-names;
+        none-text: "No countdown named that";
         text: entry.text;
         edited(t) => { root.edit-text("trigger-countdown", root.index, t); }
     }
-    if entry.kind == "variable": TextField {
+    if entry.kind == "variable": NameField {
         label: "Variable";
-        placeholder: "Variable name, e.g. game";
+        placeholder: "Pick a variable";
+        names: form.var-names;
+        none-text: "No variable named that";
         text: entry.text;
         edited(t) => { root.edit-text("trigger-countdown", root.index, t); }
     }
@@ -204,11 +208,13 @@ component StepEditor inherits HorizontalLayout {
             current-index: entry.mode;
             selected(i) => { root.edit("if-kind", root.index, i); }
         }
-        if entry.mode == 0: TextField {
-            width: 100px;
+        if entry.mode == 0: NameField {
+            width: 120px;
             horizontal-stretch: 0;
-            label: "Name";
-            placeholder: "game";
+            label: "Variable";
+            placeholder: "Variable";
+            names: form.check-names;
+            none-text: "No variable named that";
             text: entry.text;
             edited(t) => { root.edit-text("if-key", root.index, t); }
         }
@@ -374,11 +380,13 @@ component StepEditor inherits HorizontalLayout {
     if entry.kind == "variable" || entry.kind == "countdown" || entry.kind == "countdown-stop": HorizontalLayout {
         spacing: 8px;
         horizontal-stretch: 1;
-        TextField {
-            width: 120px;
+        NameField {
+            width: 140px;
             horizontal-stretch: 0;
-            label: "Name";
-            placeholder: entry.kind == "variable" ? "game" : "start";
+            label: entry.kind == "variable" ? "Variable" : "Countdown";
+            placeholder: entry.kind == "variable" ? "Variable" : "Countdown";
+            names: entry.kind == "variable" ? form.var-names : form.countdown-names;
+            none-text: entry.kind == "variable" ? "No variable named that" : "No countdown named that";
             text: entry.text;
             edited(t) => { root.edit-text("step-key", root.index, t); }
         }
@@ -569,6 +577,8 @@ export component AutomationDialog inherits Modal {
             }
             Flickable {
                 vertical-stretch: 1;
+                // Rows fit the width: dragging sideways would hide the labels.
+                content-width: self.width;
                 VerticalLayout {
                     alignment: start;
                     spacing: 6px;
@@ -598,6 +608,11 @@ export component AutomationDialog inherits Modal {
                         Button { text: "Window"; kind: "ghost"; clicked => { root.edit("trigger-add", 1, 0); } }
                         Button { text: "Timer"; kind: "ghost"; clicked => { root.edit("trigger-add", 2, 0); } }
                         Button { text: "Scene live"; kind: "ghost"; clicked => { root.edit("trigger-add", 3, 0); } }
+                    }
+                    HorizontalLayout {
+                        spacing: 4px;
+                        alignment: start;
+                        Rectangle { width: 74px; }
                         Button { text: "Output"; kind: "ghost"; clicked => { root.edit("trigger-add", 4, 0); } }
                         Button { text: "Game event"; kind: "ghost"; clicked => { root.edit("trigger-add", 5, 0); } }
                         Button { text: "Countdown ends"; kind: "ghost"; clicked => { root.edit("trigger-add", 6, 0); } }

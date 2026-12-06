@@ -10,9 +10,9 @@ use crate::settings::{
 use crate::ui::{
     AppWindow, AudioInspect, CanvasBox, CanvasForm, CanvasSize, CanvasTab, ColorPicking,
     DestCanvas, DestinationRow, FilterParamRow, FilterRow, GradientStopRow, Guide, Inspect,
-    InspectorFolds, LayerRow, LiveRow, MediaInspect, MixerStrip, ObsImportForm, PaletteEntry,
-    Platform, Preset, PropRow, SceneRow, SettingsForm, SetupLine, SourceType, Theme, VarRow,
-    VideoFilterRow,
+    InspectorFolds, LayerRow, LiveRow, Matching, MediaInspect, MixerStrip, ObsImportForm,
+    PaletteEntry, Platform, Preset, PropRow, SceneRow, SettingsForm, SetupLine, SourceType, Theme,
+    VarRow, VideoFilterRow,
 };
 use estream_core::{BlendMode, BoundsMode, CanvasId, ItemId, Rational, Rgba8, SceneId, SourceId};
 use estream_engine::{
@@ -11561,6 +11561,7 @@ impl App {
                     .collect()
             })
             .unwrap_or_default();
+        let var_names: Vec<String> = snapshot.variables.iter().map(|v| v.name.clone()).collect();
         let m = &self.auto_models;
         let strings = |slot: &Rc<VecModel<SharedString>>, v: Vec<String>| {
             keep(slot, v.into_iter().map(SharedString::from).collect())
@@ -11577,6 +11578,27 @@ impl App {
             triggers: keep(&m.triggers, triggers),
             steps: keep(&m.steps, steps),
             add_to: add_to.into(),
+            var_names: strings(&m.vars, var_names.clone()),
+            countdown_names: strings(
+                &m.countdowns,
+                snapshot
+                    .variables
+                    .iter()
+                    .filter(|v| v.kind() == estream_project::VarKind::Countdown)
+                    .map(|v| v.name.clone())
+                    .collect(),
+            ),
+            check_names: strings(
+                &m.checks,
+                var_names
+                    .into_iter()
+                    .chain(
+                        estream_project::variables::BUILT_IN
+                            .iter()
+                            .map(|s| (*s).to_owned()),
+                    )
+                    .collect(),
+            ),
             test_names: strings(
                 &m.tests,
                 estream_project::Test::ALL
@@ -15161,6 +15183,9 @@ struct AutoModels {
     games: Rc<VecModel<SharedString>>,
     pads: Rc<VecModel<SharedString>>,
     tests: Rc<VecModel<SharedString>>,
+    vars: Rc<VecModel<SharedString>>,
+    countdowns: Rc<VecModel<SharedString>>,
+    checks: Rc<VecModel<SharedString>>,
 }
 
 /// The settings form's lists. The form is rebuilt from background work too (account
@@ -15598,6 +15623,17 @@ pub fn install(app: &Shared, w: &AppWindow) -> Vec<slint::Timer> {
             });
         }};
     }
+
+    // Name pickers narrow their lists in Rust (Slint has no substring test).
+    w.global::<Matching>().on_names(|names, query| {
+        let names: Vec<SharedString> = names.iter().collect();
+        let found: Vec<SharedString> =
+            crate::name_match::matching(names.iter().map(SharedString::as_str), &query)
+                .into_iter()
+                .map(SharedString::from)
+                .collect();
+        ModelRc::new(VecModel::from(found))
+    });
 
     // The color picker (a global, so any swatch can open it).
     {

@@ -13,6 +13,7 @@
 - [x] 3.1 Rows with depth and role; tree to rows and back by path
 - [x] 3.2 If row (variable, scene or output; test; value), Otherwise row, add step in a branch
 - [x] 3.3 Move in and out of branches; removing an If with steps asks first
+- [x] 3.4 Name fields list the variables (countdowns for countdown fields) and narrow as you type; rows fit the editor width
 
 ## 4. Checks
 - [ ] 4.1 The game example: one macro sets accent, logo and scene for Apex and for PUBG
