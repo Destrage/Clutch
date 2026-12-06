@@ -11734,6 +11734,42 @@ impl App {
                 self.auto_recording = Some(0);
                 self.refresh_automation();
             }
+            // A copy of the selected macro, after it. Its hotkeys start unset, so one press
+            // doesn't run both.
+            "duplicate" => {
+                let Some(src) = self.selected_macro() else {
+                    return;
+                };
+                let mut m = Macro::new("");
+                let id = m.id;
+                self.change_automation(|auto, _| {
+                    m.name = unique_name(
+                        &format!("{} copy", src.name),
+                        auto.macros.iter().map(|m| m.name.as_str()),
+                    );
+                    m.enabled = src.enabled;
+                    m.setup_only = src.setup_only;
+                    m.steps = src.steps.clone();
+                    m.triggers = src
+                        .triggers
+                        .iter()
+                        .map(|t| match t {
+                            Trigger::Hotkey { .. } => Trigger::Hotkey {
+                                chord: Chord::default(),
+                            },
+                            other => other.clone(),
+                        })
+                        .collect();
+                    let at = auto
+                        .macros
+                        .iter()
+                        .position(|x| x.id == src.id)
+                        .map_or(auto.macros.len(), |i| i + 1);
+                    auto.macros.insert(at, m);
+                });
+                self.auto_selected = Some(id);
+                self.refresh_automation();
+            }
             "remove" => {
                 let id = self.auto_selected.take();
                 self.change_automation(|auto, _| auto.macros.retain(|m| Some(m.id) != id));
@@ -11934,6 +11970,13 @@ impl App {
                 self.step_target = None;
                 self.change_macro(|m, _| {
                     crate::macro_rows::remove(&mut m.steps, i);
+                });
+            }
+            "step-copy" => {
+                self.step_armed = None;
+                self.step_target = None;
+                self.change_macro(|m, _| {
+                    crate::macro_rows::duplicate(&mut m.steps, i);
                 });
             }
             "step-up" => {

@@ -413,7 +413,12 @@ component StepEditor inherits VerticalLayout {
             current-index: entry.index;
             selected(i) => { root.edit("step-source", root.index, i); }
         }
-        if entry.kind == "otherwise" || entry.kind == "end": Rectangle { width: 3 * 28px + 2 * 8px; }
+        if entry.kind == "otherwise" || entry.kind == "end": Rectangle { width: 4 * 28px + 3 * 8px; }
+        if entry.kind != "otherwise" && entry.kind != "end": IconButton {
+            icon: Icons.copy;
+            tooltip: entry.kind == "if" ? "Duplicate the If and the steps in it" : "Duplicate step";
+            clicked => { root.edit("step-copy", root.index, 0); }
+        }
         if entry.kind != "otherwise" && entry.kind != "end": IconButton {
             icon: Icons.chevron-up;
             tooltip: "Move up";
@@ -462,7 +467,7 @@ component StepEditor inherits VerticalLayout {
             edited(t) => { root.edit-text("if-value", root.index, t); }
         }
         if !entry.flag: Rectangle { horizontal-stretch: 1; }
-        Rectangle { width: 3 * 28px + 2 * 8px; }
+        Rectangle { width: 4 * 28px + 3 * 8px; }
     }
 }
 
@@ -507,6 +512,12 @@ export component AutomationDialog inherits Modal {
             color: Theme.text;
             font-size: root.as-page ? 28px : Theme.font-xl;
             font-weight: 700;
+            vertical-alignment: center;
+        }
+        if root.as-page: Text {
+            text: "for “" + root.form.setup-name + "”";
+            color: Theme.text-muted;
+            font-size: Theme.font-m;
             vertical-alignment: center;
         }
         if root.as-page: VerticalLayout {
@@ -623,6 +634,11 @@ export component AutomationDialog inherits Modal {
                     has-icon: true;
                     icon: Icons.play;
                     clicked => { root.edit("run", 0, 0); }
+                }
+                IconButton {
+                    icon: Icons.copy;
+                    tooltip: "Duplicate macro";
+                    clicked => { root.edit("duplicate", 0, 0); }
                 }
                 IconButton {
                     icon: Icons.trash;

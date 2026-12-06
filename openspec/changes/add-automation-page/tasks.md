@@ -5,6 +5,7 @@
 - [x] 1.2 Macros tab: macro list and editor moved from the dialog, laid out for the full width
 - [ ] 1.3 "Add trigger" and "Add step" as menus instead of button rows
 - [ ] 1.4 Variables tab: list, value editors, name, type, options, sharing
+- [x] 1.5 Duplicate a step (an If with its steps) or a whole macro; the page says which setup it's for
 
 ## 2. Studio
 - [x] 2.1 Variables dock keeps values, Apply, Revert and countdowns; its settings button opens the page
