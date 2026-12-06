@@ -7850,6 +7850,7 @@ impl App {
         self.refresh_montages();
         if let Some(w) = self.window() {
             w.set_clips_open(false);
+            w.set_automation_open(false);
             w.set_montage_open(true);
         }
     }
@@ -7980,6 +7981,7 @@ impl App {
         self.refresh_montages();
         if let Some(w) = self.window() {
             w.set_clips_open(false);
+            w.set_automation_open(false);
             w.set_montage_open(true);
         }
     }
@@ -8102,6 +8104,7 @@ impl App {
         self.clips_ui.refreshed_at = Instant::now();
         self.refresh_clips();
         if let Some(w) = self.window() {
+            w.set_automation_open(false);
             w.set_clips_open(true);
         }
     }
@@ -11265,12 +11268,21 @@ impl App {
         }
     }
 
+    /// Opens the Automation page in place of whichever page is open.
     fn open_automation(&mut self) {
         self.auto_recording = None;
         self.refresh_automation();
-        if let Some(w) = self.window() {
-            w.set_automation_open(true);
+        let Some(w) = self.window() else { return };
+        if w.get_clips_open() {
+            self.clips_action("close", 0, 0.0);
+            w.set_clips_open(false);
         }
+        if w.get_montage_open() {
+            self.montage_action("close", 0, 0.0);
+            w.set_montage_open(false);
+        }
+        w.set_chat_open(false);
+        w.set_automation_open(true);
     }
 
     /// Choices for the editors: scenes, sources and actions, in display order.

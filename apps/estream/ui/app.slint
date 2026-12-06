@@ -238,7 +238,7 @@ export component AppWindow inherits Window {
     out property <bool> chat-visible: root.deck-visible || root.chat-open;
     in-out property <bool> deck-edit;
     /// The section shown beside the sidebar.
-    property <string> page: root.chat-open ? "chat" : root.clips-open ? "clips" : root.montage-open ? "montages" : "studio";
+    property <string> page: root.chat-open ? "chat" : root.clips-open ? "clips" : root.montage-open ? "montages" : root.automation-open ? "automation" : "studio";
     property <length> sidebar-width: 76px * Theme.grow;
     /// Leaves Clips or Montages (whichever is open) for the studio.
     public function close-pages() {
@@ -250,6 +250,10 @@ export component AppWindow inherits Window {
         if (root.montage-open) {
             root.montage-action("close", 0, 0);
             root.montage-open = false;
+        }
+        if (root.automation-open) {
+            root.automation-edit("close", 0, 0);
+            root.automation-open = false;
         }
         main-keys.focus();
     }
@@ -265,6 +269,8 @@ export component AppWindow inherits Window {
     /// The version an update is ready to install ("" = none).
     in property <string> update-ready;
     in-out property <bool> automation-open;
+    /// The Automation page's tab: 0 macros, 1 variables.
+    in-out property <int> automation-tab;
     in-out property <bool> stats-open;
     in-out property <bool> clips-open;
     in property <ClipsForm> clips-form;
@@ -538,6 +544,7 @@ export component AppWindow inherits Window {
                 if (p == "clips") { root.action("clips.open"); }
                 if (p == "montages") { root.action("montage.open"); }
                 if (p == "chat") { root.chat-open = true; }
+                if (p == "automation") { root.action("automation"); }
             }
             open-settings => { root.action("settings"); }
         }
@@ -788,6 +795,11 @@ export component AppWindow inherits Window {
                         act(k, id, v) => {
                             root.var-act(k, id, v);
                             if (k == "hide") { root.variables-open = false; main-keys.focus(); }
+                            if (k == "page") {
+                                root.close-pages();
+                                root.automation-tab = 1;
+                                root.action("automation");
+                            }
                             // Once a change is made, Ctrl+Z undoes it rather than the text field's typing.
                             if (k == "apply" || k == "revert" || k == "start" || k == "stop" || k == "remove" || k == "move") {
                                 main-keys.focus();
@@ -1023,6 +1035,27 @@ export component AppWindow inherits Window {
         }
     }
 
+    // The Automation page: macros, and the variables they set.
+    if root.automation-open: AutomationDialog {
+        as-page: true;
+        x: root.sidebar-width;
+        width: root.width - root.sidebar-width;
+        form: root.automation-form;
+        tab <=> root.automation-tab;
+        vars: root.var-rows;
+        var-kinds: root.var-kinds;
+        var-pending: root.var-pending;
+        var-act(k, id, v) => { root.var-act(k, id, v); }
+        edit(f, i, v) => { root.automation-edit(f, i, v); }
+        edit-text(f, i, s) => { root.automation-text(f, i, s); }
+        key(t, c, a, s, m) => { root.automation-key(t, c, a, s, m); }
+        dismiss => {
+            root.automation-edit("close", 0, 0);
+            root.automation-open = false;
+            main-keys.focus();
+        }
+    }
+
     if root.add-source-open: AddSourceDialog {
         types: root.source-types;
         pick(kind) => {
@@ -1175,18 +1208,6 @@ export component AppWindow inherits Window {
         }
         pad-set(k, t, v) => { root.pad-set(k, t, v); }
         key(t, c, a, s, m) => { root.board-key(t, c, a, s, m); }
-    }
-
-    if root.automation-open: AutomationDialog {
-        form: root.automation-form;
-        edit(f, i, v) => { root.automation-edit(f, i, v); }
-        edit-text(f, i, s) => { root.automation-text(f, i, s); }
-        key(t, c, a, s, m) => { root.automation-key(t, c, a, s, m); }
-        dismiss => {
-            root.automation-edit("close", 0, 0);
-            root.automation-open = false;
-            main-keys.focus();
-        }
     }
 
     if root.startup == "wizard": SetupWizard {
