@@ -1046,6 +1046,9 @@ export component AppWindow inherits Window {
         var-kinds: root.var-kinds;
         var-pending: root.var-pending;
         var-act(k, id, v) => { root.var-act(k, id, v); }
+        setups: root.setups;
+        setup-index: root.setup-index;
+        setup-pick(i) => { root.setup-pick(i); }
         edit(f, i, v) => { root.automation-edit(f, i, v); }
         edit-text(f, i, s) => { root.automation-text(f, i, s); }
         key(t, c, a, s, m) => { root.automation-key(t, c, a, s, m); }

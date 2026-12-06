@@ -483,6 +483,10 @@ export component AutomationDialog inherits Modal {
     in property <[string]> var-kinds;
     in property <int> var-pending;
     callback var-act(string, string, string);
+    // The setups, to switch from the page.
+    in property <[string]> setups;
+    in property <int> setup-index;
+    callback setup-pick(int);
     property <length> body-height: root.as-page ? max(560px, root.height - 70px) : 560px;
 
     card-width: 920px;
@@ -514,11 +518,20 @@ export component AutomationDialog inherits Modal {
             font-weight: 700;
             vertical-alignment: center;
         }
-        if root.as-page: Text {
-            text: "for “" + root.form.setup-name + "”";
-            color: Theme.text-muted;
-            font-size: Theme.font-m;
-            vertical-alignment: center;
+        // The setup these macros and variables belong to; picking another switches to it.
+        if root.as-page: HorizontalLayout {
+            spacing: 8px;
+            Text { text: "for"; color: Theme.text-muted; font-size: Theme.font-m; vertical-alignment: center; }
+            VerticalLayout {
+                alignment: center;
+                Select {
+                    width: 220px;
+                    label: "Setup";
+                    options: root.setups;
+                    current-index: root.setup-index;
+                    selected(i) => { root.setup-pick(i); }
+                }
+            }
         }
         if root.as-page: VerticalLayout {
             alignment: center;

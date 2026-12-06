@@ -2873,6 +2873,9 @@ impl App {
         if save && !self.save_setup() {
             return;
         }
+        // Row marks in the macro editor belong to a macro of this setup.
+        self.step_target = None;
+        self.step_armed = None;
         self.collection = path;
         self.open_collection();
     }
