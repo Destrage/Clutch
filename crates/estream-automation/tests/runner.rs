@@ -780,3 +780,62 @@ fn macros_with_steps_from_a_newer_version_load_but_dont_run() {
         json["macros"][0]["steps"]
     );
 }
+
+#[test]
+fn a_hotkey_cycles_a_choice_and_carries_on_past_what_cant_cycle() {
+    use estream_project::{VarValue, Variable};
+    let mut s = setup();
+    let mut game = Variable::new("game", VarValue::Choice("Apex".into()));
+    game.options = vec!["Apex".into(), "PUBG".into(), "Valorant".into()];
+    for v in [game, Variable::new("note", VarValue::Text("x".into()))] {
+        s.host
+            .engine
+            .execute(Command::AddVariable {
+                variable: v,
+                index: usize::MAX,
+            })
+            .unwrap();
+    }
+    let next = Chord::parse("F1").unwrap();
+    let back = Chord::parse("Shift+F1").unwrap();
+    let cycle = |key: &str, back: bool| Step::CycleVariable {
+        key: key.into(),
+        back,
+    };
+    s.set(vec![
+        mac(
+            "Next game",
+            vec![Trigger::Hotkey {
+                chord: next.clone(),
+            }],
+            vec![cycle("note", false), cycle(" game ", false)],
+        ),
+        mac(
+            "Previous game",
+            vec![Trigger::Hotkey {
+                chord: back.clone(),
+            }],
+            vec![cycle("game", true)],
+        ),
+    ]);
+    let game = |s: &Setup| {
+        estream_project::variables::named(&s.host.engine.snapshot().variables, "game")
+            .unwrap()
+            .value
+            .clone()
+    };
+    s.tick(0);
+    for (t, want) in [(1, "PUBG"), (2, "Valorant"), (3, "Apex")] {
+        s.runner.press(&next, s.t0);
+        s.tick(t);
+        assert_eq!(game(&s), VarValue::Choice(want.into()));
+    }
+    let id = s.host.engine.snapshot().automation.macros[0].id;
+    assert_eq!(
+        s.runner.last_error(id),
+        Some("“note” is text: only choices and on/off variables can be cycled")
+    );
+    s.runner.press(&back, s.t0);
+    s.tick(4);
+    assert_eq!(game(&s), VarValue::Choice("Valorant".into()));
+}

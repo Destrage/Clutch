@@ -150,7 +150,7 @@ component TriggerEditor inherits HorizontalLayout {
     }
 }
 
-component StepEditor inherits HorizontalLayout {
+component StepEditor inherits VerticalLayout {
     in property <StepRow> entry;
     in property <int> index;
     in property <int> count;
@@ -158,58 +158,287 @@ component StepEditor inherits HorizontalLayout {
     callback edit(string, int, float);
     callback edit-text(string, int, string);
 
-    spacing: 8px;
-    height: 30px * Theme.grow;
-    if entry.depth > 0: Rectangle {
-        width: entry.depth * 22px;
-        // A guide line for the branch.
-        Rectangle {
-            x: parent.width - 12px;
-            width: 2px;
-            background: Theme.border;
-        }
-    }
-    Text {
-        width: 18px;
-        text: entry.num;
-        color: Theme.text-faint;
-        font-size: Theme.font-s;
-        vertical-alignment: center;
-    }
-    Label {
-        width: 100px;
-        text: entry.kind == "if" ? "If"
-            : entry.kind == "otherwise" ? "Otherwise"
-            : entry.kind == "end" ? "End if"
-            : entry.kind == "unknown" ? "Unknown step"
-            : entry.kind == "scene" ? "Switch to"
-            : entry.kind == "visible" ? "Show / hide"
-            : entry.kind == "mute" ? "Mute"
-            : entry.kind == "output" ? "Output"
-            : entry.kind == "replay" ? "Save replay"
-            : entry.kind == "clip" ? "Save clip"
-            : entry.kind == "studio" ? "Studio: go"
-            : entry.kind == "action" ? "Action"
-            : entry.kind == "pad" ? "Reactions"
-            : entry.kind == "stop-sounds" ? "Reactions"
-            : entry.kind == "variable" ? "Set variable"
-            : entry.kind == "countdown" ? "Start countdown"
-            : entry.kind == "countdown-stop" ? "Stop countdown"
-            : entry.kind == "reload" ? "Reload page"
-            : "Wait";
-    }
-    if entry.kind == "if": HorizontalLayout {
+    spacing: 4px;
+    HorizontalLayout {
         spacing: 8px;
-        horizontal-stretch: 1;
-        Select {
-            width: 130px;
-            label: "Check";
-            options: ["Variable", "Scene on program", "Output running"];
-            current-index: entry.mode;
-            selected(i) => { root.edit("if-kind", root.index, i); }
+        height: 30px * Theme.grow;
+        if entry.depth > 0: Rectangle {
+            width: entry.depth * 22px;
+            // A guide line for the branch.
+            Rectangle {
+                x: parent.width - 12px;
+                width: 2px;
+                background: Theme.border;
+            }
         }
-        if entry.mode == 0: NameField {
-            width: 120px;
+        Text {
+            width: 18px;
+            text: entry.num;
+            color: Theme.text-faint;
+            font-size: Theme.font-s;
+            vertical-alignment: center;
+        }
+        Label {
+            width: 100px;
+            text: entry.kind == "if" ? "If"
+                : entry.kind == "otherwise" ? "Otherwise"
+                : entry.kind == "end" ? "End if"
+                : entry.kind == "unknown" ? "Unknown step"
+                : entry.kind == "scene" ? "Switch to"
+                : entry.kind == "visible" ? "Show / hide"
+                : entry.kind == "mute" ? "Mute"
+                : entry.kind == "output" ? "Output"
+                : entry.kind == "replay" ? "Save replay"
+                : entry.kind == "clip" ? "Save clip"
+                : entry.kind == "studio" ? "Studio: go"
+                : entry.kind == "action" ? "Action"
+                : entry.kind == "pad" ? "Reactions"
+                : entry.kind == "stop-sounds" ? "Reactions"
+                : entry.kind == "variable" ? "Set variable"
+                : entry.kind == "countdown" ? "Start countdown"
+                : entry.kind == "countdown-stop" ? "Stop countdown"
+                : entry.kind == "cycle" ? "Next option"
+                : entry.kind == "reload" ? "Reload page"
+                : "Wait";
+        }
+        if entry.kind == "if": HorizontalLayout {
+            spacing: 8px;
+            horizontal-stretch: 1;
+            Select {
+                width: 130px;
+                label: "Check";
+                options: ["Variable", "Scene on program", "Output running"];
+                current-index: entry.mode;
+                selected(i) => { root.edit("if-kind", root.index, i); }
+            }
+            if entry.mode == 0: Rectangle { horizontal-stretch: 1; }
+            if entry.mode == 1: Select {
+                label: "Scene";
+                options: form.scene-names;
+                current-index: entry.index;
+                selected(i) => { root.edit("if-scene", root.index, i); }
+            }
+            if entry.mode == 2: Select {
+                label: "Output";
+                options: form.output-names;
+                current-index: entry.index;
+                selected(i) => { root.edit("if-output", root.index, i); }
+            }
+        }
+        if entry.kind == "otherwise" || entry.kind == "end" || entry.kind == "unknown": Text {
+            horizontal-stretch: 1;
+            text: entry.kind == "otherwise" ? "When the If doesn't hold"
+                : entry.kind == "unknown" ? "Made by a newer version of Clutch: this macro doesn't run here"
+                : "";
+            color: entry.kind == "unknown" ? Theme.live : Theme.text-faint;
+            font-size: Theme.font-s;
+            vertical-alignment: center;
+        }
+        if entry.kind == "if" || entry.kind == "otherwise": IconButton {
+            icon: Icons.plus;
+            toggled: entry.target;
+            tooltip: entry.target ? "Add steps at the end of the macro again"
+                : entry.kind == "if" ? "Add steps here (when the If holds)"
+                : "Add steps here (when it doesn't)";
+            clicked => { root.edit("step-target", root.index, 0); }
+        }
+        if entry.kind == "scene": HorizontalLayout {
+            spacing: 8px;
+            horizontal-stretch: 1;
+            Select {
+                label: "Scene";
+                options: form.scene-names;
+                current-index: entry.index;
+                selected(i) => { root.edit("step-scene", root.index, i); }
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                VerticalLayout {
+                    alignment: center;
+                    Toggle { checked: entry.flag; toggled(v) => { root.edit("step-cut", root.index, v ? 1 : 0); } }
+                }
+                Text { text: "Cut"; color: Theme.text-muted; font-size: Theme.font-s; vertical-alignment: center; }
+            }
+        }
+        if entry.kind == "visible" || entry.kind == "mute": HorizontalLayout {
+            spacing: 8px;
+            horizontal-stretch: 1;
+            Select {
+                label: "Source";
+                options: form.source-names;
+                current-index: entry.index;
+                selected(i) => { root.edit("step-source", root.index, i); }
+            }
+            Select {
+                width: 110px;
+                label: "Mode";
+                options: entry.kind == "mute" ? ["Mute", "Unmute", "Toggle"] : ["Show", "Hide", "Toggle"];
+                current-index: entry.mode;
+                selected(i) => { root.edit("step-mode", root.index, i); }
+            }
+        }
+        if entry.kind == "output": HorizontalLayout {
+            spacing: 8px;
+            horizontal-stretch: 1;
+            Select {
+                label: "Output";
+                options: form.output-names;
+                current-index: entry.index;
+                selected(i) => { root.edit("step-output", root.index, i); }
+            }
+            Select {
+                width: 110px;
+                label: "Mode";
+                options: ["Start", "Stop", "Toggle"];
+                current-index: entry.mode;
+                selected(i) => { root.edit("step-mode", root.index, i); }
+            }
+        }
+        if entry.kind == "replay" || entry.kind == "studio": Text {
+            horizontal-stretch: 1;
+            text: entry.kind == "replay" ? "Saves the replay buffer" : "Sends the Preview to Program";
+            color: Theme.text-faint;
+            font-size: Theme.font-s;
+            vertical-alignment: center;
+        }
+        if entry.kind == "clip": HorizontalLayout {
+            spacing: 8px;
+            horizontal-stretch: 1;
+            NumberField {
+                width: 120px;
+                label: "";
+                value: entry.number;
+                minimum: 1;
+                maximum: 600;
+                suffix: "s before";
+                changed(v) => { root.edit("step-clip-before", root.index, v); }
+            }
+            NumberField {
+                width: 120px;
+                label: "";
+                value: entry.after;
+                minimum: 0;
+                maximum: 60;
+                suffix: "s after";
+                changed(v) => { root.edit("step-clip-after", root.index, v); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        if entry.kind == "pad": Select {
+            label: "Pad";
+            options: form.pad-names;
+            current-index: entry.index;
+            selected(i) => { root.edit("step-pad", root.index, i); }
+        }
+        if entry.kind == "stop-sounds": Text {
+            horizontal-stretch: 1;
+            text: "Stops every sound and effect";
+            color: Theme.text-faint;
+            font-size: Theme.font-s;
+            vertical-alignment: center;
+        }
+        if entry.kind == "action": Select {
+            label: "Action";
+            options: form.action-names;
+            current-index: entry.index;
+            selected(i) => { root.edit("step-action", root.index, i); }
+        }
+        if entry.kind == "wait": HorizontalLayout {
+            horizontal-stretch: 1;
+            NumberField {
+                width: 120px;
+                label: "";
+                value: entry.number;
+                minimum: 0;
+                maximum: 3600000;
+                step: 100;
+                suffix: "ms";
+                changed(v) => { root.edit("step-ms", root.index, v); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        if entry.kind == "variable" || entry.kind == "countdown" || entry.kind == "countdown-stop": HorizontalLayout {
+            spacing: 8px;
+            horizontal-stretch: 1;
+            NameField {
+                width: 140px;
+                horizontal-stretch: 0;
+                label: entry.kind == "variable" ? "Variable" : "Countdown";
+                placeholder: entry.kind == "variable" ? "Variable" : "Countdown";
+                names: entry.kind == "variable" ? form.var-names : form.countdown-names;
+                none-text: entry.kind == "variable" ? "No variable named that" : "No countdown named that";
+                text: entry.text;
+                edited(t) => { root.edit-text("step-key", root.index, t); }
+            }
+            if entry.kind == "variable": TextField {
+                label: "Value";
+                placeholder: "Apex Legends";
+                text: entry.text2;
+                edited(t) => { root.edit-text("step-value", root.index, t); }
+            }
+            if entry.kind == "countdown": TextField {
+                label: "Minutes or time";
+                placeholder: "5 or 21:00";
+                text: entry.text2;
+                edited(t) => { root.edit-text("step-value", root.index, t); }
+            }
+            if entry.kind == "countdown-stop": Rectangle { horizontal-stretch: 1; }
+        }
+        if entry.kind == "cycle": HorizontalLayout {
+            spacing: 8px;
+            horizontal-stretch: 1;
+            NameField {
+                width: 140px;
+                horizontal-stretch: 0;
+                label: "Variable";
+                placeholder: "Variable";
+                names: form.cycle-names;
+                none-text: "No choice or on/off variable named that";
+                text: entry.text;
+                edited(t) => { root.edit-text("step-key", root.index, t); }
+            }
+            Select {
+                width: 110px;
+                label: "Direction";
+                options: ["Next", "Previous"];
+                current-index: entry.mode;
+                selected(i) => { root.edit("step-mode", root.index, i); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        if entry.kind == "reload": Select {
+            label: "Source";
+            options: form.source-names;
+            current-index: entry.index;
+            selected(i) => { root.edit("step-source", root.index, i); }
+        }
+        if entry.kind == "otherwise" || entry.kind == "end": Rectangle { width: 3 * 28px + 2 * 8px; }
+        if entry.kind != "otherwise" && entry.kind != "end": IconButton {
+            icon: Icons.chevron-up;
+            tooltip: "Move up";
+            enabled: root.index > 0;
+            clicked => { root.edit("step-up", root.index, 0); }
+        }
+        if entry.kind != "otherwise" && entry.kind != "end": IconButton {
+            icon: Icons.chevron-down;
+            tooltip: "Move down";
+            enabled: root.index + 1 < root.count;
+            clicked => { root.edit("step-down", root.index, 0); }
+        }
+        if entry.kind != "otherwise" && entry.kind != "end": IconButton {
+            icon: entry.armed ? Icons.trash : Icons.x;
+            tint: entry.armed ? Theme.live : Theme.text-muted;
+            tooltip: entry.armed ? "Click again to remove the If and the steps in it" : "Remove step";
+            clicked => { root.edit("step-remove", root.index, 0); }
+        }
+    }
+    // An If on a variable: which variable, the test and the value, under the If.
+    if entry.kind == "if" && entry.mode == 0: HorizontalLayout {
+        spacing: 8px;
+        height: 30px * Theme.grow;
+        Rectangle { width: (entry.depth > 0 ? entry.depth * 22px + 8px : 0px) + 18px + 8px + 100px; }
+        NameField {
+            width: 130px;
             horizontal-stretch: 0;
             label: "Variable";
             placeholder: "Variable";
@@ -218,216 +447,21 @@ component StepEditor inherits HorizontalLayout {
             text: entry.text;
             edited(t) => { root.edit-text("if-key", root.index, t); }
         }
-        if entry.mode == 0: Select {
-            width: 120px;
+        Select {
+            width: 130px;
             label: "Test";
             options: form.test-names;
             current-index: entry.test;
             selected(i) => { root.edit("if-test", root.index, i); }
         }
-        if entry.mode == 0 && entry.flag: TextField {
+        if entry.flag: TextField {
             label: "Value";
             placeholder: "Apex";
             text: entry.text2;
             edited(t) => { root.edit-text("if-value", root.index, t); }
         }
-        if entry.mode == 0 && !entry.flag: Rectangle { horizontal-stretch: 1; }
-        if entry.mode == 1: Select {
-            label: "Scene";
-            options: form.scene-names;
-            current-index: entry.index;
-            selected(i) => { root.edit("if-scene", root.index, i); }
-        }
-        if entry.mode == 2: Select {
-            label: "Output";
-            options: form.output-names;
-            current-index: entry.index;
-            selected(i) => { root.edit("if-output", root.index, i); }
-        }
-    }
-    if entry.kind == "otherwise" || entry.kind == "end" || entry.kind == "unknown": Text {
-        horizontal-stretch: 1;
-        text: entry.kind == "otherwise" ? "When the If doesn't hold"
-            : entry.kind == "unknown" ? "Made by a newer version of Clutch: this macro doesn't run here"
-            : "";
-        color: entry.kind == "unknown" ? Theme.live : Theme.text-faint;
-        font-size: Theme.font-s;
-        vertical-alignment: center;
-    }
-    if entry.kind == "if" || entry.kind == "otherwise": IconButton {
-        icon: Icons.plus;
-        toggled: entry.target;
-        tooltip: entry.target ? "Add steps at the end of the macro again"
-            : entry.kind == "if" ? "Add steps here (when the If holds)"
-            : "Add steps here (when it doesn't)";
-        clicked => { root.edit("step-target", root.index, 0); }
-    }
-    if entry.kind == "scene": HorizontalLayout {
-        spacing: 8px;
-        horizontal-stretch: 1;
-        Select {
-            label: "Scene";
-            options: form.scene-names;
-            current-index: entry.index;
-            selected(i) => { root.edit("step-scene", root.index, i); }
-        }
-        HorizontalLayout {
-            spacing: 6px;
-            VerticalLayout {
-                alignment: center;
-                Toggle { checked: entry.flag; toggled(v) => { root.edit("step-cut", root.index, v ? 1 : 0); } }
-            }
-            Text { text: "Cut"; color: Theme.text-muted; font-size: Theme.font-s; vertical-alignment: center; }
-        }
-    }
-    if entry.kind == "visible" || entry.kind == "mute": HorizontalLayout {
-        spacing: 8px;
-        horizontal-stretch: 1;
-        Select {
-            label: "Source";
-            options: form.source-names;
-            current-index: entry.index;
-            selected(i) => { root.edit("step-source", root.index, i); }
-        }
-        Select {
-            width: 110px;
-            label: "Mode";
-            options: entry.kind == "mute" ? ["Mute", "Unmute", "Toggle"] : ["Show", "Hide", "Toggle"];
-            current-index: entry.mode;
-            selected(i) => { root.edit("step-mode", root.index, i); }
-        }
-    }
-    if entry.kind == "output": HorizontalLayout {
-        spacing: 8px;
-        horizontal-stretch: 1;
-        Select {
-            label: "Output";
-            options: form.output-names;
-            current-index: entry.index;
-            selected(i) => { root.edit("step-output", root.index, i); }
-        }
-        Select {
-            width: 110px;
-            label: "Mode";
-            options: ["Start", "Stop", "Toggle"];
-            current-index: entry.mode;
-            selected(i) => { root.edit("step-mode", root.index, i); }
-        }
-    }
-    if entry.kind == "replay" || entry.kind == "studio": Text {
-        horizontal-stretch: 1;
-        text: entry.kind == "replay" ? "Saves the replay buffer" : "Sends the Preview to Program";
-        color: Theme.text-faint;
-        font-size: Theme.font-s;
-        vertical-alignment: center;
-    }
-    if entry.kind == "clip": HorizontalLayout {
-        spacing: 8px;
-        horizontal-stretch: 1;
-        NumberField {
-            width: 120px;
-            label: "";
-            value: entry.number;
-            minimum: 1;
-            maximum: 600;
-            suffix: "s before";
-            changed(v) => { root.edit("step-clip-before", root.index, v); }
-        }
-        NumberField {
-            width: 120px;
-            label: "";
-            value: entry.after;
-            minimum: 0;
-            maximum: 60;
-            suffix: "s after";
-            changed(v) => { root.edit("step-clip-after", root.index, v); }
-        }
-        Rectangle { horizontal-stretch: 1; }
-    }
-    if entry.kind == "pad": Select {
-        label: "Pad";
-        options: form.pad-names;
-        current-index: entry.index;
-        selected(i) => { root.edit("step-pad", root.index, i); }
-    }
-    if entry.kind == "stop-sounds": Text {
-        horizontal-stretch: 1;
-        text: "Stops every sound and effect";
-        color: Theme.text-faint;
-        font-size: Theme.font-s;
-        vertical-alignment: center;
-    }
-    if entry.kind == "action": Select {
-        label: "Action";
-        options: form.action-names;
-        current-index: entry.index;
-        selected(i) => { root.edit("step-action", root.index, i); }
-    }
-    if entry.kind == "wait": HorizontalLayout {
-        horizontal-stretch: 1;
-        NumberField {
-            width: 120px;
-            label: "";
-            value: entry.number;
-            minimum: 0;
-            maximum: 3600000;
-            step: 100;
-            suffix: "ms";
-            changed(v) => { root.edit("step-ms", root.index, v); }
-        }
-        Rectangle { horizontal-stretch: 1; }
-    }
-    if entry.kind == "variable" || entry.kind == "countdown" || entry.kind == "countdown-stop": HorizontalLayout {
-        spacing: 8px;
-        horizontal-stretch: 1;
-        NameField {
-            width: 140px;
-            horizontal-stretch: 0;
-            label: entry.kind == "variable" ? "Variable" : "Countdown";
-            placeholder: entry.kind == "variable" ? "Variable" : "Countdown";
-            names: entry.kind == "variable" ? form.var-names : form.countdown-names;
-            none-text: entry.kind == "variable" ? "No variable named that" : "No countdown named that";
-            text: entry.text;
-            edited(t) => { root.edit-text("step-key", root.index, t); }
-        }
-        if entry.kind == "variable": TextField {
-            label: "Value";
-            placeholder: "Apex Legends";
-            text: entry.text2;
-            edited(t) => { root.edit-text("step-value", root.index, t); }
-        }
-        if entry.kind == "countdown": TextField {
-            label: "Minutes or time";
-            placeholder: "5 or 21:00";
-            text: entry.text2;
-            edited(t) => { root.edit-text("step-value", root.index, t); }
-        }
-        if entry.kind == "countdown-stop": Rectangle { horizontal-stretch: 1; }
-    }
-    if entry.kind == "reload": Select {
-        label: "Source";
-        options: form.source-names;
-        current-index: entry.index;
-        selected(i) => { root.edit("step-source", root.index, i); }
-    }
-    if entry.kind == "otherwise" || entry.kind == "end": Rectangle { width: 3 * 28px + 2 * 8px; }
-    if entry.kind != "otherwise" && entry.kind != "end": IconButton {
-        icon: Icons.chevron-up;
-        tooltip: "Move up";
-        enabled: root.index > 0;
-        clicked => { root.edit("step-up", root.index, 0); }
-    }
-    if entry.kind != "otherwise" && entry.kind != "end": IconButton {
-        icon: Icons.chevron-down;
-        tooltip: "Move down";
-        enabled: root.index + 1 < root.count;
-        clicked => { root.edit("step-down", root.index, 0); }
-    }
-    if entry.kind != "otherwise" && entry.kind != "end": IconButton {
-        icon: entry.armed ? Icons.trash : Icons.x;
-        tint: entry.armed ? Theme.live : Theme.text-muted;
-        tooltip: entry.armed ? "Click again to remove the If and the steps in it" : "Remove step";
-        clicked => { root.edit("step-remove", root.index, 0); }
+        if !entry.flag: Rectangle { horizontal-stretch: 1; }
+        Rectangle { width: 3 * 28px + 2 * 8px; }
     }
 }
 
@@ -664,17 +698,18 @@ export component AutomationDialog inherits Modal {
                         alignment: start;
                         Rectangle { width: 62px; }
                         Button { text: "Set variable"; kind: "ghost"; clicked => { root.edit("step-add", 11, 0); } }
+                        Button { text: "Next option"; kind: "ghost"; clicked => { root.edit("step-add", 16, 0); } }
                         Button { text: "Start countdown"; kind: "ghost"; clicked => { root.edit("step-add", 12, 0); } }
                         Button { text: "Stop countdown"; kind: "ghost"; clicked => { root.edit("step-add", 13, 0); } }
-                        Button { text: "Reload page"; kind: "ghost"; clicked => { root.edit("step-add", 14, 0); } }
-                        Button { text: "If / Otherwise"; kind: "ghost"; clicked => { root.edit("step-add", 15, 0); } }
                     }
-                    if root.form.pad-names.length > 0: HorizontalLayout {
+                    HorizontalLayout {
                         spacing: 4px;
                         alignment: start;
                         Rectangle { width: 62px; }
-                        Button { text: "Play pad"; kind: "ghost"; clicked => { root.edit("step-add", 9, 0); } }
-                        Button { text: "Stop sounds"; kind: "ghost"; clicked => { root.edit("step-add", 10, 0); } }
+                        Button { text: "Reload page"; kind: "ghost"; clicked => { root.edit("step-add", 14, 0); } }
+                        Button { text: "If / Otherwise"; kind: "ghost"; clicked => { root.edit("step-add", 15, 0); } }
+                        if root.form.pad-names.length > 0: Button { text: "Play pad"; kind: "ghost"; clicked => { root.edit("step-add", 9, 0); } }
+                        if root.form.pad-names.length > 0: Button { text: "Stop sounds"; kind: "ghost"; clicked => { root.edit("step-add", 10, 0); } }
                     }
                     if root.form.error != "": Text {
                         text: "Last run: " + root.form.error;

@@ -11551,6 +11551,11 @@ impl App {
                                 row.kind = "countdown-stop".into();
                                 row.text = key.as_str().into();
                             }
+                            Step::CycleVariable { key, back } => {
+                                row.kind = "cycle".into();
+                                row.text = key.as_str().into();
+                                row.mode = i32::from(*back);
+                            }
                             Step::ReloadSource { source } => {
                                 row.kind = "reload".into();
                                 row.index = source_pos(*source);
@@ -11585,6 +11590,15 @@ impl App {
                     .variables
                     .iter()
                     .filter(|v| v.kind() == estream_project::VarKind::Countdown)
+                    .map(|v| v.name.clone())
+                    .collect(),
+            ),
+            cycle_names: strings(
+                &m.cycles,
+                snapshot
+                    .variables
+                    .iter()
+                    .filter(|v| v.cycled(false).is_ok())
                     .map(|v| v.name.clone())
                     .collect(),
             ),
@@ -11812,60 +11826,78 @@ impl App {
                     }
                 })
             }
-            "step-add" => self.change_macro(|m, p| {
-                let scene = p.scenes.first().map_or_else(SceneId::new, |s| s.0);
-                let source = p.sources.first().map_or_else(SourceId::new, |s| s.0);
-                let step = match index {
-                    15 => Step::If {
-                        when: estream_project::Condition::default(),
-                        then: Vec::new(),
-                        otherwise: Vec::new(),
-                    },
-                    0 => Step::SwitchScene { scene, cut: false },
-                    1 => Step::SourceVisible {
-                        source,
-                        mode: Toggle::Toggle,
-                    },
-                    2 => Step::SourceMute {
-                        source,
-                        mode: Toggle::Toggle,
-                    },
-                    3 => Step::Output {
-                        output: OutputKind::Record,
-                        mode: Toggle::Toggle,
-                    },
-                    4 => Step::SaveReplay,
-                    5 => Step::StudioTransition,
-                    6 => Step::Action {
-                        id: p.actions.first().map(|a| a.0.clone()).unwrap_or_default(),
-                    },
-                    8 => Step::SaveClip {
-                        before: 20,
-                        after: 5,
-                    },
-                    9 => match p.pads.first() {
-                        Some((pad, _)) => Step::PlayPad { pad: *pad },
-                        None => return,
-                    },
-                    10 => Step::StopSounds,
-                    11 => Step::SetVariable {
-                        key: "game".into(),
-                        value: String::new(),
-                    },
-                    12 => Step::StartCountdown {
-                        key: "start".into(),
-                        spec: "5".into(),
-                    },
-                    13 => Step::StopCountdown {
-                        key: "start".into(),
-                    },
-                    14 => Step::ReloadSource {
-                        source: p.sources.first().map_or_else(SourceId::new, |s| s.0),
-                    },
-                    _ => Step::Wait { ms: 1000 },
-                };
-                crate::macro_rows::add(&mut m.steps, target, step);
-            }),
+            "step-add" => {
+                // A new Next option step starts on the first variable it can cycle.
+                let cycle_key = self
+                    .engine
+                    .as_ref()
+                    .and_then(|e| {
+                        e.snapshot()
+                            .variables
+                            .iter()
+                            .find(|v| v.cycled(false).is_ok())
+                            .map(|v| v.name.clone())
+                    })
+                    .unwrap_or_else(|| "game".into());
+                self.change_macro(move |m, p| {
+                    let scene = p.scenes.first().map_or_else(SceneId::new, |s| s.0);
+                    let source = p.sources.first().map_or_else(SourceId::new, |s| s.0);
+                    let step = match index {
+                        15 => Step::If {
+                            when: estream_project::Condition::default(),
+                            then: Vec::new(),
+                            otherwise: Vec::new(),
+                        },
+                        0 => Step::SwitchScene { scene, cut: false },
+                        1 => Step::SourceVisible {
+                            source,
+                            mode: Toggle::Toggle,
+                        },
+                        2 => Step::SourceMute {
+                            source,
+                            mode: Toggle::Toggle,
+                        },
+                        3 => Step::Output {
+                            output: OutputKind::Record,
+                            mode: Toggle::Toggle,
+                        },
+                        4 => Step::SaveReplay,
+                        5 => Step::StudioTransition,
+                        6 => Step::Action {
+                            id: p.actions.first().map(|a| a.0.clone()).unwrap_or_default(),
+                        },
+                        8 => Step::SaveClip {
+                            before: 20,
+                            after: 5,
+                        },
+                        9 => match p.pads.first() {
+                            Some((pad, _)) => Step::PlayPad { pad: *pad },
+                            None => return,
+                        },
+                        10 => Step::StopSounds,
+                        11 => Step::SetVariable {
+                            key: "game".into(),
+                            value: String::new(),
+                        },
+                        12 => Step::StartCountdown {
+                            key: "start".into(),
+                            spec: "5".into(),
+                        },
+                        13 => Step::StopCountdown {
+                            key: "start".into(),
+                        },
+                        14 => Step::ReloadSource {
+                            source: p.sources.first().map_or_else(SourceId::new, |s| s.0),
+                        },
+                        16 => Step::CycleVariable {
+                            key: cycle_key,
+                            back: false,
+                        },
+                        _ => Step::Wait { ms: 1000 },
+                    };
+                    crate::macro_rows::add(&mut m.steps, target, step);
+                });
+            }
             // Where Add step adds: an If or Otherwise row's branch, or (again) the end.
             "step-target" => {
                 self.step_target = (self.step_target != Some(i)).then_some(i);
@@ -11987,6 +12019,10 @@ impl App {
                 ) = crate::macro_rows::step_mut(&mut m.steps, i)
                 {
                     *mode = toggle(n);
+                } else if let Some(Step::CycleVariable { back, .. }) =
+                    crate::macro_rows::step_mut(&mut m.steps, i)
+                {
+                    *back = n == 1;
                 }
             }),
             "step-output" => self.change_macro(|m, _| {
@@ -12067,7 +12103,8 @@ impl App {
                     if let Some(
                         Step::SetVariable { key, .. }
                         | Step::StartCountdown { key, .. }
-                        | Step::StopCountdown { key },
+                        | Step::StopCountdown { key }
+                        | Step::CycleVariable { key, .. },
                     ) = crate::macro_rows::step_mut(&mut m.steps, i)
                     {
                         *key = name;
@@ -15185,6 +15222,7 @@ struct AutoModels {
     tests: Rc<VecModel<SharedString>>,
     vars: Rc<VecModel<SharedString>>,
     countdowns: Rc<VecModel<SharedString>>,
+    cycles: Rc<VecModel<SharedString>>,
     checks: Rc<VecModel<SharedString>>,
 }
 

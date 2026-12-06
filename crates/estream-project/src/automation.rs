@@ -246,6 +246,13 @@ pub enum Step {
     StopCountdown {
         key: String,
     },
+    /// Moves a choice variable to its next option (its previous with `back`), wrapping
+    /// around, or flips an on/off variable.
+    CycleVariable {
+        key: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        back: bool,
+    },
     /// Reloads a browser source's page.
     ReloadSource {
         source: SourceId,

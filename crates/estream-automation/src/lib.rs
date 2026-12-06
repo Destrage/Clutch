@@ -718,6 +718,22 @@ pub fn execute(host: &mut dyn Host, step: &Step) -> Result<(), String> {
                 Command::set_variable(&p, key, &serde_json::Value::Null)?,
             )
         }
+        Step::CycleVariable { key, back } => {
+            let p = host
+                .engine()
+                .ok_or("no scene collection is open")?
+                .snapshot();
+            let key = key.trim();
+            let var = estream_project::variables::named(&p.variables, key)
+                .ok_or_else(|| format!("there's no variable “{key}”"))?;
+            let value = var.cycled(*back)?;
+            engine_cmd(
+                host,
+                Command::SetVariables {
+                    set: vec![(var.id, value)],
+                },
+            )
+        }
         Step::ReloadSource { source } => host.reload_source(*source),
         // The runner enters Ifs itself; run alone, an If only checks its condition.
         Step::If { when, .. } => check(host, when).map(|_| ()),
