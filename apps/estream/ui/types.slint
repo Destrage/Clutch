@@ -1115,3 +1115,29 @@ export struct BoardForm {
     /// A line under the title (what an import or share did).
     note: string,
 }
+
+/// A stream template in the template picker, with colors for its little preview.
+export struct TemplateCard {
+    id: string,
+    name: string,
+    description: string,
+    bg-top: color,
+    bg-bottom: color,
+    accent: color,
+    ink: color,
+    panel: color,
+}
+
+/// The template picker.
+export struct TemplateForm {
+    /// "" (closed), "add" (to the open setup) or "wizard" (as the new setup).
+    mode: string,
+    templates: [TemplateCard],
+    picked: int,
+    /// "add": "Every canvas", then each canvas.
+    canvases: [string],
+    canvas: int,
+    /// "wizard": 0 horizontal, 1 vertical, 2 both.
+    layout: int,
+    error: string,
+}

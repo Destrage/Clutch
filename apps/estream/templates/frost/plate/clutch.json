@@ -1,0 +1,9 @@
+{
+  "name": "Name plate",
+  "inputs": [
+    { "id": "channel", "label": "Channel name", "variable": "channel", "default": "Your channel" },
+    { "id": "topic", "label": "Topic", "variable": "topic", "hint": "Empty shows the stream title" },
+    { "id": "game", "label": "Game", "variable": "game", "hint": "Empty shows the stream category" },
+    { "id": "accent", "type": "color", "label": "Accent color", "variable": "accent", "default": "#5ac8fa" }
+  ]
+}

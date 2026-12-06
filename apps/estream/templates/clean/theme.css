@@ -1,0 +1,168 @@
+/* Clean: light and flat, big type, soft color blocks, calm motion. Layout spots (camera,
+   plate, chat) match template.json; everything else on the page avoids them. */
+
+:root {
+  --accent: rgb(255, 106, 61);
+  --accent-rgb: 255, 106, 61;
+  --ink: #17130f;
+  --muted: rgba(23, 19, 15, 0.58);
+  --paper: #f6f2eb;
+}
+
+body { font-family: "Figtree", "Segoe UI", sans-serif; color: var(--ink); }
+
+/* ---------- Background ---------- */
+.bg { position: absolute; inset: 0; background: var(--paper); overflow: hidden; }
+.bg .blob { position: absolute; border-radius: 42% 58% 55% 45% / 48% 42% 58% 52%; animation: float 30s ease-in-out infinite alternate; }
+.bg .b1 { width: 760px; height: 700px; right: -200px; top: -240px; background: rgba(var(--accent-rgb), 0.16); }
+.bg .b2 { width: 620px; height: 560px; left: -180px; bottom: -220px; background: rgba(var(--accent-rgb), 0.1); animation-duration: 36s; animation-direction: alternate-reverse; }
+.bg .b3 { width: 260px; height: 260px; right: 18%; bottom: 12%; border-radius: 50%; background: rgba(var(--accent-rgb), 0.22); animation-duration: 24s; }
+@keyframes float {
+  0% { transform: translate(0, 0) rotate(0deg); }
+  100% { transform: translate(-60px, 50px) rotate(18deg); }
+}
+.bg .floor, .bg .scan, .bg .vignette { display: none; }
+/* Fine paper grain. */
+.bg::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(rgba(23, 19, 15, 0.05) 1px, transparent 1px);
+  background-size: 6px 6px;
+}
+
+/* A soft disc behind the camera. */
+.ring { position: absolute; border-radius: 50%; background: rgba(var(--accent-rgb), 0.18); }
+
+/* ---------- Type ---------- */
+.kicker { font-weight: 700; font-size: 30px; letter-spacing: 0.28em; text-transform: uppercase; color: var(--accent); }
+.clock { font-weight: 800; font-size: 210px; line-height: 0.95; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+.soon { font-weight: 800; font-size: 92px; line-height: 1.02; letter-spacing: -0.015em; }
+.topic { font-weight: 700; font-size: 54px; line-height: 1.12; letter-spacing: -0.01em; }
+.pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 10px 26px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 28px;
+  font-weight: 700;
+  max-width: 100%;
+}
+.line { font-size: 32px; color: var(--muted); font-weight: 500; }
+.logo { height: 88px; max-width: 340px; object-fit: contain; }
+
+/* ---------- Audio bars: a quiet line along the bottom ---------- */
+.bars { position: absolute; left: 0; right: 0; bottom: 0; height: 80px; display: flex; align-items: flex-end; gap: 8px; padding: 0 60px; opacity: 0.5; }
+.bars i { flex: 1; height: 100%; transform-origin: 50% 100%; transform: scaleY(0.05); border-radius: 4px 4px 0 0; background: var(--accent); transition: transform 90ms linear; }
+
+/* ---------- Starting Soon ---------- */
+.starting .ring { left: 110px; top: 170px; width: 620px; height: 620px; }
+.starting .block { position: absolute; left: 790px; top: 190px; width: 1000px; display: flex; flex-direction: column; gap: 24px; }
+.portrait .starting .ring { left: 260px; top: 160px; width: 560px; height: 560px; }
+.portrait .starting .block { left: 80px; top: 860px; width: 920px; align-items: center; text-align: center; }
+.portrait .starting .clock { font-size: 200px; }
+
+/* ---------- Live frame ---------- */
+.live-frame { position: absolute; inset: 0; }
+.live-frame .edge, .live-frame .corner { display: none; }
+.live-frame .logo-top { position: absolute; left: 40px; top: 36px; height: 70px; filter: drop-shadow(0 4px 14px rgba(0, 0, 0, 0.35)); }
+.bar {
+  position: absolute;
+  left: 40px;
+  bottom: 34px;
+  width: 1400px;
+  height: 66px;
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  padding: 0 26px 0 0;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.95);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.25);
+  overflow: hidden;
+  font-size: 28px;
+}
+.live-dot {
+  flex: none;
+  height: 100%;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 22px;
+  background: var(--accent);
+  color: #fff;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+}
+.live-dot::before { content: ""; width: 12px; height: 12px; border-radius: 50%; background: #fff; animation: pulse 1.8s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: 0.3; } }
+.bar .sep { flex: none; width: 2px; height: 28px; background: rgba(23, 19, 15, 0.15); }
+.bar .t { flex: 0 1 auto; font-weight: 700; }
+.bar .g { flex: 0 1 auto; max-width: 36%; color: var(--accent); font-weight: 700; }
+.bar .r { flex: 1 1 auto; color: var(--muted); }
+.portrait .live-frame .head {
+  position: absolute;
+  left: 40px;
+  top: 40px;
+  width: 1000px;
+  height: 224px;
+  padding: 26px 32px;
+  border-radius: 22px;
+  background: rgba(255, 255, 255, 0.96);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.22);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 12px;
+}
+.portrait .live-frame .head .logo { display: none; }
+.portrait .live-frame .head .topic { font-size: 46px; }
+.portrait .live-frame .rule { position: absolute; left: 0; right: 0; height: 6px; background: var(--accent); }
+.portrait .live-frame .r1 { top: 294px; }
+.portrait .live-frame .r2 { top: 908px; }
+.portrait .bar { left: 40px; bottom: 60px; width: 1000px; height: 84px; font-size: 30px; }
+
+/* ---------- Be Right Back ---------- */
+.brb .ring { left: 1250px; top: 140px; width: 580px; height: 580px; }
+.brb .center { position: absolute; left: 140px; top: 200px; width: 1040px; display: flex; flex-direction: column; gap: 18px; }
+.brb .clock { font-size: 180px; }
+.brb .side { position: absolute; left: 140px; top: 760px; width: 1040px; display: flex; flex-direction: column; gap: 16px; }
+.brb .side .logo { display: none; }
+.brb .side .topic { font-size: 44px; color: var(--muted); }
+.portrait .brb .ring { left: 250px; top: 1015px; width: 580px; height: 580px; }
+.portrait .brb .center { left: 70px; top: 200px; width: 940px; align-items: center; text-align: center; }
+.portrait .brb .side { left: 70px; top: 760px; width: 940px; align-items: center; text-align: center; }
+
+/* ---------- Ending ---------- */
+.ending .ring { left: 690px; top: 60px; width: 540px; height: 540px; }
+.ending .block { position: absolute; left: 260px; top: 676px; width: 1400px; display: flex; flex-direction: column; align-items: center; text-align: center; gap: 16px; }
+.ending .block .logo { display: none; }
+.ending .big { font-weight: 800; font-size: 78px; line-height: 1; letter-spacing: -0.02em; }
+.ending .next { display: flex; align-items: baseline; gap: 18px; }
+.ending .next .kicker { font-size: 26px; }
+.ending .next .v { font-size: 44px; font-weight: 700; }
+.socials { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; }
+.socials .pill { background: #fff; color: var(--ink); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.1); }
+.portrait .ending .ring { left: 270px; top: 160px; width: 540px; height: 540px; }
+.portrait .ending .block { left: 70px; top: 860px; width: 940px; }
+.portrait .ending .next { flex-direction: column; align-items: center; gap: 6px; }
+
+/* ---------- Name plate (540x84) ---------- */
+.plate {
+  position: absolute;
+  inset: 6px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 0 22px 0 30px;
+  border-radius: 14px;
+  background: #fff;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.18);
+  overflow: hidden;
+}
+.plate::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 10px; background: var(--accent); }
+.plate .n { font-size: 30px; font-weight: 800; line-height: 1.1; color: var(--ink); }
+.plate .s { font-size: 19px; color: var(--muted); line-height: 1.2; font-weight: 600; }
+.portrait .ending .big { font-size: 92px; }

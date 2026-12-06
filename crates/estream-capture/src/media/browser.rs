@@ -528,7 +528,7 @@ impl BrowserSettings {
 
     fn page(&self) -> Option<PageConfig> {
         let url = if !self.file.trim().is_empty() {
-            let path = PathBuf::from(self.file.trim());
+            let path = page_fields::resolve(&self.file);
             self.served(&path)
                 .unwrap_or_else(|| format!("file:///{}", path.to_string_lossy().replace('\\', "/")))
         } else {
@@ -585,7 +585,8 @@ fn schema_for(settings: &Value) -> PropertySchema {
         return schema;
     }
     // Pages Clutch serves slow down off air unless the user turned it off.
-    if BrowserSettings::parse(settings).serves(Path::new(file))
+    let file = page_fields::resolve(file);
+    if BrowserSettings::parse(settings).serves(&file)
         && let Some(p) = schema
             .properties
             .iter_mut()
@@ -593,7 +594,7 @@ fn schema_for(settings: &Value) -> PropertySchema {
     {
         p.default = Value::Bool(true);
     }
-    match page_fields::load(Path::new(file)) {
+    match page_fields::load(&file) {
         Some(Ok(m)) => schema.properties.extend(m.properties()),
         Some(Err(e)) => {
             if let Some(p) = schema.properties.iter_mut().find(|p| p.key == "serve") {

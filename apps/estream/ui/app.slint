@@ -5,12 +5,12 @@ import "fonts/Figtree.ttf";
 import "fonts/Jost.ttf";
 import { Theme, Platform } from "theme.slint";
 import { Icons } from "icons.slint";
-import { CanvasTab, SceneRow, LayerRow, CanvasBox, Guide, Inspect, PaletteEntry, Preset, SetupLine, SourceType, PropRow, MixerStrip, AudioInspect, SettingsForm, LiveRow, DestinationRow, VideoFilterRow, MediaInspect, AutomationForm, MacroRow, TriggerRow, StepRow, ClipsForm, ClipRow, ClipPlayerState, ClipScrub, MontageForm, StatsForm, StatTile, StatRow, AlertRow, InspectorFolds, CanvasForm, CanvasSize, ShareForm, MaskEditView, MaskInspect, ObsImportForm, PadRow, BoardForm, VarRow } from "types.slint";
+import { CanvasTab, SceneRow, LayerRow, CanvasBox, Guide, Inspect, PaletteEntry, Preset, SetupLine, SourceType, PropRow, MixerStrip, AudioInspect, SettingsForm, LiveRow, DestinationRow, VideoFilterRow, MediaInspect, AutomationForm, MacroRow, TriggerRow, StepRow, ClipsForm, ClipRow, ClipPlayerState, ClipScrub, MontageForm, StatsForm, StatTile, StatRow, AlertRow, InspectorFolds, CanvasForm, CanvasSize, ShareForm, MaskEditView, MaskInspect, ObsImportForm, PadRow, BoardForm, VarRow, TemplateForm } from "types.slint";
 import { VSplitter, HSplitter, TooltipLayer, Hint, Matching } from "widgets.slint";
 import { Preview } from "preview.slint";
 import { InspectorPanel } from "inspector.slint";
 import { TopBar, ScenesPanel, SourcesPanel, MixerPanel, StatusBar, TransitionColumn, ProgramView, CanvasTabs } from "panels.slint";
-import { CommandPalette, AddSourceDialog, SetupWizard, SetupDialog, RecoveryPrompt, GameAudioPrompt, Toast, SettingsDialog, LivePanel, ShaderDialog, CanvasSettingsDialog, ShareDialog, ObsImportDialog } from "overlays.slint";
+import { CommandPalette, AddSourceDialog, SetupWizard, SetupDialog, RecoveryPrompt, GameAudioPrompt, Toast, SettingsDialog, LivePanel, ShaderDialog, CanvasSettingsDialog, ShareDialog, ObsImportDialog, TemplateDialog } from "overlays.slint";
 import { AutomationDialog } from "automation.slint";
 import { StatsDialog } from "stats.slint";
 import { ClipsDialog } from "clips.slint";
@@ -157,6 +157,11 @@ export component AppWindow inherits Window {
     /// Import from OBS (the dialog shows while `obs-import.stage` isn't empty).
     in property <ObsImportForm> obs-import;
     callback obs-import-act(string, int);
+    in property <TemplateForm> template-form;
+    in-out property <string> template-channel;
+    in-out property <string> template-topic;
+    /// "open-add", "open-wizard", "pick", "canvas", "layout", "apply" or "close", with an index.
+    callback template-act(string, int);
     callback wizard-cancel();
     in property <string> gpu-info;
     /// This build, shown at the bottom right ("Clutch 0.4.0 beta 1").
@@ -847,6 +852,7 @@ export component AppWindow inherits Window {
                     transition-move-curved: root.transition-move-curved;
                     activate(id) => { root.scene-activate(id); main-keys.focus(); }
                     add => { root.scene-add(); }
+                    add-template => { root.template-act("open-add", 0); }
                     duplicate(id) => { root.scene-duplicate(id); }
                     canvases: root.canvas-tabs;
                     copy-to(id, canvas) => { root.scene-copy-to(id, canvas); }
@@ -1226,6 +1232,7 @@ export component AppWindow inherits Window {
         create => { root.wizard-create(); }
         cancel => { root.wizard-cancel(); main-keys.focus(); }
         import-obs => { root.obs-import-act("open", 0); }
+        use-template => { root.template-act("open-wizard", 0); }
     }
 
     if root.setup-dialog != "": SetupDialog {
@@ -1238,6 +1245,16 @@ export component AppWindow inherits Window {
             if (root.setup-dialog == "") { main-keys.focus(); }
         }
         cancel => { root.setup-cancel(); main-keys.focus(); }
+    }
+
+    if root.template-form.mode != "": TemplateDialog {
+        form: root.template-form;
+        channel <=> root.template-channel;
+        topic <=> root.template-topic;
+        act(what, i) => {
+            root.template-act(what, i);
+            if (root.template-form.mode == "" && root.startup == "ready") { main-keys.focus(); }
+        }
     }
 
     if root.obs-import.stage != "": ObsImportDialog {

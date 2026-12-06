@@ -346,6 +346,11 @@ fn css_color(c: Rgba8) -> String {
     }
 }
 
+/// Template pages (`template:neon/live/index.html`): see [`estream_core::template_files`].
+pub use estream_core::template_files::{
+    TEMPLATE_PREFIX, resolve, set_template_root, template_root,
+};
+
 /// The `clutch.json` next to `page`.
 pub fn manifest_path(page: &Path) -> Option<PathBuf> {
     Some(page.parent()?.join(MANIFEST))

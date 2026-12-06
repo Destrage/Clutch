@@ -21,6 +21,8 @@ struct FakeStudio {
     played: Vec<String>,
     stops: usize,
     reloaded: Vec<SourceId>,
+    ran: Vec<String>,
+    applied: Vec<(String, estream_api::TemplateTarget, Value)>,
 }
 
 fn index(o: Output) -> usize {
@@ -138,6 +140,29 @@ impl Studio for FakeStudio {
         self.reloaded.push(source);
         Ok(())
     }
+    fn run_macro(&mut self, name: &str) -> Result<(), String> {
+        self.ran.push(name.into());
+        Ok(())
+    }
+    fn templates(&self) -> Vec<estream_api::TemplateInfo> {
+        vec![estream_api::TemplateInfo {
+            id: "neon".into(),
+            name: "Neon".into(),
+            description: "Dark and electric".into(),
+            scenes: vec!["Starting Soon".into(), "Live".into()],
+            variables: vec![("channel".into(), "text".into(), "Channel name".into())],
+        }]
+    }
+    fn apply_template(
+        &mut self,
+        template: &str,
+        target: estream_api::TemplateTarget,
+        values: &serde_json::Map<String, Value>,
+    ) -> Result<String, String> {
+        self.applied
+            .push((template.into(), target, Value::Object(values.clone())));
+        Ok(format!("Added {template}"))
+    }
 }
 
 /// Scenes "Gameplay" (on air: "Box", "Mic", "Overlay") and "BRB"; a source with a secret in
@@ -174,6 +199,8 @@ fn studio() -> FakeStudio {
         played: Vec::new(),
         stops: 0,
         reloaded: Vec::new(),
+        ran: Vec::new(),
+        applied: Vec::new(),
     }
 }
 
@@ -411,6 +438,15 @@ fn lists_tools_with_safety_annotations() {
         "start_countdown",
         "stop_countdown",
         "reload_browser_source",
+        "list_templates",
+        "apply_template",
+        "list_macros",
+        "get_macro",
+        "save_macro",
+        "delete_macro",
+        "run_macro",
+        "get_transition",
+        "set_transition",
     ] {
         assert!(names.contains(&expected), "{expected} missing");
     }
@@ -424,6 +460,8 @@ fn lists_tools_with_safety_annotations() {
     assert!(destructive("stop_recording"));
     assert!(!destructive("start_recording"));
     assert!(!destructive("switch_scene"));
+    assert!(destructive("delete_macro"));
+    assert!(!destructive("apply_template"));
     // A notification is accepted without a body.
     let port = mcp.port();
     let host = format!("127.0.0.1:{port}");
@@ -774,4 +812,157 @@ fn variables_countdowns_and_page_reloads() {
     assert_eq!(s.reloaded, [page_id]);
     let (err, text) = call(&mut s, "reload_browser_source", json!({ "source": "Box" }));
     assert!(err && text.contains("Starting Soon"), "{text}");
+}
+
+#[test]
+fn templates_macros_and_the_transition() {
+    let mut s = studio();
+    let mut mcp = Mcp::start(0, TOKEN.into()).unwrap();
+    let session = connect(&mut mcp, &mut s);
+    let mut call = |s: &mut FakeStudio, name: &str, args: Value| {
+        tool(&mut mcp, s, false, &session, name, args)
+    };
+
+    // Templates: listed with the variables they show; values and targets reach the app.
+    let (err, text) = call(&mut s, "list_templates", json!({}));
+    assert!(!err, "{text}");
+    let v: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["templates"][0]["name"], "Neon");
+    assert_eq!(v["templates"][0]["variables"][0]["name"], "channel");
+    let (err, text) = call(
+        &mut s,
+        "apply_template",
+        json!({ "template": "Neon", "values": { "channel": "Destrage", "topic": "Ranked grind" } }),
+    );
+    assert!(!err, "{text}");
+    let (err, _) = call(
+        &mut s,
+        "apply_template",
+        json!({ "template": "Frost", "new_setup": "Cozy", "layout": "both" }),
+    );
+    assert!(!err);
+    let (err, text) = call(
+        &mut s,
+        "apply_template",
+        json!({ "template": "Frost", "new_setup": "Cozy", "layout": "square" }),
+    );
+    assert!(err && text.contains("square"), "{text}");
+    assert_eq!(s.applied.len(), 2);
+    assert_eq!(
+        s.applied[0].1,
+        estream_api::TemplateTarget::Canvases(Vec::new())
+    );
+    assert_eq!(s.applied[0].2["topic"], "Ranked grind");
+    assert_eq!(
+        s.applied[1].1,
+        estream_api::TemplateTarget::NewSetup {
+            name: "Cozy".into(),
+            horizontal: true,
+            vertical: true,
+        }
+    );
+
+    // A macro written with names: a hotkey, an If on `game`, a scene switch.
+    let (err, text) = call(
+        &mut s,
+        "create_variable",
+        json!({ "name": "game", "type": "text", "value": "Apex" }),
+    );
+    assert!(!err, "{text}");
+    let (err, text) = call(
+        &mut s,
+        "save_macro",
+        json!({ "macro": {
+            "name": "Break",
+            "triggers": [{ "type": "hotkey", "chord": { "ctrl": true, "key": "F9" } }],
+            "steps": [{
+                "type": "if",
+                "when": { "type": "variable", "key": "game", "test": "is", "value": "Apex" },
+                "then": [{ "type": "switch_scene", "scene": "brb" }],
+                "otherwise": [{ "type": "wait", "ms": 100 }],
+            }],
+        } }),
+    );
+    assert!(!err, "{text}");
+    let p = s.engine.snapshot();
+    let m = &p.automation.macros[0];
+    assert_eq!(m.name, "Break");
+    let brb = p.scenes.iter().find(|x| x.name == "BRB").unwrap().id;
+    match &m.steps[0] {
+        estream_project::Step::If { then, .. } => assert_eq!(
+            then[0],
+            estream_project::Step::SwitchScene {
+                scene: brb,
+                cut: false
+            }
+        ),
+        other => panic!("{other:?}"),
+    }
+    let (err, text) = call(&mut s, "list_macros", json!({}));
+    assert!(!err);
+    let v: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["macros"][0]["triggers"][0], "hotkey");
+    assert_eq!(v["macros"][0]["steps"], 3);
+    // Read back with names for its ids; saving it again replaces it.
+    let (err, text) = call(&mut s, "get_macro", json!({ "name": "break" }));
+    assert!(!err, "{text}");
+    let v: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["names"][brb.to_string()], "scene “BRB”");
+    let mut again = v["macro"].clone();
+    again["enabled"] = json!(false);
+    let (err, _) = call(&mut s, "save_macro", json!({ "macro": again }));
+    assert!(!err);
+    let p = s.engine.snapshot();
+    assert_eq!(p.automation.macros.len(), 1);
+    assert!(!p.automation.macros[0].enabled);
+    // An unknown step is refused by name, and nothing is saved.
+    let (err, text) = call(
+        &mut s,
+        "save_macro",
+        json!({ "macro": { "name": "Beam", "steps": [{ "type": "teleport" }] } }),
+    );
+    assert!(err && text.contains("teleport"), "{text}");
+    assert_eq!(s.engine.snapshot().automation.macros.len(), 1);
+    let (err, text) = call(
+        &mut s,
+        "save_macro",
+        json!({ "macro": { "name": "Lost", "steps": [{ "type": "switch_scene", "scene": "Nowhere" }] } }),
+    );
+    assert!(err && text.contains("Nowhere"), "{text}");
+    let (err, _) = call(&mut s, "run_macro", json!({ "name": "BREAK" }));
+    assert!(!err);
+    assert_eq!(s.ran, ["Break"]);
+    let (err, _) = call(&mut s, "delete_macro", json!({ "name": "Break" }));
+    assert!(!err);
+    assert!(s.engine.snapshot().automation.macros.is_empty());
+
+    // The transition: a 600 ms fade moving matching items with a spring.
+    let (err, text) = call(
+        &mut s,
+        "set_transition",
+        json!({ "kind": "fade", "duration_ms": 600, "move_matching": true, "ease": "spring" }),
+    );
+    assert!(!err, "{text}");
+    let t = s.engine.snapshot().transition.clone();
+    assert_eq!(t.duration_ms, 600);
+    assert_eq!(
+        t.moves,
+        Some(estream_project::MoveSettings {
+            ease: estream_project::Ease::Spring,
+            curved: false
+        })
+    );
+    let (err, text) = call(
+        &mut s,
+        "set_transition",
+        json!({ "kind": "slide", "kind_settings": { "direction": "up" } }),
+    );
+    assert!(!err, "{text}");
+    let (err, text) = call(&mut s, "get_transition", json!({}));
+    assert!(!err);
+    let v: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["transition"]["kind"]["type"], "slide");
+    assert_eq!(v["transition"]["duration_ms"], 600);
+    let (err, text) = call(&mut s, "set_transition", json!({ "ease": "bouncy" }));
+    assert!(err && text.contains("bouncy"), "{text}");
 }

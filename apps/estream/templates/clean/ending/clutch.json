@@ -1,0 +1,12 @@
+{
+  "name": "Ending",
+  "inputs": [
+    { "id": "label", "label": "Heading", "default": "Thanks for watching" },
+    { "id": "channel", "label": "Channel name", "variable": "channel", "default": "Your channel" },
+    { "id": "accent", "type": "color", "label": "Accent color", "variable": "accent", "default": "#ff6a3d" },
+    { "id": "logo", "type": "image", "label": "Logo", "variable": "logo" },
+    { "id": "next_label", "label": "Next stream heading", "default": "Next stream" },
+    { "id": "next_stream", "label": "Next stream", "variable": "next_stream", "default": "Friday, 8 PM" },
+    { "id": "socials", "type": "list", "label": "Socials", "variable": "socials", "default": ["twitch.tv/yourname", "youtube.com/@yourname"] }
+  ]
+}

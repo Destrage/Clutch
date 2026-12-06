@@ -198,15 +198,35 @@ fn walk(
     union
 }
 
-/// Finds the item to select at `p`. Prefers keeping `current` selected when it is
-/// under the pointer (so a child picked in the layers list can be dragged);
-/// otherwise selects the top-level item.
+/// Finds the item to select at `p`. Keeps `current` selected when it is under the pointer,
+/// even beneath other items (so something picked in the layers list can be dragged);
+/// otherwise selects the top-level item, passing over locked items to an unlocked one
+/// below (a locked full-canvas overlay doesn't catch every click).
 pub fn hit_test(geoms: &[ItemGeom], p: Vec2, current: Option<ItemId>) -> Option<ItemId> {
-    let hit = geoms
+    let shown = |g: &&ItemGeom| g.visible && hidden_ancestors_ok(geoms, g);
+    if let Some(cur) = current
+        && geoms
+            .iter()
+            .filter(shown)
+            .any(|g| g.id == cur && g.contains(p))
+    {
+        return Some(cur);
+    }
+    let mut hits = geoms
         .iter()
         .rev()
-        .filter(|g| g.visible && !g.is_group && hidden_ancestors_ok(geoms, g))
-        .find(|g| g.contains(p))?;
+        .filter(|g| !g.is_group)
+        .filter(shown)
+        .filter(|g| g.contains(p));
+    let first = hits.next()?;
+    let hit = if first.locked {
+        std::iter::once(first)
+            .chain(hits)
+            .find(|g| !g.locked)
+            .unwrap_or(first)
+    } else {
+        first
+    };
     if let Some(cur) = current
         && hit.path.contains(&cur)
     {
@@ -819,6 +839,30 @@ mod tests {
         let g = geoms.iter().find(|g| g.id == group_id).unwrap();
         approx(g.aabb.min, Vec2::new(50.0, 0.0));
         approx(g.aabb.max, Vec2::new(250.0, 100.0));
+    }
+
+    #[test]
+    fn a_selected_item_and_items_under_a_locked_one_can_be_picked() {
+        let src = SourceId::new();
+        let below = item_at(Vec2::ZERO, src);
+        let mut overlay = item_at(Vec2::ZERO, src);
+        let (below_id, overlay_id) = (below.id, overlay.id);
+        let (scene, size) = setup(vec![below.clone(), overlay.clone()]);
+        let geoms = scene_geometry(&scene, &size);
+        let p = Vec2::new(10.0, 10.0);
+        assert_eq!(hit_test(&geoms, p, None), Some(overlay_id));
+        // Picked in the layers list, the lower item keeps the drag.
+        assert_eq!(hit_test(&geoms, p, Some(below_id)), Some(below_id));
+
+        overlay.locked = true;
+        let (scene, size) = setup(vec![below, overlay]);
+        let geoms = scene_geometry(&scene, &size);
+        assert_eq!(hit_test(&geoms, p, None), Some(below_id));
+        // Picked in the layers list, a locked item stays selected.
+        assert_eq!(
+            hit_test(&geoms, Vec2::new(190.0, 90.0), Some(overlay_id)),
+            Some(overlay_id)
+        );
     }
 
     #[test]

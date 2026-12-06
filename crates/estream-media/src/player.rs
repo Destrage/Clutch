@@ -76,7 +76,7 @@ impl PlayerSettings {
         let mut items = Vec::new();
         let lines = std::iter::once(text("file")).chain(text("playlist").lines());
         for line in lines.map(str::trim).filter(|l| !l.is_empty()) {
-            let path = PathBuf::from(line.trim_matches('"'));
+            let path = estream_core::template_files::resolve(line.trim_matches('"'));
             if path.is_dir() {
                 let mut files: Vec<PathBuf> = std::fs::read_dir(&path)
                     .map(|d| {

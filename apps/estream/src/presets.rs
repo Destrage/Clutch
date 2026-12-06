@@ -212,6 +212,10 @@ impl Choices {
         self.0[part as usize].unwrap_or_else(|| part.default_for(purpose))
     }
 
+    pub fn set(&mut self, part: Part, on: bool) {
+        self.0[part as usize] = Some(on);
+    }
+
     pub fn toggle(&mut self, part: Part, purpose: Purpose) {
         self.0[part as usize] = Some(!self.includes(part, purpose));
     }

@@ -33,6 +33,7 @@ mod share;
 mod shell;
 mod soundboard;
 mod speedtest;
+mod templates;
 #[cfg(test)]
 mod theme_contrast;
 mod tour;
@@ -184,6 +185,12 @@ fn main() -> anyhow::Result<()> {
     #[cfg(windows)]
     set_process_priority();
     estream_capture::set_state_dir(paths.root.clone());
+    // The built-in templates live in the binary; put them where pages can be served from.
+    let template_dir = paths.root.join("templates");
+    if let Err(e) = templates::install(&template_dir) {
+        tracing::warn!(error = %e, "couldn't install the built-in templates");
+    }
+    estream_capture::media::page_fields::set_template_root(template_dir);
     #[cfg(target_os = "linux")]
     register_portal_app();
 

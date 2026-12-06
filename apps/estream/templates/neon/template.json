@@ -1,0 +1,112 @@
+{
+  "name": "Neon",
+  "description": "Dark and electric: a glowing accent, moving light, a big countdown and bars that dance to the music.",
+  "transition": {
+    "kind": { "type": "fade" },
+    "duration_ms": 650,
+    "moves": { "ease": "spring", "curved": false }
+  },
+  "masks": {
+    "circle": {
+      "shapes": [{ "shape": "rect", "min": [0, 0], "max": [1, 1], "radius": 1000 }],
+      "effects": {
+        "border": { "color": { "r": 255, "g": 255, "b": 255, "a": 230 }, "width": 4, "placement": "outside" },
+        "glow": { "color": { "r": 190, "g": 120, "b": 255, "a": 255 }, "size": 34, "strength": 0.55, "placement": "outside" }
+      }
+    },
+    "card": {
+      "shapes": [{ "shape": "rect", "min": [0, 0], "max": [1, 1], "radius": 26 }],
+      "effects": {
+        "border": { "color": { "r": 255, "g": 255, "b": 255, "a": 200 }, "width": 3, "placement": "outside" },
+        "glow": { "color": { "r": 190, "g": 120, "b": 255, "a": 255 }, "size": 26, "strength": 0.45, "placement": "outside" }
+      }
+    },
+    "rounded": {
+      "shapes": [{ "shape": "rect", "min": [0, 0], "max": [1, 1], "radius": 22 }]
+    }
+  },
+  "animations": {
+    "chat": {
+      "show": { "kind": { "type": "slide", "edge": "left" }, "duration_ms": 450, "ease": "smooth" },
+      "hide": { "kind": { "type": "slide", "edge": "left" }, "duration_ms": 350, "ease": "smooth" },
+      "moves": true
+    },
+    "pop": {
+      "show": { "kind": { "type": "pop" }, "duration_ms": 420, "ease": "spring" },
+      "hide": { "kind": { "type": "zoom" }, "duration_ms": 300, "ease": "smooth" },
+      "moves": true
+    }
+  },
+  "scenes": [
+    {
+      "role": "starting",
+      "name": "Starting Soon",
+      "h": [
+        { "slot": "page", "page": "starting", "rect": [0, 0, 1920, 1080] },
+        { "slot": "camera", "rect": [1270, 220, 460, 460], "mask": "circle", "animations": "pop" },
+        { "slot": "page", "page": "plate", "rect": [1230, 730, 540, 84] },
+        { "slot": "alerts", "rect": [0, 0, 1920, 1080] }
+      ],
+      "v": [
+        { "slot": "page", "page": "starting", "rect": [0, 0, 1080, 1920] },
+        { "slot": "camera", "rect": [290, 1010, 500, 500], "mask": "circle", "animations": "pop" },
+        { "slot": "page", "page": "plate", "rect": [210, 1560, 660, 103] },
+        { "slot": "alerts", "rect": [0, 0, 1080, 1920] }
+      ]
+    },
+    {
+      "role": "live",
+      "name": "Live",
+      "h": [
+        { "slot": "game", "rect": [0, 0, 1920, 1080] },
+        { "slot": "page", "page": "live", "rect": [0, 0, 1920, 1080] },
+        { "slot": "chat", "rect": [36, 250, 400, 560], "animations": "chat" },
+        { "slot": "camera", "rect": [1496, 600, 388, 292], "mask": "card", "animations": "pop" },
+        { "slot": "page", "page": "plate", "rect": [1476, 916, 428, 67] },
+        { "slot": "alerts", "rect": [0, 0, 1920, 1080] }
+      ],
+      "v": [
+        { "slot": "game", "rect": [0, 300, 1080, 608] },
+        { "slot": "page", "page": "live", "rect": [0, 0, 1080, 1920] },
+        { "slot": "camera", "rect": [56, 966, 430, 430], "mask": "card", "animations": "pop" },
+        { "slot": "page", "page": "plate", "rect": [40, 1420, 462, 72] },
+        { "slot": "chat", "rect": [530, 966, 500, 760], "animations": "chat" },
+        { "slot": "alerts", "rect": [0, 0, 1080, 1920] }
+      ]
+    },
+    {
+      "role": "brb",
+      "name": "Be Right Back",
+      "h": [
+        { "slot": "page", "page": "brb", "rect": [0, 0, 1920, 1080] },
+        { "slot": "camera", "rect": [760, 150, 400, 400], "mask": "circle", "animations": "pop" },
+        { "slot": "page", "page": "plate", "rect": [690, 590, 540, 84] },
+        { "slot": "chat", "rect": [1450, 250, 420, 560], "animations": "chat" },
+        { "slot": "alerts", "rect": [0, 0, 1920, 1080] }
+      ],
+      "v": [
+        { "slot": "page", "page": "brb", "rect": [0, 0, 1080, 1920] },
+        { "slot": "camera", "rect": [315, 250, 450, 450], "mask": "circle", "animations": "pop" },
+        { "slot": "page", "page": "plate", "rect": [210, 750, 660, 103] },
+        { "slot": "chat", "rect": [90, 1400, 900, 420], "animations": "chat" },
+        { "slot": "alerts", "rect": [0, 0, 1080, 1920] }
+      ]
+    },
+    {
+      "role": "ending",
+      "name": "Ending",
+      "h": [
+        { "slot": "page", "page": "ending", "rect": [0, 0, 1920, 1080] },
+        { "slot": "camera", "rect": [190, 250, 460, 460], "mask": "circle", "animations": "pop" },
+        { "slot": "page", "page": "plate", "rect": [150, 760, 540, 84] },
+        { "slot": "alerts", "rect": [0, 0, 1920, 1080] }
+      ],
+      "v": [
+        { "slot": "page", "page": "ending", "rect": [0, 0, 1080, 1920] },
+        { "slot": "camera", "rect": [340, 230, 400, 400], "mask": "circle", "animations": "pop" },
+        { "slot": "page", "page": "plate", "rect": [210, 680, 660, 103] },
+        { "slot": "alerts", "rect": [0, 0, 1080, 1920] }
+      ]
+    }
+  ]
+}

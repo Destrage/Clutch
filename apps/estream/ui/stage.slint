@@ -175,6 +175,7 @@ export component SceneStrip inherits Rectangle {
     in property <bool> transition-move-curved;
     callback activate(string);
     callback add();
+    callback add-template();
     callback duplicate(string);
     callback remove(string);
     in property <[CanvasTab]> canvases;
@@ -243,6 +244,23 @@ export component SceneStrip inherits Rectangle {
                         add-ta := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.add(); } }
                     }
                     Text { text: "New scene"; color: Theme.text-muted; font-size: Theme.font-m; }
+                }
+                VerticalLayout {
+                    spacing: 6px;
+                    width: 120px;
+                    alignment: start;
+                    Rectangle {
+                        height: 94px;
+                        border-radius: Theme.radius-m;
+                        border-width: 2px;
+                        border-color: tpl-ta.has-hover ? Theme.accent : Theme.border;
+                        background: tpl-ta.has-hover ? Theme.accent-soft : transparent;
+                        accessible-role: button;
+                        accessible-label: "Add template scenes";
+                        Icon { source: Icons.sparkles; size: 20px; tint: tpl-ta.has-hover ? Theme.accent : Theme.text-muted; }
+                        tpl-ta := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.add-template(); } }
+                    }
+                    Text { text: "Templates"; color: Theme.text-muted; font-size: Theme.font-m; }
                 }
                 VerticalLayout {
                     spacing: 6px;

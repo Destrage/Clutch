@@ -356,6 +356,135 @@ const TOOLS: &[Tool] = &[
         read_only: false,
         destructive: false,
     },
+    Tool {
+        name: "list_templates",
+        title: "List templates",
+        description: "Lists the built-in stream templates: complete looks with Starting Soon, \
+            Live, Be Right Back and Ending scenes, horizontal and vertical. Each lists the \
+            variables its pages show (channel, topic, game, accent color, logo…), which \
+            apply_template can fill in.",
+        params: none,
+        read_only: true,
+        destructive: false,
+    },
+    Tool {
+        name: "apply_template",
+        title: "Add template scenes",
+        description: "Adds a template's four scenes to canvases of the open setup, or makes a \
+            new setup from it. The pages are bound to stream variables (made when missing, \
+            reused by name), the user's camera, game capture, chat and alerts are placed in \
+            their spots, items move between scenes, and the setup's transition becomes the \
+            template's. One undo step. `values` sets variables, e.g. \
+            { \"channel\": \"Destrage\", \"topic\": \"Ranked grind\" }.",
+        params: || {
+            (
+                json!({
+                    "template": { "type": "string", "description": "Name, e.g. Neon, Clean or Frost." },
+                    "canvases": { "type": "array", "items": { "type": "string" }, "description": "Canvases of the open setup to add it to (all when left out)." },
+                    "new_setup": { "type": "string", "description": "Make a new setup with this name instead (it is opened)." },
+                    "layout": { "type": "string", "enum": ["horizontal", "vertical", "both"], "description": "The new setup's canvases (horizontal when left out)." },
+                    "values": { "type": "object", "description": "Variable values to set, by name." },
+                }),
+                &["template"],
+            )
+        },
+        read_only: false,
+        destructive: false,
+    },
+    Tool {
+        name: "list_macros",
+        title: "List macros",
+        description: "Lists the macros (automation): name, on or off, shared by every setup or \
+            kept to this one, trigger types and number of steps.",
+        params: none,
+        read_only: true,
+        destructive: false,
+    },
+    Tool {
+        name: "get_macro",
+        title: "Get macro",
+        description: "One macro as the setup file stores it (triggers and steps), with the names \
+            of the scenes, sources and reactions its ids point at. Edit it and pass it to \
+            save_macro.",
+        params: || (json!({ "name": { "type": "string" } }), &["name"]),
+        read_only: true,
+        destructive: false,
+    },
+    Tool {
+        name: "save_macro",
+        title: "Save macro",
+        description: "Creates a macro, or replaces the one with the same name. Give it as \
+            get_macro returns it; `id` may be left out, and `scene`, `source` and `pad` may be \
+            names. Triggers (`type`): hotkey {chord: {ctrl, alt, shift, win, key}}, \
+            window_focus {pattern}, interval {seconds}, scene_activated {scene}, \
+            output {output: stream|record|replay_buffer|virtual_camera, started}, \
+            game_event {game?, event}, countdown_finished {key}, variable_changed {key}. \
+            Steps (`type`): switch_scene {scene, cut?}, source_visible and source_mute \
+            {source, mode: on|off|toggle}, output {output, mode}, save_replay, \
+            save_clip {before, after}, studio_transition, action {id}, play_pad {pad}, \
+            stop_sounds, wait {ms}, set_variable {key, value}, start_countdown {key, spec}, \
+            stop_countdown {key}, cycle_variable {key, back?}, reload_source {source}, \
+            if {when, then, otherwise}. An if's `when` (`type`): \
+            variable {key, test: is|is_not|contains|empty|not_empty|more|less|on|off|running|stopped, value}, \
+            scene_on_program {scene}, output_running {output}.",
+        params: || {
+            (
+                json!({
+                    "macro": { "type": "object", "description": "{ name, enabled, setup_only, triggers: [...], steps: [...] }" },
+                }),
+                &["macro"],
+            )
+        },
+        read_only: false,
+        destructive: false,
+    },
+    Tool {
+        name: "delete_macro",
+        title: "Delete macro",
+        description: "Deletes a macro (Undo in Clutch brings it back).",
+        params: || (json!({ "name": { "type": "string" } }), &["name"]),
+        read_only: false,
+        destructive: true,
+    },
+    Tool {
+        name: "run_macro",
+        title: "Run macro",
+        description: "Runs a macro now, as if its hotkey was pressed.",
+        params: || (json!({ "name": { "type": "string" } }), &["name"]),
+        read_only: false,
+        destructive: false,
+    },
+    Tool {
+        name: "get_transition",
+        title: "Get transition",
+        description: "The scene transition (one for the whole setup): kind, length, and whether \
+            matching items move to their new place, with which ease.",
+        params: none,
+        read_only: true,
+        destructive: false,
+    },
+    Tool {
+        name: "set_transition",
+        title: "Set transition",
+        description: "Changes the scene transition; parts left out stay. With \
+            move_matching on, an item showing the same source in both scenes travels to its \
+            new place instead of fading.",
+        params: || {
+            (
+                json!({
+                    "kind": { "description": "cut, fade, fade_to_color, slide, swipe, wipe or stinger; or an object like { \"type\": \"slide\", \"direction\": \"left\" }." },
+                    "kind_settings": { "type": "object", "description": "With a kind name: its settings, e.g. { \"direction\": \"up\" }." },
+                    "duration_ms": { "type": "integer" },
+                    "move_matching": { "type": "boolean" },
+                    "ease": { "type": "string", "enum": ["smooth", "spring", "linear"] },
+                    "curved": { "type": "boolean", "description": "Moves travel on an arc." },
+                }),
+                &[],
+            )
+        },
+        read_only: false,
+        destructive: false,
+    },
 ];
 
 /// The `tools/list` entries.
@@ -992,6 +1121,92 @@ pub fn call(studio: &mut dyn Studio, name: &str, args: &Value, allow_outputs: bo
         "reload_browser_source" => {
             crate::variables::reload(studio, arg_str(args, "source")?).and_then(ok)
         }
+        "list_templates" => {
+            let list: Vec<Value> = studio
+                .templates()
+                .into_iter()
+                .map(|t| {
+                    json!({
+                        "name": t.name,
+                        "description": t.description,
+                        "scenes": t.scenes,
+                        "variables": t.variables.iter().map(|(name, kind, label)| json!({
+                            "name": name, "type": kind, "label": label,
+                        })).collect::<Vec<_>>(),
+                    })
+                })
+                .collect();
+            Ok(json!({ "templates": list }))
+        }
+        "apply_template" => {
+            let values = match args.get("values") {
+                None | Some(Value::Null) => serde_json::Map::new(),
+                Some(Value::Object(o)) => o.clone(),
+                Some(_) => return Err("`values` must be an object of variable values".into()),
+            };
+            let target = match opt_str(args, "new_setup") {
+                Some(name) => {
+                    let layout = opt_str(args, "layout").unwrap_or("horizontal");
+                    let (horizontal, vertical) = match layout {
+                        "horizontal" => (true, false),
+                        "vertical" => (false, true),
+                        "both" => (true, true),
+                        other => {
+                            return Err(format!(
+                                "“{other}” isn't a layout: horizontal, vertical or both"
+                            ));
+                        }
+                    };
+                    crate::TemplateTarget::NewSetup {
+                        name: name.to_owned(),
+                        horizontal,
+                        vertical,
+                    }
+                }
+                None => crate::TemplateTarget::Canvases(
+                    args.get("canvases")
+                        .and_then(Value::as_array)
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_owned)
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                ),
+            };
+            studio
+                .apply_template(arg_str(args, "template")?, target, &values)
+                .and_then(ok)
+        }
+        "list_macros" => Ok(crate::automation::list(&engine(studio)?.snapshot())),
+        "get_macro" => crate::automation::get(&engine(studio)?.snapshot(), arg_str(args, "name")?),
+        "save_macro" => crate::automation::save(
+            studio,
+            args.get("macro").ok_or("`macro` (an object) is required")?,
+        )
+        .and_then(ok),
+        "delete_macro" => crate::automation::delete(studio, arg_str(args, "name")?).and_then(ok),
+        "run_macro" => {
+            let name = arg_str(args, "name")?;
+            let p = engine(studio)?.snapshot();
+            let found = p
+                .automation
+                .macros
+                .iter()
+                .find(|m| m.name.eq_ignore_ascii_case(name.trim()))
+                .map(|m| m.name.clone())
+                .ok_or_else(|| {
+                    format!(
+                        "There's no macro named “{name}”. Macros: {}.",
+                        names(p.automation.macros.iter().map(|m| m.name.as_str()))
+                    )
+                })?;
+            studio.run_macro(&found)?;
+            ok(format!("Ran “{found}”"))
+        }
+        "get_transition" => Ok(crate::automation::transition(&engine(studio)?.snapshot())),
+        "set_transition" => crate::automation::set_transition(studio, args).and_then(ok),
         other => Err(format!("Clutch has no tool named “{other}”")),
     }
 }

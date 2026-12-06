@@ -1,0 +1,15 @@
+{
+  "name": "Starting Soon",
+  "inputs": [
+    { "id": "label", "label": "Heading", "default": "Starting soon" },
+    { "id": "channel", "label": "Channel name", "variable": "channel", "default": "Your channel" },
+    { "id": "topic", "label": "Topic", "variable": "topic", "hint": "Empty shows the stream title" },
+    { "id": "game", "label": "Game", "variable": "game", "hint": "Empty shows the stream category" },
+    { "id": "accent", "type": "color", "label": "Accent color", "variable": "accent", "default": "#ff6a3d" },
+    { "id": "logo", "type": "image", "label": "Logo", "variable": "logo" },
+    { "id": "lines", "type": "list", "label": "Rotating lines", "variable": "lines", "default": ["Say hi in chat", "Follow so you never miss a stream", "Thanks for hanging out"] },
+    { "id": "starting", "type": "countdown", "label": "Countdown", "variable": "starting" },
+    { "id": "soon_text", "label": "When the countdown ends", "default": "Any moment now" }
+  ],
+  "audio": { "bands": 48 }
+}

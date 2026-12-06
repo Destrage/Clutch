@@ -11,8 +11,8 @@ use crate::ui::{
     AppWindow, AudioInspect, CanvasBox, CanvasForm, CanvasSize, CanvasTab, ColorPicking,
     DestCanvas, DestinationRow, FilterParamRow, FilterRow, GradientStopRow, Guide, Inspect,
     InspectorFolds, LayerRow, LiveRow, Matching, MediaInspect, MixerStrip, ObsImportForm,
-    PaletteEntry, Platform, Preset, PropRow, SceneRow, SettingsForm, SetupLine, SourceType, Theme,
-    VarRow, VideoFilterRow,
+    PaletteEntry, Platform, Preset, PropRow, SceneRow, SettingsForm, SetupLine, SourceType,
+    TemplateCard, TemplateForm, Theme, VarRow, VideoFilterRow,
 };
 use estream_core::{BlendMode, BoundsMode, CanvasId, ItemId, Rational, Rgba8, SceneId, SourceId};
 use estream_engine::{
@@ -1837,7 +1837,7 @@ impl App {
             let Some(file) = file.map(str::trim).filter(|f| !f.is_empty()) else {
                 continue;
             };
-            if let Some(Ok(m)) = page_fields::load(std::path::Path::new(file)) {
+            if let Some(Ok(m)) = page_fields::load(&page_fields::resolve(file)) {
                 server.set_config(
                     &id,
                     m.values(&settings, &snapshot.variables, &|p| server.asset_url(p)),
@@ -3401,6 +3401,12 @@ impl App {
             .take()
             .unwrap_or_else(|| self.detect_devices());
         let project = presets::build_project(purpose, preset, &detected, &self.wizard_choices);
+        self.finish_wizard(project);
+    }
+
+    /// Saves and opens the setup the wizard made (from a purpose or a template).
+    fn finish_wizard(&mut self, project: Project) {
+        let Some(w) = self.window() else { return };
         if let Err(e) = persist::save(&self.collection, &project) {
             self.toast(format!("Couldn't create the setup: {e}"), true);
             return;
@@ -3422,6 +3428,228 @@ impl App {
             self.tour = Some(crate::tour::State::Offer);
             self.tour_show();
         }
+    }
+
+    /// A new setup's project made from a template: the devices the wizard finds for
+    /// `purpose` (scenes left to the template), on `preset`'s canvas, plus a vertical one when
+    /// `both`.
+    fn template_project(
+        &mut self,
+        template: &crate::templates::Template,
+        purpose: presets::Purpose,
+        preset: presets::CanvasPreset,
+        both: bool,
+        choices: &presets::Choices,
+        values: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<Project, String> {
+        let detected = self
+            .wizard_detected
+            .take()
+            .unwrap_or_else(|| self.detect_devices());
+        // Every template has a spot for the camera: use the webcam when there is one.
+        let mut choices = *choices;
+        choices.set(presets::Part::Webcam, true);
+        let base = presets::build_project(purpose, preset, &detected, &choices);
+        crate::templates::new_setup(base, both, template, values)
+    }
+
+    /// The template picker: "open-add" (to the open setup), "open-wizard" (as the new
+    /// setup), "pick", "canvas", "layout", "apply" or "close".
+    pub fn template_act(&mut self, what: &str, index: i32) {
+        let Some(w) = self.window() else { return };
+        let mut form = w.get_template_form();
+        match what {
+            "open-add" | "open-wizard" => {
+                let snapshot = self.engine.as_ref().map(|e| e.snapshot());
+                if what == "open-add" && snapshot.is_none() {
+                    return;
+                }
+                let text = |name: &str| {
+                    snapshot
+                        .as_ref()
+                        .and_then(|p| estream_project::variables::named(&p.variables, name))
+                        .and_then(|v| v.value.to_page().as_str().map(str::to_owned))
+                        .unwrap_or_default()
+                };
+                if what == "open-add" {
+                    w.set_template_channel(text("channel").into());
+                    w.set_template_topic(text("topic").into());
+                }
+                let mut canvases = vec![SharedString::from("Every canvas")];
+                canvases.extend(
+                    snapshot
+                        .iter()
+                        .flat_map(|p| p.canvases.iter())
+                        .map(|c| SharedString::from(format!("{} only", c.name))),
+                );
+                let vertical = presets::Purpose::ALL
+                    .get(w.get_wizard_purpose().max(0) as usize)
+                    .is_some_and(|p| *p == presets::Purpose::Vertical);
+                form = TemplateForm {
+                    mode: if what == "open-add" { "add" } else { "wizard" }.into(),
+                    templates: ModelRc::new(VecModel::from(
+                        crate::templates::all()
+                            .iter()
+                            .map(template_card)
+                            .collect::<Vec<_>>(),
+                    )),
+                    picked: form.picked.max(0),
+                    canvases: ModelRc::new(VecModel::from(canvases)),
+                    canvas: 0,
+                    layout: i32::from(vertical),
+                    error: "".into(),
+                };
+            }
+            "pick" => form.picked = index,
+            "canvas" => form.canvas = index,
+            "layout" => form.layout = index,
+            "close" => form.mode = "".into(),
+            "apply" => {
+                form.error = match self.template_apply(&form) {
+                    Ok(()) => {
+                        form.mode = "".into();
+                        "".into()
+                    }
+                    Err(e) => e.into(),
+                };
+            }
+            _ => return,
+        }
+        w.set_template_form(form);
+    }
+
+    /// Copies the pages of the templates this setup uses to a folder the user picks, and
+    /// points their sources there (bindings kept), so the HTML can be edited. One undo step.
+    fn copy_template_pages(&mut self) {
+        let Some(engine) = &self.engine else { return };
+        let snapshot = engine.snapshot();
+        let mut ids: Vec<String> = snapshot
+            .sources
+            .iter()
+            .filter_map(|s| crate::templates::of_source(s).map(|(id, _)| id))
+            .collect();
+        ids.sort();
+        ids.dedup();
+        if ids.is_empty() {
+            self.toast(
+                "This setup has no template pages yet. Add some with Templates in the scene strip."
+                    .into(),
+                false,
+            );
+            return;
+        }
+        let Some(folder) = crate::file_dialog::new()
+            .set_title("Folder for the template pages")
+            .pick_folder()
+        else {
+            return;
+        };
+        let mut commands = Vec::new();
+        for id in &ids {
+            let name = crate::templates::find(id).map_or_else(|| id.clone(), |t| t.name);
+            let dest = folder.join(format!("{name} template"));
+            if let Err(e) = crate::templates::copy_for_editing(id, &dest) {
+                self.toast(format!("Couldn't copy the {name} pages: {e}"), true);
+                return;
+            }
+            for s in &snapshot.sources {
+                let Some((sid, page)) = crate::templates::of_source(s) else {
+                    continue;
+                };
+                if sid != *id {
+                    continue;
+                }
+                let mut settings = s.settings.clone();
+                settings["file"] =
+                    serde_json::json!(dest.join(&page).join("index.html").to_string_lossy());
+                commands.push(Command::SetSourceSettings {
+                    source: s.id,
+                    settings,
+                });
+            }
+        }
+        if self.exec(Command::Batch { commands }) {
+            self.toast(
+                format!(
+                    "Copied to {}. The scenes now show the copies: edit them there",
+                    folder.display()
+                ),
+                false,
+            );
+        }
+    }
+
+    fn template_apply(&mut self, form: &TemplateForm) -> Result<(), String> {
+        let Some(w) = self.window() else {
+            return Ok(());
+        };
+        let all = crate::templates::all();
+        let t = all
+            .get(form.picked.max(0) as usize)
+            .ok_or("Pick a template")?;
+        let mut values = serde_json::Map::new();
+        for (name, value) in [
+            ("channel", w.get_template_channel()),
+            ("topic", w.get_template_topic()),
+        ] {
+            let value = value.trim();
+            if !value.is_empty() {
+                values.insert(name.into(), serde_json::json!(value));
+            }
+        }
+        if form.mode == "wizard" {
+            let purpose = presets::Purpose::ALL
+                .get(w.get_wizard_purpose().max(0) as usize)
+                .copied()
+                .unwrap_or(presets::Purpose::Gaming);
+            let vertical_only = form.layout == 1;
+            let custom = PRESETS
+                .get(w.get_wizard_current().max(0) as usize)
+                .copied()
+                .filter(|_| w.get_wizard_custom());
+            let fits = |p: &presets::CanvasPreset| (p.height > p.width) == vertical_only;
+            let preset = custom
+                .filter(fits)
+                .or_else(|| Some(purpose.preset()).filter(fits))
+                .unwrap_or_else(|| {
+                    if vertical_only {
+                        presets::Purpose::Vertical.preset()
+                    } else {
+                        presets::Purpose::Gaming.preset()
+                    }
+                });
+            let choices = self.wizard_choices;
+            let project =
+                self.template_project(t, purpose, preset, form.layout == 2, &choices, &values)?;
+            self.finish_wizard(project);
+            return Ok(());
+        }
+        let snapshot = self.engine.as_ref().ok_or("No setup is open")?.snapshot();
+        let canvases: Vec<CanvasId> = match form.canvas {
+            i if i <= 0 => snapshot.canvases.iter().map(|c| c.id).collect(),
+            i => snapshot
+                .canvases
+                .get(i as usize - 1)
+                .map(|c| vec![c.id])
+                .ok_or("That canvas is gone")?,
+        };
+        let command = crate::templates::add(
+            &snapshot,
+            &canvases,
+            t,
+            crate::templates::Options::default(),
+            &values,
+        )?;
+        if self.exec(command) {
+            self.toast(
+                format!(
+                    "Added {}'s scenes. Switch between them to see items glide; Ctrl+Z to undo",
+                    t.name
+                ),
+                false,
+            );
+        }
+        Ok(())
     }
 
     /// Cancels "New setup": back to the setup that was open.
@@ -5082,11 +5310,11 @@ impl App {
             return;
         };
         let file = def.settings.get("file").and_then(serde_json::Value::as_str);
-        let Some(Ok(manifest)) = file
-            .map(str::trim)
-            .filter(|f| !f.is_empty())
-            .and_then(|f| estream_capture::media::page_fields::load(std::path::Path::new(f)))
-        else {
+        let Some(Ok(manifest)) = file.map(str::trim).filter(|f| !f.is_empty()).and_then(|f| {
+            estream_capture::media::page_fields::load(
+                &estream_capture::media::page_fields::resolve(f),
+            )
+        }) else {
             self.toast(
                 "This page has no clutch.json listing its inputs".into(),
                 true,
@@ -13038,7 +13266,11 @@ impl App {
                 .and_then(serde_json::Value::as_str)
                 .map(str::trim)
                 .filter(|f| !f.is_empty())
-                .and_then(|f| estream_capture::media::page_fields::load(std::path::Path::new(f)))
+                .and_then(|f| {
+                    estream_capture::media::page_fields::load(
+                        &estream_capture::media::page_fields::resolve(f),
+                    )
+                })
                 .and_then(Result::ok)
                 .is_some_and(|m| m.fields.iter().any(|f| f.suggested().is_some()));
         if let Some(w) = self.window() {
@@ -14185,6 +14417,8 @@ impl App {
                 }
             }
             Action::AddScene => self.scene_add(),
+            Action::AddTemplate => self.template_act("open-add", 0),
+            Action::CopyTemplatePages => self.copy_template_pages(),
             Action::DuplicateScene | Action::RemoveScene | Action::RenameScene => {
                 let Some((_, _, Some(scene))) = self.canvas_and_scene() else {
                     return;
@@ -15020,6 +15254,116 @@ impl estream_api::Studio for App {
         self.stop_all_pads();
     }
 
+    fn templates(&self) -> Vec<estream_api::TemplateInfo> {
+        crate::templates::all()
+            .into_iter()
+            .map(|t| estream_api::TemplateInfo {
+                variables: crate::templates::variables(&t)
+                    .into_iter()
+                    .map(|v| (v.name, v.kind, v.label))
+                    .collect(),
+                scenes: t.scenes.iter().map(|s| s.name.clone()).collect(),
+                id: t.id,
+                name: t.name,
+                description: t.description,
+            })
+            .collect()
+    }
+
+    fn apply_template(
+        &mut self,
+        template: &str,
+        target: estream_api::TemplateTarget,
+        values: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<String, String> {
+        let t = crate::templates::find(template).ok_or_else(|| {
+            let names: Vec<String> = crate::templates::all()
+                .into_iter()
+                .map(|t| format!("“{}”", t.name))
+                .collect();
+            format!(
+                "There's no template named “{template}”. Templates: {}.",
+                names.join(", ")
+            )
+        })?;
+        match target {
+            estream_api::TemplateTarget::Canvases(names) => {
+                let snapshot = self.engine.as_ref().ok_or("no setup is open")?.snapshot();
+                let canvases: Vec<CanvasId> = if names.is_empty() {
+                    snapshot.canvases.iter().map(|c| c.id).collect()
+                } else {
+                    names
+                        .iter()
+                        .map(|n| {
+                            snapshot
+                                .canvases
+                                .iter()
+                                .find(|c| c.name.eq_ignore_ascii_case(n.trim()))
+                                .map(|c| c.id)
+                                .ok_or_else(|| format!("There's no canvas named “{n}”"))
+                        })
+                        .collect::<Result<_, _>>()?
+                };
+                let command = crate::templates::add(
+                    &snapshot,
+                    &canvases,
+                    &t,
+                    crate::templates::Options::default(),
+                    values,
+                )?;
+                let engine = self.engine.as_ref().ok_or("no setup is open")?;
+                engine.execute(command).map_err(|e| e.to_string())?;
+                self.dirty = true;
+                self.refresh();
+                Ok(format!(
+                    "Added {}'s scenes ({}) to {} canvas{}; Ctrl+Z in Clutch undoes it",
+                    t.name,
+                    t.scenes
+                        .iter()
+                        .map(|s| s.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    canvases.len(),
+                    if canvases.len() == 1 { "" } else { "es" }
+                ))
+            }
+            estream_api::TemplateTarget::NewSetup {
+                name,
+                horizontal,
+                vertical,
+            } => {
+                if let Some(why) = self.setup_busy() {
+                    return Err(why.into());
+                }
+                let name = self.check_setup_name(&name)?;
+                let purpose = if horizontal || !vertical {
+                    presets::Purpose::Gaming
+                } else {
+                    presets::Purpose::Vertical
+                };
+                let project = self.template_project(
+                    &t,
+                    purpose,
+                    purpose.preset(),
+                    horizontal && vertical,
+                    &presets::Choices::default(),
+                    values,
+                )?;
+                if !self.save_setup() {
+                    return Err("Couldn't save the open setup".into());
+                }
+                let path = self.setup_path(&name);
+                persist::save(&path, &project).map_err(|e| e.to_string())?;
+                self.switch_setup(path, false);
+                self.refresh_setups();
+                Ok(format!(
+                    "Made the setup “{name}” from {} and opened it",
+                    t.name
+                ))
+            }
+        }
+    }
+
     fn press_input_button(&mut self, source: SourceId, property: &str) -> Result<(), String> {
         let kind = self
             .engine
@@ -15563,7 +15907,10 @@ fn page_input(def: &SourceDef, key: &str) -> Option<estream_capture::media::page
         return None;
     }
     let file = def.settings.get("file")?.as_str()?.trim();
-    let manifest = estream_capture::media::page_fields::load(std::path::Path::new(file))?.ok()?;
+    let manifest = estream_capture::media::page_fields::load(
+        &estream_capture::media::page_fields::resolve(file),
+    )?
+    .ok()?;
     manifest.fields.iter().find(|f| f.key() == key).cloned()
 }
 
@@ -15836,6 +16183,8 @@ pub fn install(app: &Shared, w: &AppWindow) -> Vec<slint::Timer> {
     on!(on_setup_confirm, |a, name| a.setup_confirm(&name));
     on!(on_obs_import_act, |a, what, value| a
         .obs_import_act(&what, value));
+    on!(on_template_act, |a, what, index| a
+        .template_act(&what, index));
     on!(on_setup_cancel, |a| a.setup_cancel());
     on!(on_wizard_purpose_changed, |a, i| a
         .wizard_purpose_changed(i));
@@ -16006,6 +16355,28 @@ fn parse_color(hex: &str) -> Option<slint::Color> {
     let lift = ((110.0 - luma) / (255.0 - luma).max(1.0)).clamp(0.0, 1.0);
     let up = |c: f32| (c + (255.0 - c) * lift).round() as u8;
     Some(slint::Color::from_rgb_u8(up(r), up(g), up(b)))
+}
+
+/// A template's card in the picker, with its preview colors.
+fn template_card(t: &crate::templates::Template) -> TemplateCard {
+    let rgb = |hex: u32| slint::Color::from_rgb_u8((hex >> 16) as u8, (hex >> 8) as u8, hex as u8);
+    // (background top, bottom, accent, ink, panel)
+    let (top, bottom, accent, ink, panel) = match t.id.as_str() {
+        "neon" => (0x0b0820, 0x07060f, 0xc04bff, 0xf4f1ff, 0x1a1030),
+        "clean" => (0xf6f2eb, 0xefe7db, 0xff6a3d, 0x17130f, 0xffffff),
+        "frost" => (0x1d2b4a, 0x2a1f45, 0x5ac8fa, 0xffffff, 0x3a4a6e),
+        _ => (0x1a1a1a, 0x0d0d0d, 0x6aa0ff, 0xffffff, 0x2a2a2a),
+    };
+    TemplateCard {
+        id: t.id.as_str().into(),
+        name: t.name.as_str().into(),
+        description: t.description.as_str().into(),
+        bg_top: rgb(top),
+        bg_bottom: rgb(bottom),
+        accent: rgb(accent),
+        ink: rgb(ink),
+        panel: rgb(panel),
+    }
 }
 
 #[cfg(test)]

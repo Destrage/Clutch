@@ -1,0 +1,64 @@
+/* Shared by every Clutch template page. Pages lay out a fixed stage (1920x1080, or 1080x1920
+   on a vertical canvas) that template.js scales to the page size. */
+
+@font-face {
+  font-family: "Jost";
+  src: url("/templates/shared/fonts/Jost.ttf") format("truetype");
+  font-weight: 100 900;
+}
+@font-face {
+  font-family: "Figtree";
+  src: url("/templates/shared/fonts/Figtree.ttf") format("truetype");
+  font-weight: 300 900;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+}
+body {
+  -webkit-font-smoothing: antialiased;
+  text-rendering: geometricPrecision;
+}
+#stage {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1920px;
+  height: 1080px;
+  transform-origin: 0 0;
+  overflow: hidden;
+}
+.portrait #stage { width: 1080px; height: 1920px; }
+
+/* Shown only on one orientation. */
+.portrait .only-landscape, .landscape .only-portrait { display: none !important; }
+
+/* Empty values hide what they belong to. */
+.is-empty { display: none !important; }
+
+/* Rotating lines cross-fade. */
+[data-rotate] { transition: opacity 0.6s ease, transform 0.6s ease; }
+[data-rotate].out { opacity: 0; transform: translateY(12px); }
+
+/* Off air the page rests: no motion. */
+.off-air *, .off-air *::before, .off-air *::after { animation-play-state: paused !important; }
+
+/* Lines of text never spill out of their box. */
+.fit { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.clamp2 {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* A centred column sizes its children to their text: keep long text inside the column. */
+.block > *, .center > *, .side > *, .head > *, .next > * { max-width: 100%; min-width: 0; }
+.pill > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The live bar shares its width; nothing in it pushes the rest out. */
+.bar > * { min-width: 0; }
+.next .kicker { flex: none; }

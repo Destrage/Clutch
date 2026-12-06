@@ -135,6 +135,46 @@ pub trait Studio {
 
     /// Stops every soundboard sound and visual.
     fn stop_pads(&mut self) {}
+
+    /// The built-in stream templates.
+    fn templates(&self) -> Vec<TemplateInfo> {
+        Vec::new()
+    }
+
+    /// Adds a template's scenes to the open setup or as a new setup, then sets `values`
+    /// (variable name → value) on the variables its pages use. Returns what was done.
+    fn apply_template(
+        &mut self,
+        _template: &str,
+        _target: TemplateTarget,
+        _values: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<String, String> {
+        Err("templates aren't available here".into())
+    }
+}
+
+/// A built-in stream template, for listing.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TemplateInfo {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub scenes: Vec<String>,
+    /// The variables its pages show: (name, type, label).
+    pub variables: Vec<(String, String, String)>,
+}
+
+/// Where a template goes.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TemplateTarget {
+    /// Canvases of the open setup, by name (empty: every canvas).
+    Canvases(Vec<String>),
+    /// A new setup with a 16:9 canvas, a 9:16 one, or both (scene switching linked).
+    NewSetup {
+        name: String,
+        horizontal: bool,
+        vertical: bool,
+    },
 }
 
 /// One health alert, as the Stats window shows it.
