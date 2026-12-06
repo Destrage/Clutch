@@ -1,4 +1,5 @@
-// The app's sections down the left edge: Studio, Clips, Montages, with Settings at the bottom.
+// The app's sections down the left edge: Studio, Clips, Montages, Chat and Automation, with
+// Settings at the bottom.
 
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
@@ -91,6 +92,10 @@ export component Sidebar inherits Rectangle {
         HorizontalLayout {
             alignment: center;
             NavItem { icon: Icons.globe; label: "Chat"; current: root.page == "chat"; clicked => { root.open("chat"); } }
+        }
+        HorizontalLayout {
+            alignment: center;
+            NavItem { icon: Icons.zap; label: "Automation"; current: root.page == "automation"; clicked => { root.open("automation"); } }
         }
     }
     HorizontalLayout {

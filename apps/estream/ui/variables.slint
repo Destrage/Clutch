@@ -90,6 +90,8 @@ export component VariablesPanel inherits Rectangle {
     /// Edits waiting for Apply.
     in property <int> pending;
     callback act(string, string, string);
+    /// The studio dock: it can be closed, and opens the Automation page for more room.
+    in property <bool> docked: true;
 
     /// The height that fits every row (the studio panel uses it, up to the space it has).
     out property <length> fit-height: body.preferred-height;
@@ -130,7 +132,15 @@ export component VariablesPanel inherits Rectangle {
                 tooltip: "Every source using these variables changes at once";
                 clicked => { root.act("apply", "", ""); }
             }
-            VerticalLayout {
+            if root.docked: VerticalLayout {
+                alignment: center;
+                IconButton {
+                    icon: Icons.zap;
+                    tooltip: "Open on the Automation page";
+                    clicked => { root.act("page", "", ""); }
+                }
+            }
+            if root.docked: VerticalLayout {
                 alignment: center;
                 IconButton {
                     icon: Icons.x;

@@ -138,6 +138,17 @@ pub fn remove(steps: &mut Vec<Step>, row: usize) -> Option<Step> {
     (r.pos.index < list.len()).then(|| list.remove(r.pos.index))
 }
 
+/// Puts a copy of the step of row `row` (an If with its steps) right after it. Returns the
+/// copy's row.
+pub fn duplicate(steps: &mut Vec<Step>, row: usize) -> Option<usize> {
+    let r = row_at(steps, row).filter(|r| matches!(r.role, Role::Step | Role::If))?;
+    let list = list_mut(steps, &r.pos.parents)?;
+    let copy = list.get(r.pos.index)?.clone();
+    let rows_of_step = rows(std::slice::from_ref(&copy)).len();
+    list.insert(r.pos.index + 1, copy);
+    Some(row + rows_of_step)
+}
+
 /// How many steps an If holds, its inner Ifs' steps too.
 pub fn inside(step: &Step) -> usize {
     let mut n = 0;
@@ -323,6 +334,25 @@ mod tests {
         assert!(!move_down(&mut steps, 5));
         // Otherwise and End rows don't move.
         assert!(!move_up(&mut steps, 3));
+    }
+
+    #[test]
+    fn duplicating_copies_an_if_with_its_steps() {
+        let mut steps = vec![act("a"), when(vec![act("b")], vec![]), act("c")];
+        assert_eq!(duplicate(&mut steps, 1), Some(5));
+        assert_eq!(
+            show(&steps),
+            [
+                "a", "if", " b", "else", "end", "if", " b", "else", "end", "c"
+            ]
+        );
+        assert_eq!(duplicate(&mut steps, 2), Some(3));
+        assert_eq!(show(&steps)[..5], ["a", "if", " b", " b", "else"]);
+        assert_eq!(
+            duplicate(&mut steps, 4),
+            None,
+            "an Otherwise row isn't a step"
+        );
     }
 
     #[test]
