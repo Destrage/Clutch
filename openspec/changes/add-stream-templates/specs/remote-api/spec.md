@@ -24,9 +24,9 @@ be refused with a message naming the step, and nothing SHALL be saved.
 - **THEN** the call fails saying "teleport" isn't a step Clutch knows, and nothing is saved
 
 ### Requirement: Transitions over MCP
-The MCP server SHALL read and set a canvas's scene transition: its kind, duration, "Move
-matching items" and the move's ease.
+The MCP server SHALL read and set the setup's scene transition (one for every canvas): its kind,
+duration, "Move matching items" and the move's ease.
 
 #### Scenario: Turn on moves
-- **WHEN** an agent sets the main canvas's transition to a 600 ms Fade with Move matching items on and the Spring ease
+- **WHEN** an agent sets the transition to a 600 ms Fade with Move matching items on and the Spring ease
 - **THEN** the next scene change moves matching items with a spring

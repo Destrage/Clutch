@@ -4,6 +4,7 @@
 //! tick: that answers queued requests (through the [`Studio`] trait and the engine's command
 //! bus) and broadcasts events for whatever changed since the last tick.
 
+pub mod automation;
 pub mod events;
 pub mod handlers;
 pub mod mcp;
@@ -15,7 +16,10 @@ pub mod views;
 
 pub use mcp::Mcp;
 pub use server::{RequestError, Server, ServerError};
-pub use studio::{HealthAlert, MediaAction, MediaState, MediaStatus, Output, OutputStatus, Studio};
+pub use studio::{
+    HealthAlert, MediaAction, MediaState, MediaStatus, Output, OutputStatus, Studio, TemplateInfo,
+    TemplateTarget,
+};
 
 use protocol::intent;
 use std::time::{Duration, Instant};

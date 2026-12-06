@@ -34,7 +34,7 @@ show the stream title, and an empty game the stream category.
 
 ### Requirement: Template Moves
 A template's scenes SHALL show the same camera, game, chat and name plate as matching items and
-SHALL turn on "Move matching items" for the canvas, so switching scenes moves those items to
+SHALL turn on "Move matching items" for the setup, so switching scenes moves those items to
 their new places (with mask morphs where the shapes differ) instead of cutting.
 
 #### Scenario: Camera glides into place

@@ -1,7 +1,7 @@
 import { Theme, Platform } from "theme.slint";
 import { Icons } from "icons.slint";
-import { PaletteEntry, Preset, SetupLine, SourceType, SettingsForm, DestinationRow, LiveRow, CanvasForm, CanvasSize, ShareForm, ObsImportForm } from "types.slint";
-import { Button, IconButton, Icon, Badge, TextField, TextArea, NumberField, Select, Slider, ValueSlider, Toggle, SectionTitle } from "widgets.slint";
+import { PaletteEntry, Preset, SetupLine, SourceType, SettingsForm, DestinationRow, LiveRow, CanvasForm, CanvasSize, ShareForm, ObsImportForm, TemplateForm, TemplateCard } from "types.slint";
+import { Button, IconButton, Icon, Badge, TextField, TextArea, NumberField, Select, Slider, ValueSlider, Toggle, SectionTitle, Segmented } from "widgets.slint";
 import { KindIcon } from "panels.slint";
 import { PropEditor } from "inspector.slint";
 import { ColorSwatch } from "color.slint";
@@ -347,6 +347,7 @@ export component SetupWizard inherits Modal {
     callback create();
     callback cancel();
     callback import-obs();
+    callback use-template();
 
     card-width: 640px;
     dismissable: false;
@@ -389,6 +390,14 @@ export component SetupWizard inherits Modal {
         }
         HorizontalLayout {
             alignment: start;
+            spacing: 4px;
+            Button {
+                text: "Start from a stream template";
+                kind: "ghost";
+                has-icon: true;
+                icon: Icons.sparkles;
+                clicked => { root.use-template(); }
+            }
             Button {
                 text: "Coming from OBS? Import your scenes and settings";
                 kind: "ghost";
@@ -2687,6 +2696,184 @@ export component ShaderDialog inherits Modal {
             spacing: 8px;
             Button { text: "Cancel"; kind: "ghost"; clicked => { root.dismiss(); } }
             Button { text: "Apply"; kind: "primary"; clicked => { root.apply(editor.text); } }
+        }
+    }
+}
+
+// A template's little preview: its background, the camera circle, the countdown and the
+// name plate, in its colors.
+component TemplatePreview inherits Rectangle {
+    in property <TemplateCard> card;
+    in property <bool> on;
+    in property <bool> hovered;
+    border-radius: Theme.radius-m;
+    border-width: root.on ? 2px : 1px;
+    border-color: root.on ? Theme.accent : root.hovered ? Theme.border-strong : Theme.border;
+    clip: true;
+    Rectangle {
+        x: 2px;
+        y: 2px;
+        width: parent.width - 4px;
+        height: parent.height - 4px;
+        border-radius: Theme.radius-m - 2px;
+        background: @linear-gradient(160deg, root.card.bg-top 0%, root.card.bg-bottom 100%);
+        clip: true;
+        // A soft glow of the accent in a corner.
+        Rectangle {
+            x: -parent.width * 0.2;
+            y: -parent.height * 0.3;
+            width: parent.width * 0.7;
+            height: self.width;
+            border-radius: self.width / 2;
+            background: @radial-gradient(circle, root.card.accent.with-alpha(0.45) 0%, root.card.accent.with-alpha(0) 70%);
+        }
+        // The camera.
+        Rectangle {
+            x: parent.width * 0.62;
+            y: parent.height * 0.2;
+            width: parent.height * 0.42;
+            height: self.width;
+            border-radius: self.width / 2;
+            border-width: 2px;
+            border-color: root.card.accent;
+            background: root.card.panel;
+            Icon { source: Icons.camera; size: parent.width * 0.4; tint: root.card.ink.with-alpha(0.6); }
+        }
+        // The name plate under it.
+        Rectangle {
+            x: parent.width * 0.56;
+            y: parent.height * 0.68;
+            width: parent.width * 0.34;
+            height: parent.height * 0.1;
+            border-radius: self.height / 3;
+            background: root.card.panel;
+            border-width: 1px;
+            border-color: root.card.accent;
+        }
+        // Kicker, countdown and topic.
+        Rectangle {
+            x: parent.width * 0.08;
+            y: parent.height * 0.24;
+            width: parent.width * 0.2;
+            height: parent.height * 0.05;
+            border-radius: 2px;
+            background: root.card.accent;
+        }
+        Text {
+            x: parent.width * 0.07;
+            y: parent.height * 0.32;
+            text: "04:59";
+            color: root.card.ink;
+            font-size: parent.height * 0.24;
+            font-weight: 700;
+        }
+        Rectangle {
+            x: parent.width * 0.08;
+            y: parent.height * 0.66;
+            width: parent.width * 0.36;
+            height: parent.height * 0.06;
+            border-radius: 2px;
+            background: root.card.ink.with-alpha(0.55);
+        }
+    }
+}
+
+// Pick a template: its scenes join the open setup, or become the new setup.
+export component TemplateDialog inherits Modal {
+    in property <TemplateForm> form;
+    in-out property <string> channel;
+    in-out property <string> topic;
+    /// "pick", "canvas", "layout" (with an index), "apply" or "close".
+    callback act(string, int);
+
+    card-width: 680px;
+    property <length> text-width: root.inner-width - 48px;
+    dismiss => { root.act("close", 0); }
+    VerticalLayout {
+        padding: 24px;
+        spacing: 14px;
+        Text {
+            text: root.form.mode == "wizard" ? "Start from a template" : "Add template scenes";
+            color: Theme.text;
+            font-size: Theme.font-l;
+            font-weight: 700;
+        }
+        Text {
+            text: "Starting Soon, Live, Be Right Back and Ending scenes, laid out for horizontal and vertical. Your camera, game, chat and alerts are placed for you and glide between scenes. The names and colors are variables: change them any time on the Variables page.";
+            color: Theme.text-muted;
+            font-size: Theme.font-m;
+            wrap: word-wrap;
+            width: root.text-width;
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            for card[i] in root.form.templates: VerticalLayout {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                preferred-width: 0px;
+                spacing: 6px;
+                accessible-role: radio-button;
+                accessible-label: card.name;
+                accessible-checked: i == root.form.picked;
+                accessible-action-default => { root.act("pick", i); }
+                TemplatePreview {
+                    height: self.width * 9 / 16;
+                    card: card;
+                    on: i == root.form.picked;
+                    hovered: pick-ta.has-hover;
+                    pick-ta := TouchArea {
+                        mouse-cursor: MouseCursor.pointer;
+                        clicked => { root.act("pick", i); }
+                        double-clicked => { root.act("pick", i); root.act("apply", 0); }
+                    }
+                }
+                Text { text: card.name; color: Theme.text; font-size: Theme.font-m; font-weight: 700; }
+                Text { text: card.description; color: Theme.text-muted; font-size: Theme.font-s; wrap: word-wrap; }
+            }
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            TextField {
+                label: "Channel name";
+                placeholder: "Your channel name";
+                text <=> root.channel;
+            }
+            TextField {
+                label: "Stream topic";
+                placeholder: "For example: Ranked grind to Diamond";
+                text <=> root.topic;
+            }
+        }
+        if root.form.mode == "add": HorizontalLayout {
+            spacing: 10px;
+            Text { text: "Add to"; color: Theme.text-muted; font-size: Theme.font-s; vertical-alignment: center; }
+            Select {
+                label: "Add to";
+                options: root.form.canvases;
+                current-index: root.form.canvas;
+                selected(i) => { root.act("canvas", i); }
+            }
+        }
+        if root.form.mode == "wizard": HorizontalLayout {
+            spacing: 10px;
+            Text { text: "Canvas"; color: Theme.text-muted; font-size: Theme.font-s; vertical-alignment: center; }
+            Segmented {
+                label: "Canvas";
+                options: ["Horizontal 16:9", "Vertical 9:16", "Both, switching together"];
+                current: root.form.layout;
+                selected(i) => { root.act("layout", i); }
+            }
+        }
+        if root.form.error != "": Text { text: root.form.error; color: Theme.live; font-size: Theme.font-s; wrap: word-wrap; width: root.text-width; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            Button { text: root.form.mode == "wizard" ? "Back" : "Cancel"; kind: "ghost"; clicked => { root.act("close", 0); } }
+            Button {
+                text: root.form.mode == "wizard" ? "Create setup" : "Add scenes";
+                kind: "primary";
+                clicked => { root.act("apply", 0); }
+            }
         }
     }
 }

@@ -20,7 +20,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::SystemTime;
 
 /// The file a page lists its fields in, next to the page.
@@ -343,6 +343,32 @@ fn css_color(c: Rgba8) -> String {
             c.b,
             f32::from(c.a) / 255.0
         )
+    }
+}
+
+/// A local page file that names a page of a template Clutch ships (`template:neon/live/index.html`),
+/// so setups keep working on other computers and pages update with Clutch.
+pub const TEMPLATE_PREFIX: &str = "template:";
+
+static TEMPLATE_ROOT: OnceLock<PathBuf> = OnceLock::new();
+
+/// Where the shipped templates are on this computer (set once, by the app).
+pub fn set_template_root(root: PathBuf) {
+    let _ = TEMPLATE_ROOT.set(root);
+}
+
+/// The shipped templates folder, once the app has set it.
+pub fn template_root() -> Option<&'static Path> {
+    TEMPLATE_ROOT.get().map(PathBuf::as_path)
+}
+
+/// The file a browser source's `file` setting means: a `template:` reference resolved to the
+/// shipped templates folder, else the path as written (trimmed).
+pub fn resolve(file: &str) -> PathBuf {
+    let file = file.trim();
+    match (file.strip_prefix(TEMPLATE_PREFIX), TEMPLATE_ROOT.get()) {
+        (Some(rest), Some(root)) => root.join(rest.trim_start_matches(['/', '\\'])),
+        _ => PathBuf::from(file),
     }
 }
 

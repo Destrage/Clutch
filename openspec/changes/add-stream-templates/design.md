@@ -36,12 +36,12 @@ template's ease (Neon: Spring, Clean: Smooth, Frost: Smooth with a curved path).
 scene give the shape morphs.
 
 ## Building scenes
-`presets::add_template(project, canvas, template, orientation, place)`:
+`templates::add(project, canvases, template, options, values)`:
 1. Creates missing variables.
 2. Creates one browser source per page (a `template:` folder reference resolved at load, so a
    Clutch update updates the pages), with fields bound to the variables.
 3. Builds the four scenes, placing the user's sources (or none) in the spots.
-4. Sets the canvas transition and item animations.
+4. Sets the setup's transition (one for every canvas) and the item animations.
 5. Optionally adds the starter macros, switched off.
 All in one command batch, so adding a template is one undo step. "Both" runs it for each
 canvas and links the vertical canvas's scene switching to the main one.

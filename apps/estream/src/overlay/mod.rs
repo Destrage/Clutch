@@ -4,7 +4,7 @@
 //! WebSocket.
 //!
 //! Routes (all with `?t=<token>`): `/alerts`, `/chat` and `/soundboard` (the pages),
-//! `/asset/<id>` (a registered file), `/ws?source=<id>` (JSON messages: `config` on connect and
+//! `/asset/<id>` (a registered file), `/templates/<path>` (the shipped templates' files, no token), `/ws?source=<id>` (JSON messages: `config` on connect and
 //! when it changes, then `alert`s, the kept chat lines and new ones, or soundboard effects).
 
 pub mod alerts;
@@ -417,6 +417,17 @@ fn handle(mut stream: TcpStream, shared: &Shared, token: &str) -> std::io::Resul
     }
     if let Some(rest) = req.path.strip_prefix("/p/") {
         return serve_local_page(&mut stream, &req, rest, token);
+    }
+    // The shipped templates' shared files (fonts, styles, scripts): nothing private.
+    if let Some(rest) = req.path.strip_prefix("/templates/") {
+        let file = estream_capture::media::page_fields::template_root()
+            .and_then(|root| page_file(&root.join("x"), rest));
+        return match file {
+            Some(file) if file.is_file() => {
+                serve_file(&mut stream, &file, req.headers.get("range"))
+            }
+            _ => respond(&mut stream, "404 Not Found", "text/plain", b"not found"),
+        };
     }
     if !req.query.get("t").is_some_and(|t| same(t, token)) {
         return respond(&mut stream, "403 Forbidden", "text/plain", b"forbidden");
