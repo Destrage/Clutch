@@ -550,3 +550,85 @@ fn soundboard_hotkeys_and_steps_play_pads() {
     s.runner.run(&mut s.host, macro_id, now);
     assert_eq!(s.host.pads, [id.to_string(), "stop".to_owned()]);
 }
+
+#[test]
+fn countdown_and_variable_triggers_fire_and_steps_set_variables() {
+    use estream_project::{Countdown, VarValue, Variable};
+    let mut s = setup();
+    for v in [
+        Variable::new("game", VarValue::Text("PUBG".into())),
+        Variable::new("round", VarValue::Number(1.0)),
+        Variable::new("brb", VarValue::Countdown(Countdown::ending_at(99))),
+    ] {
+        s.host
+            .engine
+            .execute(Command::AddVariable {
+                variable: v,
+                index: usize::MAX,
+            })
+            .unwrap();
+    }
+    s.set(vec![
+        mac(
+            "Go live",
+            vec![Trigger::CountdownFinished {
+                key: "start".into(),
+            }],
+            vec![
+                Step::SetVariable {
+                    key: "game".into(),
+                    value: "Apex".into(),
+                },
+                Step::SetVariable {
+                    key: "round".into(),
+                    value: "2".into(),
+                },
+                Step::StopCountdown { key: "brb".into() },
+                Step::Action { id: "done".into() },
+            ],
+        ),
+        mac(
+            "Game changed",
+            vec![Trigger::VariableChanged { key: "game".into() }],
+            vec![Step::Action { id: "game".into() }],
+        ),
+    ]);
+    s.tick(0);
+    s.runner.countdown_finished("other", s.t0);
+    s.tick(1);
+    assert!(s.host.actions.is_empty());
+    s.runner.countdown_finished("start", s.t0);
+    s.tick(2);
+    assert_eq!(s.host.actions, ["done"]);
+    let p = s.host.engine.snapshot();
+    let value = |n: &str| {
+        estream_project::variables::named(&p.variables, n)
+            .unwrap()
+            .value
+            .clone()
+    };
+    assert_eq!(value("game"), VarValue::Text("Apex".into()));
+    // Typed text is read as the variable's type.
+    assert_eq!(value("round"), VarValue::Number(2.0));
+    assert_eq!(value("brb"), VarValue::Countdown(Countdown::default()));
+    s.runner.variable_changed("game", s.t0);
+    s.tick(3);
+    assert_eq!(s.host.actions, ["done", "game"]);
+}
+
+#[test]
+fn set_variable_says_what_fits() {
+    use estream_project::{VarValue, Variable};
+    let s = setup();
+    s.host
+        .engine
+        .execute(Command::AddVariable {
+            variable: Variable::new("score", VarValue::Number(0.0)),
+            index: 0,
+        })
+        .unwrap();
+    let p = s.host.engine.snapshot();
+    let err = Command::set_variable(&p, "score", &serde_json::json!("high")).unwrap_err();
+    assert_eq!(err, "“score” takes a number");
+    assert!(Command::set_variable(&p, "nope", &serde_json::json!(1)).is_err());
+}

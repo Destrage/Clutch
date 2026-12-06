@@ -271,6 +271,91 @@ const TOOLS: &[Tool] = &[
         read_only: false,
         destructive: true,
     },
+    Tool {
+        name: "list_variables",
+        title: "List variables",
+        description: "The open setup's stream variables (tonight's game, a logo, countdowns…): \
+            name, type, value, and each countdown's time left. Sources bound to a variable show \
+            its value; text sources can also show {name}.",
+        params: none,
+        read_only: true,
+        destructive: false,
+    },
+    Tool {
+        name: "set_variable",
+        title: "Set variable",
+        description: "Sets a stream variable (e.g. game = Apex Legends). Every source bound to it \
+            updates at once, on every canvas. The value is read as the variable's type.",
+        params: || {
+            (
+                json!({
+                    "name": { "type": "string", "description": "e.g. game" },
+                    "value": { "description": "Text, a number, true/false, a color like #ff8800, a file path, one of a choice's options, or a list of lines." },
+                }),
+                &["name", "value"],
+            )
+        },
+        read_only: false,
+        destructive: false,
+    },
+    Tool {
+        name: "create_variable",
+        title: "Create variable",
+        description: "Creates a stream variable in the open setup, for sources to be bound to.",
+        params: || {
+            (
+                json!({
+                    "name": { "type": "string" },
+                    "type": { "type": "string", "enum": ["text", "number", "toggle", "color", "file", "choice", "list", "countdown"] },
+                    "value": { "description": "Starting value (empty when not given)." },
+                    "options": { "type": "array", "items": { "type": "string" }, "description": "A choice's options." },
+                    "shared": { "type": "boolean", "description": "Keep it the same in every setup." },
+                }),
+                &["name", "type"],
+            )
+        },
+        read_only: false,
+        destructive: false,
+    },
+    Tool {
+        name: "start_countdown",
+        title: "Start countdown",
+        description: "Starts a countdown variable for some minutes, or to a local clock time. \
+            Everything showing it, on every canvas, shows the same time left.",
+        params: || {
+            (
+                json!({
+                    "name": { "type": "string", "description": "The countdown's name, e.g. start or brb." },
+                    "minutes": { "type": "number", "description": "Minutes to count down (5 when neither is given)." },
+                    "until": { "type": "string", "description": "A local time to count to, 24-hour, e.g. 21:00." },
+                }),
+                &["name"],
+            )
+        },
+        read_only: false,
+        destructive: false,
+    },
+    Tool {
+        name: "stop_countdown",
+        title: "Stop countdown",
+        description: "Stops a countdown variable.",
+        params: || (json!({ "name": { "type": "string" } }), &["name"]),
+        read_only: false,
+        destructive: false,
+    },
+    Tool {
+        name: "reload_browser_source",
+        title: "Reload web page",
+        description: "Reloads a web page (browser) source, e.g. after its files changed.",
+        params: || {
+            (
+                json!({ "source": { "type": "string", "description": "Name of a browser source." } }),
+                &["source"],
+            )
+        },
+        read_only: false,
+        destructive: false,
+    },
 ];
 
 /// The `tools/list` entries.
@@ -865,6 +950,48 @@ pub fn call(studio: &mut dyn Studio, name: &str, args: &Value, allow_outputs: bo
         "start_streaming" | "stop_streaming" if !allow_outputs => Err(ALLOW_OUTPUTS_HINT.into()),
         "start_streaming" => set_output(studio, Output::Stream, true, "The stream"),
         "stop_streaming" => set_output(studio, Output::Stream, false, "The stream"),
+        "list_variables" => Ok(crate::variables::list(&engine(studio)?.snapshot())),
+        "set_variable" => crate::variables::set(
+            studio,
+            arg_str(args, "name")?,
+            args.get("value").unwrap_or(&Value::Null),
+        )
+        .and_then(ok),
+        "create_variable" => {
+            let options: Vec<String> = args
+                .get("options")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            crate::variables::create(
+                studio,
+                arg_str(args, "name")?,
+                arg_str(args, "type")?,
+                args.get("value"),
+                &options,
+                args.get("shared").and_then(Value::as_bool).unwrap_or(false),
+            )
+            .and_then(ok)
+        }
+        "start_countdown" => {
+            let minutes = args.get("minutes").and_then(Value::as_f64);
+            crate::variables::start(
+                studio,
+                arg_str(args, "name")?,
+                minutes,
+                opt_str(args, "until"),
+            )
+            .and_then(ok)
+        }
+        "stop_countdown" => crate::variables::stop(studio, arg_str(args, "name")?).and_then(ok),
+        "reload_browser_source" => {
+            crate::variables::reload(studio, arg_str(args, "source")?).and_then(ok)
+        }
         other => Err(format!("Clutch has no tool named “{other}”")),
     }
 }

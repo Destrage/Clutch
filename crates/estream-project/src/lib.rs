@@ -9,6 +9,7 @@ pub mod model;
 pub mod persist;
 pub mod soundboard;
 pub mod transition;
+pub mod variables;
 
 pub use animation::{AnimationKind, Ease, ItemAnimation, ItemAnimations, MoveSettings};
 pub use automation::shared::SharedMacros;
@@ -26,3 +27,4 @@ pub use soundboard::{
     Again, Hear, Pad, PadAnimation, PadPage, PadSound, PadVisual, Place, Soundboard,
 };
 pub use transition::{Direction, Transition, TransitionKind};
+pub use variables::{Countdown, FileFilter, VarKind, VarValue, Variable};

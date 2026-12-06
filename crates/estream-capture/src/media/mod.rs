@@ -2,7 +2,9 @@
 
 pub mod browser;
 pub mod image;
+pub mod page_fields;
 pub mod text;
+pub mod text_vars;
 pub mod upload;
 
 use estream_engine::SourceRegistry;

@@ -241,6 +241,8 @@ export component TopBar inherits Rectangle {
     callback open-automation();
     callback open-soundboard();
     in property <bool> soundboard-open;
+    callback open-variables();
+    in property <bool> variables-open;
     callback open-clips();
     in property <string> stream-time;
     callback open-palette();
@@ -417,6 +419,15 @@ export component TopBar inherits Rectangle {
                 toggled: root.soundboard-open;
                 tooltip: "Reactions";
                 clicked => { root.open-soundboard(); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                icon: Icons.braces;
+                toggled: root.variables-open;
+                tooltip: "Variables: values your scenes show";
+                clicked => { root.open-variables(); }
             }
         }
         VerticalLayout {

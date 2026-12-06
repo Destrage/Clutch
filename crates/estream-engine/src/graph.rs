@@ -253,7 +253,7 @@ impl RenderGraph {
             .extend(helpers.iter().map(|(s, canvas)| AudioNode {
                 source: s.id,
                 kind: s.kind.clone(),
-                settings: runtime_settings(s),
+                settings: runtime_settings(s, &project.variables),
                 config: s.audio.clone(),
                 canvases: vec![*canvas],
             }));
@@ -265,7 +265,7 @@ impl RenderGraph {
                 .iter()
                 .chain(helpers.iter().map(|(s, _)| s))
                 .map(|s| SourceDef {
-                    settings: runtime_settings(s),
+                    settings: runtime_settings(s, &project.variables),
                     ..s.clone()
                 })
                 .collect(),
@@ -382,7 +382,7 @@ fn audio_graph(project: &Project, view: &ViewState, now: Timestamp) -> AudioGrap
             .map(|(s, canvases)| AudioNode {
                 source: s.id,
                 kind: s.kind.clone(),
-                settings: runtime_settings(s),
+                settings: runtime_settings(s, &project.variables),
                 config: s.audio.clone(),
                 canvases,
             })
@@ -392,13 +392,14 @@ fn audio_graph(project: &Project, view: &ViewState, now: Timestamp) -> AudioGrap
     }
 }
 
-/// Settings handed to source factories: the stored settings plus `_source_id`, so a source's
-/// video and audio sides can find each other (e.g. a shared media player). Never saved.
-pub fn runtime_settings(def: &SourceDef) -> serde_json::Value {
-    let mut settings = match &def.settings {
-        serde_json::Value::Object(_) => def.settings.clone(),
-        _ => serde_json::json!({}),
-    };
+/// Settings handed to source factories: the stored settings with bound keys replaced by their
+/// variables' values, plus `_source_id`, so a source's video and audio sides can find each
+/// other (e.g. a shared media player). Never saved.
+pub fn runtime_settings(
+    def: &SourceDef,
+    variables: &[estream_project::Variable],
+) -> serde_json::Value {
+    let mut settings = estream_project::variables::resolve(&def.settings, &def.bindings, variables);
     settings["_source_id"] = serde_json::Value::from(def.id.to_string());
     settings
 }
@@ -541,6 +542,33 @@ fn choreograph(from: &[FlatItem], to: &[FlatItem], t: &ActiveTransition) -> Chor
 mod tests {
     use super::*;
     use glam::Vec2;
+
+    #[test]
+    fn sources_get_bound_settings() {
+        use estream_project::{VarValue, Variable};
+        let mut p = Project::new_default(1920, 1080, Rational::fps(60));
+        let color = Variable::new(
+            "accent",
+            VarValue::Color(estream_core::Rgba8::new(255, 0, 0, 255)),
+        );
+        let mut src = SourceDef::new(
+            "S",
+            "color",
+            serde_json::json!({ "color": { "r": 0, "g": 0, "b": 0, "a": 255 }, "width": 10 }),
+        );
+        src.bindings.insert("color".into(), color.id);
+        p.sources.push(src);
+        p.variables.push(color);
+        let g = RenderGraph::build(&p, 1);
+        let s = &g.sources[0].settings;
+        assert_eq!(
+            s["color"],
+            serde_json::json!({ "r": 255, "g": 0, "b": 0, "a": 255 })
+        );
+        assert_eq!(s["width"], 10);
+        // What's stored stays the setting's own value.
+        assert_eq!(p.sources[0].settings["color"]["r"], 0);
+    }
 
     #[test]
     fn groups_compose_transforms_and_opacity() {

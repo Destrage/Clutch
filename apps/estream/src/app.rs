@@ -11,7 +11,7 @@ use crate::ui::{
     AppWindow, AudioInspect, CanvasBox, CanvasForm, CanvasSize, CanvasTab, ColorPicking,
     DestCanvas, DestinationRow, FilterParamRow, FilterRow, GradientStopRow, Guide, Inspect,
     InspectorFolds, LayerRow, LiveRow, MediaInspect, MixerStrip, ObsImportForm, PaletteEntry,
-    Platform, Preset, PropRow, SceneRow, SettingsForm, SetupLine, SourceType, Theme,
+    Platform, Preset, PropRow, SceneRow, SettingsForm, SetupLine, SourceType, Theme, VarRow,
     VideoFilterRow,
 };
 use estream_core::{BlendMode, BoundsMode, CanvasId, ItemId, Rational, Rgba8, SceneId, SourceId};
@@ -37,6 +37,7 @@ use std::time::{Duration, Instant};
 mod mask_ui;
 mod motion_ui;
 mod shared_macros;
+mod shared_variables;
 mod soundboard_ui;
 
 pub type Shared = Rc<RefCell<App>>;
@@ -99,6 +100,15 @@ pub struct App {
     /// the Start buttons, and a click whose press and release straddled that was lost.
     live_model: Rc<VecModel<LiveRow>>,
     live_active_model: Rc<VecModel<LiveRow>>,
+    /// The Variables panel's rows, and edits waiting for Apply (as typed or picked).
+    var_model: Rc<VecModel<VarRow>>,
+    var_pending: std::collections::BTreeMap<estream_core::VariableId, serde_json::Value>,
+    /// Browser sources: on air or not, and their frame rate cap off air.
+    page_air: HashMap<SourceId, PageAir>,
+    /// Countdowns whose end has fired "Countdown ends" (variable, end).
+    countdowns_done: std::collections::HashSet<(estream_core::VariableId, i64)>,
+    /// Sound analysis for pages that ask for it: (source or canvas mix, canvas, bands).
+    page_audio: HashMap<SourceId, (PageAudioKey, crate::overlay::audio::Analysis)>,
     meter_holds: HashMap<SourceId, [(f32, Instant); 2]>,
     mixer_at: Instant,
     /// Programs Desktop Audio carries twice (left out, also carried), checked once a second.
@@ -199,6 +209,7 @@ pub struct App {
     board_ui: soundboard_ui::BoardUi,
     /// Macros shared by every setup, as last read or written.
     macros_shared: shared_macros::SharedMacrosState,
+    vars_shared: shared_variables::SharedVariablesState,
     /// The Automation dialog's lists, kept across refreshes (see [`AutoModels`]).
     auto_models: AutoModels,
     /// The settings form's lists, kept across refreshes (see [`FormModels`]).
@@ -774,6 +785,8 @@ enum PickerTarget {
     FillStop(ItemId, i32),
     /// An edge effect's color on the selected item: `border`, `glow` or `shadow`.
     Mask(ItemId, String),
+    /// A color variable in the Variables panel (held until Apply).
+    Variable(estream_core::VariableId),
 }
 
 /// How long the eyedropper waits for a click before giving up.
@@ -966,6 +979,18 @@ fn hex(c: Rgba8) -> String {
 }
 
 /// Updates a model in place, touching only rows that changed.
+/// What a page's sound analysis listens to: a source (or the canvas mix), the canvas, bands.
+type PageAudioKey = (Option<SourceId>, CanvasId, usize);
+
+/// A browser source's on-air state, for its page.
+struct PageAir {
+    on: bool,
+    /// When it went off air (and isn't previewed), for the slow-down grace period.
+    off_since: Option<Instant>,
+    /// Its frame rate is capped.
+    capped: bool,
+}
+
 fn sync_model<T: Clone + PartialEq + 'static>(model: &VecModel<T>, rows: Vec<T>) {
     if model.row_count() != rows.len() {
         model.set_vec(rows);
@@ -1161,6 +1186,11 @@ impl App {
             selected_source: None,
             mixer_model: Rc::new(VecModel::default()),
             live_model: Rc::new(VecModel::default()),
+            var_model: Rc::new(VecModel::default()),
+            var_pending: Default::default(),
+            page_air: HashMap::new(),
+            countdowns_done: Default::default(),
+            page_audio: HashMap::new(),
             live_active_model: Rc::new(VecModel::default()),
             meter_holds: HashMap::new(),
             mixer_at: Instant::now(),
@@ -1222,6 +1252,7 @@ impl App {
             board: Default::default(),
             board_ui: Default::default(),
             macros_shared: Default::default(),
+            vars_shared: Default::default(),
             auto_models: AutoModels::default(),
             form_models: FormModels::default(),
             zoom: Default::default(),
@@ -1314,6 +1345,13 @@ impl App {
         window.set_mixer_strips(ModelRc::from(app.mixer_model.clone()));
         window.set_live_rows(ModelRc::from(app.live_model.clone()));
         window.set_live_active_rows(ModelRc::from(app.live_active_model.clone()));
+        window.set_var_rows(ModelRc::from(app.var_model.clone()));
+        window.set_var_kinds(ModelRc::new(VecModel::from(
+            crate::variables_ui::kind_labels()
+                .into_iter()
+                .map(SharedString::from)
+                .collect::<Vec<_>>(),
+        )));
         Rc::new(RefCell::new(app))
     }
 
@@ -1680,19 +1718,29 @@ impl App {
     /// Keeps each Alerts and Chat overlay source's page settings current and plays Test presses
     /// (a few times a second).
     fn tick_overlays(&mut self) {
+        self.handle_page_requests();
         if self.overlay_synced.elapsed() < Duration::from_millis(250) {
             return;
         }
         self.overlay_synced = Instant::now();
+        self.check_countdowns();
+        if self.window().is_some_and(|w| w.get_variables_open()) {
+            self.sync_variables(false);
+        }
+        let (title, category) = self.setup_title_category();
         let (Some(server), Some(engine)) = (&self.overlay, &self.engine) else {
             return;
         };
         use crate::overlay::alerts;
         let snapshot = engine.snapshot();
+        let resolved = |def: &estream_project::SourceDef| {
+            estream_project::variables::resolve(&def.settings, &def.bindings, &snapshot.variables)
+        };
         let mut keep = Vec::new();
         for def in snapshot.sources.iter().filter(|d| d.kind == alerts::KIND) {
             let id = def.id.to_string();
-            server.set_config(&id, alerts::config(&def.settings, server));
+            let settings = resolved(def);
+            server.set_config(&id, alerts::config(&settings, server));
             let presses = alerts::test_presses(&def.settings);
             let counts: Vec<i64> = presses.iter().map(|(_, n)| *n).collect();
             if let Some(seen) = self.alert_tests.get(&def.id) {
@@ -1714,12 +1762,251 @@ impl App {
         self.chat_overlays.clear();
         for def in snapshot.sources.iter().filter(|d| d.kind == chat::KIND) {
             let id = def.id.to_string();
-            server.set_config(&id, chat::config(&def.settings));
-            self.chat_overlays.push((id.clone(), def.settings.clone()));
+            let settings = resolved(def);
+            server.set_config(&id, chat::config(&settings));
+            self.chat_overlays.push((id.clone(), settings));
             keep.push(id);
         }
+        // Alerts and Chat overlays need the live chat; local pages don't.
         self.has_overlays = !keep.is_empty();
+        // Text sources' placeholders ({game}, {uptime}, {time}…).
+        let now = crate::variables_ui::now_ms();
+        estream_capture::media::text_vars::set(estream_capture::media::text_vars::Vars {
+            variables: snapshot.variables.clone(),
+            title: title.clone(),
+            category: category.clone(),
+            stream_started_ms: self
+                .stream
+                .as_ref()
+                .map(|s| (now - s.elapsed().as_millis() as i64) / 1000 * 1000),
+            time: chrono::Local::now().format("%-I:%M %p").to_string(),
+        });
+        // Every variable, for pages: the setup's own, then the built-in title and category.
+        let mut vars = estream_project::variables::to_page(&snapshot.variables);
+        vars.insert("title".into(), title.into());
+        vars.insert("category".into(), category.into());
+        server.set_variables(&serde_json::Value::Object(vars));
+        // Browser sources: where they're on air (pages are told, and slow down off air), and
+        // the field values of local pages that list fields.
+        use crate::overlay::live;
+        use estream_capture::media::{browser, page_fields};
+        let grace = Duration::from_millis(u64::from(snapshot.transition.duration_ms) + 500);
+        let preview = self.preview_scene;
+        let mut pages = Vec::new();
+        let mut listening = Vec::new();
+        for def in snapshot.sources.iter().filter(|d| d.kind == "browser") {
+            let id = def.id.to_string();
+            let settings = resolved(def);
+            pages.push(id.clone());
+            let canvases = live::on_air(&snapshot, def.id);
+            server.set_state(Some(&id), "air", &live::air_message(&snapshot, &canvases));
+            let on = !canvases.is_empty();
+            let previewed = preview.is_some_and(|s| live::scene_shows(&snapshot, s, def.id));
+            let air = self.page_air.entry(def.id).or_insert(PageAir {
+                on,
+                off_since: None,
+                capped: false,
+            });
+            if on
+                && !air.on
+                && settings
+                    .get("reload_on_show")
+                    .and_then(serde_json::Value::as_bool)
+                    == Some(true)
+            {
+                browser::reload(&id);
+            }
+            air.on = on;
+            let cap = if on || previewed || !browser::slows_off_air(&settings) {
+                air.off_since = None;
+                false
+            } else {
+                air.off_since.get_or_insert_with(Instant::now).elapsed() >= grace
+            };
+            if cap != air.capped {
+                browser::set_rate_cap(&id, cap.then_some(1));
+                air.capped = cap;
+            }
+            let file = settings.get("file").and_then(serde_json::Value::as_str);
+            let Some(file) = file.map(str::trim).filter(|f| !f.is_empty()) else {
+                continue;
+            };
+            if let Some(Ok(m)) = page_fields::load(std::path::Path::new(file)) {
+                server.set_config(
+                    &id,
+                    m.values(&settings, &snapshot.variables, &|p| server.asset_url(p)),
+                );
+                // Sound analysis, only while a page that asks for it is open.
+                if let Some(ask) = &m.audio
+                    && server.has_page(&id)
+                {
+                    let canvas = match &ask.canvas {
+                        Some(name) => snapshot.canvases.iter().find(|c| c.name == *name),
+                        None => snapshot.canvases.first(),
+                    };
+                    let source = match &ask.source {
+                        Some(name) => snapshot
+                            .sources
+                            .iter()
+                            .find(|s| s.name == *name)
+                            .map(|s| Some(s.id)),
+                        None => Some(None),
+                    };
+                    if let (Some(canvas), Some(source)) = (canvas, source) {
+                        let key = (source, canvas.id, ask.band_count());
+                        if self.page_audio.get(&def.id).map(|(k, _)| k) != Some(&key) {
+                            self.page_audio.remove(&def.id);
+                            match crate::overlay::audio::start(
+                                source,
+                                key.2,
+                                id.clone(),
+                                server.sender(),
+                            ) {
+                                Ok((sink, analysis)) => {
+                                    engine.add_track_sink(canvas.id, sink);
+                                    self.page_audio.insert(def.id, (key, analysis));
+                                }
+                                Err(e) => {
+                                    tracing::warn!(error = %e, "page sound analysis didn't start")
+                                }
+                            }
+                        }
+                        listening.push(def.id);
+                    }
+                }
+                keep.push(id);
+            }
+        }
+        self.page_audio.retain(|id, _| listening.contains(id));
+        self.page_air
+            .retain(|id, _| pages.contains(&id.to_string()));
+        // Streaming and recording, for uptime.
+        let now = crate::variables_ui::now_ms();
+        // Whole seconds, so the message only changes when an output starts or stops.
+        let since = |elapsed: Duration| (now - elapsed.as_millis() as i64 + 500) / 1000 * 1000;
+        let outputs = serde_json::json!({
+            "streaming": self.stream.is_some(),
+            "started_at_ms": self.stream.as_ref().map(|s| since(s.elapsed())),
+            "recording": self.recording.is_some(),
+            "recording_started_at_ms": self.recording.as_ref().map(|r| since(r.elapsed())),
+        });
+        server.set_state(None, "outputs", &outputs);
+        crate::overlay::retain_pages(&pages);
+        server.retain_states(&pages);
         server.retain_sources(&keep);
+    }
+
+    /// Variables pages set with `Clutch.set`, when their source lets them; refused ones are
+    /// answered with an `error` message.
+    fn handle_page_requests(&mut self) {
+        let (Some(server), Some(engine)) = (&self.overlay, &self.engine) else {
+            return;
+        };
+        let requests = server.take_requests();
+        if requests.is_empty() {
+            return;
+        }
+        let mut changed = false;
+        for (source, msg) in requests {
+            let snapshot = engine.snapshot();
+            let allowed = snapshot
+                .sources
+                .iter()
+                .find(|s| s.id.to_string() == source)
+                .is_some_and(|s| {
+                    s.kind == "browser"
+                        && s.settings
+                            .get("page_sets")
+                            .and_then(serde_json::Value::as_bool)
+                            == Some(true)
+                });
+            let name = msg
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default();
+            let value = msg.get("value").cloned().unwrap_or_default();
+            let result = if allowed {
+                Command::set_variable(&snapshot, name, &value)
+                    .and_then(|c| engine.execute(c).map_err(|e| e.to_string()))
+                    .map(|_| ())
+            } else {
+                Err("this page isn't allowed to change variables: turn on \"Page can change variables\" on its source".into())
+            };
+            match result {
+                Ok(()) => changed = true,
+                Err(e) => {
+                    let reply = serde_json::json!({ "type": "error", "error": { "name": name, "message": e } });
+                    server.send(Some(&source), &reply.to_string());
+                }
+            }
+        }
+        if changed {
+            self.dirty = true;
+            self.overlay_synced = Instant::now() - Duration::from_secs(1);
+        }
+    }
+
+    /// Scene changes and stream info edits reach pages at once: scene changes as a
+    /// `transition` message, and the next overlay sync runs now (on air, info).
+    fn tell_pages(&mut self, changes: &[estream_engine::Change]) {
+        use estream_engine::Change;
+        let scene_changed = changes.iter().find_map(|c| match c {
+            Change::ActiveSceneChanged { scene, .. } => Some(*scene),
+            _ => None,
+        });
+        let vars_changed = changes
+            .iter()
+            .any(|c| matches!(c, Change::VariablesChanged { .. }));
+        // Macros waiting for a variable to change.
+        let values: Vec<estream_core::VariableId> = changes
+            .iter()
+            .filter_map(|c| match c {
+                Change::VariablesChanged { ids, values: true } => Some(ids.iter().copied()),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        if !values.is_empty()
+            && let Some(engine) = &self.engine
+            && let Some(mut runner) = self.runner.take()
+        {
+            let snapshot = engine.snapshot();
+            for id in values {
+                if let Some(v) = estream_project::variables::by_id(&snapshot.variables, id) {
+                    runner.variable_changed(&v.name, Instant::now());
+                }
+            }
+            self.runner = Some(runner);
+        }
+        if scene_changed.is_none() && !vars_changed {
+            return;
+        }
+        self.overlay_synced = Instant::now() - Duration::from_secs(1);
+        let (Some(scene), Some(server), Some(engine)) =
+            (scene_changed, &self.overlay, &self.engine)
+        else {
+            return;
+        };
+        let snapshot = engine.snapshot();
+        let t = &snapshot.transition;
+        let point_ms = match &t.kind {
+            estream_project::TransitionKind::Stinger { point_ms, .. } => *point_ms,
+            estream_project::TransitionKind::Cut => 0,
+            _ => t.duration_ms / 2,
+        };
+        let name = scene
+            .and_then(|s| snapshot.scenes.iter().find(|x| x.id == s))
+            .map(|s| s.name.clone());
+        let msg = serde_json::json!({
+            "type": "transition",
+            "transition": {
+                "to_scene": name,
+                "kind": t.kind.label(),
+                "duration_ms": t.duration_ms,
+                "point_ms": point_ms,
+            },
+        });
+        server.send(None, &msg.to_string());
     }
 
     /// Plays the sound chosen for `kind` on the monitoring device, or Clutch's built-in one when
@@ -2823,7 +3110,7 @@ impl App {
             "close" => self.obs_import = None,
             "import" => self.run_obs_import(),
             "file" => {
-                let Some(path) = rfd::FileDialog::new()
+                let Some(path) = crate::file_dialog::new()
                     .set_title("Choose an OBS scene collection")
                     .add_filter("Scene collection", &["json"])
                     .pick_file()
@@ -3188,6 +3475,7 @@ impl App {
     fn start(&mut self, project: Project) {
         let project = self.with_shared_reactions(project);
         let project = self.with_shared_macros(project);
+        let project = self.with_shared_variables(project);
         let mut registry = estream_engine::SourceRegistry::with_builtins();
         estream_capture::register_all(&mut registry);
         estream_media::media_source::register(&mut registry);
@@ -3200,6 +3488,7 @@ impl App {
         estream_media::music_source::register(&mut registry);
         // Overlay pages need the server's address before their sources are created.
         self.start_overlay_server();
+        estream_capture::media::browser::set_server(crate::overlay::serve_page);
         registry.register(crate::overlay::alerts::source_type());
         registry.register(crate::overlay::chat::source_type());
         registry.register(crate::overlay::soundboard::source_type());
@@ -3473,9 +3762,10 @@ impl App {
         {
             for event in events {
                 match event {
-                    Event::Changed { .. } => {
+                    Event::Changed { changes, .. } => {
                         self.dirty = true;
                         changed = true;
+                        self.tell_pages(&changes);
                     }
                     Event::Saved { .. } => {
                         self.dirty = false;
@@ -3530,6 +3820,7 @@ impl App {
         self.tick_soundboard();
         self.tick_automation();
         self.tick_shared_macros();
+        self.tick_shared_variables();
         if self.health_at.elapsed() >= Duration::from_secs(1) {
             self.health_at = Instant::now();
             self.sample_health();
@@ -4305,6 +4596,548 @@ impl App {
         fill_fields(&mut inspect, &item.fill, self.fill_stop);
         motion_ui::animation_fields(&mut inspect, &item.animations);
         (selection_box, inspect)
+    }
+
+    // ------------------------------------------------------------ variables
+
+    /// The Variables panel's rows: the setup's variables (edits waiting for Apply shown), then
+    /// the built-in ones. `reset` rebuilds every row, so fields drop text typed into them.
+    fn sync_variables(&mut self, reset: bool) {
+        let Some(w) = self.window() else { return };
+        let Some(engine) = &self.engine else {
+            self.var_model.set_vec(Vec::new());
+            return;
+        };
+        use estream_project::VarValue;
+        let snapshot = engine.snapshot();
+        let now = crate::variables_ui::now_ms();
+        self.var_pending
+            .retain(|id, _| snapshot.variables.iter().any(|v| v.id == *id));
+        let mut rows: Vec<VarRow> = snapshot
+            .variables
+            .iter()
+            .map(|v| {
+                let pending = self.var_pending.get(&v.id);
+                // What the editor shows: the edit waiting for Apply, else the value.
+                let shown = pending
+                    .and_then(|p| VarValue::from_json(v.kind(), p))
+                    .unwrap_or_else(|| v.value.clone());
+                let text = match pending {
+                    Some(serde_json::Value::String(s)) => s.clone(),
+                    _ => crate::variables_ui::edit_text(&shown, now),
+                };
+                let options: Vec<SharedString> =
+                    v.options.iter().map(|o| o.as_str().into()).collect();
+                let current = match &shown {
+                    VarValue::Choice(c) => c.clone(),
+                    _ => String::new(),
+                };
+                VarRow {
+                    id: v.id.to_string().into(),
+                    name: v.name.as_str().into(),
+                    kind: crate::variables_ui::kind_index(v.kind()),
+                    text: text.into(),
+                    on: matches!(shown, VarValue::Toggle(true)),
+                    color: match &shown {
+                        VarValue::Color(c) => to_color(*c),
+                        _ => slint::Color::default(),
+                    },
+                    index: v
+                        .options
+                        .iter()
+                        .position(|o| *o == current)
+                        .map_or(-1, |i| i as i32),
+                    options: ModelRc::new(VecModel::from(options)),
+                    options_text: v.options.join("\n").into(),
+                    running: matches!(&v.value, VarValue::Countdown(c) if c.running()),
+                    pending: pending.is_some(),
+                    shared: v.shared,
+                    uses: crate::variables_ui::uses(&snapshot, v.id) as i32,
+                    builtin: false,
+                }
+            })
+            .collect();
+        let (title, category) = self.setup_title_category();
+        let uptime = self
+            .stream
+            .as_ref()
+            .map(|s| estream_project::variables::clock(s.elapsed().as_millis() as i64))
+            .unwrap_or_default();
+        let time = chrono::Local::now().format("%-I:%M %p").to_string();
+        for (name, value) in [
+            ("title", title),
+            ("category", category),
+            ("uptime", uptime),
+            ("time", time),
+        ] {
+            rows.push(VarRow {
+                name: name.into(),
+                text: value.into(),
+                builtin: true,
+                ..Default::default()
+            });
+        }
+        w.set_var_pending(self.var_pending.len() as i32);
+        if reset {
+            self.var_model.set_vec(rows);
+        } else {
+            sync_model(&self.var_model, rows);
+        }
+    }
+
+    /// The open setup's saved stream title and game category (Kick's, else Twitch's, else
+    /// YouTube's title), for the built-in variables.
+    fn setup_title_category(&self) -> (String, String) {
+        let setup = self.collection_name();
+        let own: Vec<_> = self
+            .settings
+            .destinations
+            .iter()
+            .map(|d| d.own_details(&setup))
+            .collect();
+        let first = |values: Vec<&String>| {
+            values
+                .into_iter()
+                .map(|s| s.trim())
+                .find(|s| !s.is_empty())
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let kick = own.iter().filter_map(|d| d.kick.as_ref());
+        let twitch = own.iter().filter_map(|d| d.twitch.as_ref());
+        let youtube = own.iter().filter_map(|d| d.youtube.as_ref());
+        let title = first(
+            kick.clone()
+                .map(|k| &k.title)
+                .chain(twitch.clone().map(|t| &t.title))
+                .chain(youtube.map(|y| &y.title))
+                .collect(),
+        );
+        let category = first(
+            kick.map(|k| &k.category)
+                .chain(twitch.map(|t| &t.category))
+                .collect(),
+        );
+        (title, category)
+    }
+
+    /// A Variables panel action: `edit`, `choose`, `browse`, `apply`, `revert`, `start`,
+    /// `stop`, `add`, `rename`, `retype`, `options`, `share`, `move` or `remove`.
+    pub fn var_act(&mut self, kind: &str, id: &str, value: &str) {
+        use estream_project::{VarKind, VarValue, Variable};
+        use serde_json::Value;
+        let Some(engine) = &self.engine else { return };
+        let snapshot = engine.snapshot();
+        let var = uuid::Uuid::parse_str(id)
+            .ok()
+            .map(estream_core::VariableId)
+            .and_then(|id| snapshot.variables.iter().find(|v| v.id == id))
+            .cloned();
+        let index = || {
+            var.as_ref()
+                .and_then(|v| snapshot.variables.iter().position(|x| x.id == v.id))
+        };
+        // A variable with changes made by `change`, as one command.
+        let update = |change: &dyn Fn(&mut Variable)| {
+            var.clone().map(|mut v| {
+                change(&mut v);
+                Command::UpdateVariable { variable: v }
+            })
+        };
+        let mut reset = false;
+        let command = match kind {
+            "edit" | "choose" | "browse" => {
+                let Some(v) = &var else { return };
+                let typed = match kind {
+                    "choose" => value
+                        .parse::<usize>()
+                        .ok()
+                        .and_then(|i| v.options.get(i))
+                        .map(|o| Value::String(o.clone())),
+                    "browse" => {
+                        let mut dialog = crate::file_dialog::new().set_title("Choose a file");
+                        let ext = v.filter.extensions();
+                        if !ext.is_empty() {
+                            dialog = dialog.add_filter("Supported files", ext);
+                        }
+                        reset = true;
+                        dialog
+                            .pick_file()
+                            .map(|p| Value::String(p.to_string_lossy().into_owned()))
+                    }
+                    _ if v.kind() == VarKind::Toggle => Some(Value::Bool(value == "true")),
+                    _ => Some(Value::String(value.to_owned())),
+                };
+                let Some(typed) = typed else { return };
+                // Back to the applied value: nothing waits.
+                if VarValue::from_json(v.kind(), &typed).as_ref() == Some(&v.value) {
+                    self.var_pending.remove(&v.id);
+                } else {
+                    self.var_pending.insert(v.id, typed);
+                }
+                self.sync_variables(reset);
+                return;
+            }
+            "apply" => {
+                let mut set = Vec::new();
+                for (id, typed) in &self.var_pending {
+                    let Some(v) = snapshot.variables.iter().find(|v| v.id == *id) else {
+                        continue;
+                    };
+                    match VarValue::from_json(v.kind(), typed).filter(|x| v.accepts(x)) {
+                        Some(x) => set.push((*id, x)),
+                        None => {
+                            self.toast(
+                                format!(
+                                    "“{}” takes {}: nothing was applied",
+                                    v.name,
+                                    v.kind().label().to_lowercase()
+                                ),
+                                true,
+                            );
+                            return;
+                        }
+                    }
+                }
+                self.var_pending.clear();
+                if set.is_empty() {
+                    self.sync_variables(true);
+                    return;
+                }
+                reset = true;
+                Some(Command::SetVariables { set })
+            }
+            "revert" => {
+                self.var_pending.clear();
+                self.sync_variables(true);
+                return;
+            }
+            "start" => {
+                let Some(v) = &var else { return };
+                if let Err(e) = self.start_countdown_now(&v.name, value) {
+                    self.toast(e, true);
+                }
+                self.sync_variables(true);
+                return;
+            }
+            "stop" => var.as_ref().map(|v| Command::SetVariables {
+                set: vec![(v.id, VarValue::Countdown(Default::default()))],
+            }),
+            "add" => {
+                let name = id.trim();
+                if let Err(e) = estream_project::variables::check_name(name) {
+                    self.toast(e, true);
+                    return;
+                }
+                let kind = value
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|i| VarKind::ALL.get(i).copied())
+                    .unwrap_or(VarKind::Text);
+                reset = true;
+                Some(Command::AddVariable {
+                    variable: Variable::new(name, VarValue::empty(kind)),
+                    index: usize::MAX,
+                })
+            }
+            "rename" => update(&|v| v.name = value.trim().to_owned()),
+            "retype" => {
+                let Some(kind) = value
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|i| VarKind::ALL.get(i).copied())
+                else {
+                    return;
+                };
+                if let Some(v) = &var {
+                    self.var_pending.remove(&v.id);
+                }
+                reset = true;
+                update(&|v| {
+                    if v.kind() == kind {
+                        return;
+                    }
+                    // Keep what converts (a number typed as text, a choice as text…).
+                    let old = match &v.value {
+                        VarValue::Countdown(_) => Value::Null,
+                        x => x.to_page(),
+                    };
+                    v.value =
+                        VarValue::from_json(kind, &old).unwrap_or_else(|| VarValue::empty(kind));
+                    if kind == VarKind::Choice {
+                        if let VarValue::Choice(c) = &v.value
+                            && !c.is_empty()
+                            && !v.options.contains(c)
+                        {
+                            v.options.push(c.clone());
+                        }
+                    } else {
+                        v.options.clear();
+                    }
+                })
+            }
+            "options" => {
+                reset = true;
+                update(&|v| {
+                    v.options = value
+                        .lines()
+                        .map(str::trim)
+                        .filter(|l| !l.is_empty())
+                        .map(str::to_owned)
+                        .collect();
+                    v.options.dedup();
+                    if let VarValue::Choice(c) = &v.value
+                        && !v.options.is_empty()
+                        && !v.options.contains(c)
+                    {
+                        v.value = VarValue::Choice(v.options[0].clone());
+                    }
+                })
+            }
+            "share" => update(&|v| v.shared = value == "true"),
+            "move" => {
+                let (Some(v), Some(i)) = (&var, index()) else {
+                    return;
+                };
+                let to = if value.starts_with('-') {
+                    i.saturating_sub(1)
+                } else {
+                    i + 1
+                };
+                reset = true;
+                Some(Command::MoveVariable {
+                    variable: v.id,
+                    index: to,
+                })
+            }
+            "remove" => {
+                reset = true;
+                var.as_ref()
+                    .map(|v| Command::RemoveVariable { variable: v.id })
+            }
+            _ => None,
+        };
+        if let Some(command) = command {
+            self.exec(command);
+        }
+        self.sync_variables(reset);
+    }
+
+    /// The Variables panel's color picker changed the color of variable `id`.
+    fn var_color(&mut self, id: estream_core::VariableId, color: slint::Color) {
+        let c = from_color(color);
+        self.var_pending
+            .insert(id, serde_json::Value::String(hex(c)));
+        self.sync_variables(false);
+    }
+
+    /// Starts countdown `name` for the minutes in `spec`, or to the clock time in it.
+    fn start_countdown_now(&mut self, name: &str, spec: &str) -> Result<(), String> {
+        let engine = self.engine.as_ref().ok_or("no setup is open")?;
+        let snapshot = engine.snapshot();
+        let var = estream_project::variables::named(&snapshot.variables, name.trim())
+            .filter(|v| v.kind() == estream_project::VarKind::Countdown)
+            .ok_or_else(|| format!("There's no countdown “{}”", name.trim()))?;
+        let now = chrono::Local::now();
+        let length = crate::variables_ui::countdown_length(spec, now.naive_local())?;
+        let ends = now.timestamp_millis() + length.num_milliseconds();
+        engine
+            .execute(Command::SetVariables {
+                set: vec![(
+                    var.id,
+                    estream_project::VarValue::Countdown(estream_project::Countdown::ending_at(
+                        ends,
+                    )),
+                )],
+            })
+            .map_err(|e| e.to_string())?;
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Fires "Countdown ends" once for each countdown that has just reached zero (not for
+    /// ones that ended long ago, e.g. in a setup opened later).
+    fn check_countdowns(&mut self) {
+        let Some(engine) = &self.engine else { return };
+        let snapshot = engine.snapshot();
+        let now = crate::variables_ui::now_ms();
+        let mut done = Vec::new();
+        for v in &snapshot.variables {
+            if let estream_project::VarValue::Countdown(estream_project::Countdown {
+                ends_at_ms: Some(end),
+                paused_left_ms: None,
+            }) = &v.value
+                && *end <= now
+                && now - *end < 10_000
+                && self.countdowns_done.insert((v.id, *end))
+            {
+                done.push(v.name.clone());
+            }
+        }
+        if done.is_empty() {
+            return;
+        }
+        if let Some(mut runner) = self.runner.take() {
+            for name in &done {
+                runner.countdown_finished(name, Instant::now());
+            }
+            self.runner = Some(runner);
+        }
+    }
+
+    /// A setting's link button: bind it to the variable `choice` names, make a variable from
+    /// it (`+`), unbind it (`-`), or show the bound variable (`open`).
+    pub fn prop_bind(&mut self, key: &str, choice: &str) {
+        let Some((snapshot, _, _)) = self.canvas_and_scene() else {
+            return;
+        };
+        let Some(def) = self
+            .current_source(&snapshot)
+            .and_then(|id| snapshot.source(id))
+            .cloned()
+        else {
+            return;
+        };
+        let bind = |variable| Command::BindSetting {
+            source: def.id,
+            key: key.to_owned(),
+            variable,
+        };
+        let command = match choice {
+            "open" => {
+                if let Some(w) = self.window() {
+                    w.set_variables_open(true);
+                }
+                self.sync_variables(true);
+                return;
+            }
+            "-" => bind(None),
+            "+" => {
+                let Some(prop) = self.prop(key) else { return };
+                let value = def
+                    .settings
+                    .get(key)
+                    .cloned()
+                    .unwrap_or_else(|| prop.default.clone());
+                // A page input makes the variable it suggests; other settings one named after
+                // their label.
+                let input = page_input(&def, key);
+                let wanted = input
+                    .as_ref()
+                    .and_then(|f| f.suggested().map(str::to_owned))
+                    .unwrap_or_else(|| prop.label.clone());
+                let name = crate::variables_ui::free_name(&snapshot, &wanted);
+                let mut variable = match &input {
+                    Some(f) => f.new_variable(&name),
+                    None => crate::variables_ui::from_setting(&name, &prop, &value),
+                };
+                if let Some(v) = estream_project::VarValue::from_json(variable.kind(), &value)
+                    .filter(|v| {
+                        variable.accepts(v)
+                            && variable.kind() != estream_project::VarKind::Countdown
+                    })
+                {
+                    variable.value = v;
+                }
+                let id = variable.id;
+                Command::Batch {
+                    commands: vec![
+                        Command::AddVariable {
+                            variable,
+                            index: usize::MAX,
+                        },
+                        bind(Some(id)),
+                    ],
+                }
+            }
+            name => match estream_project::variables::named(&snapshot.variables, name) {
+                Some(v) => bind(Some(v.id)),
+                None => return,
+            },
+        };
+        self.exec(command);
+        self.sync_variables(true);
+    }
+
+    /// Binds each input of the selected page to the variable it suggests, making the
+    /// variables that don't exist yet, as one step ("Connect to variables").
+    pub fn connect_page_inputs(&mut self) {
+        let Some((snapshot, _, _)) = self.canvas_and_scene() else {
+            return;
+        };
+        let Some(def) = self
+            .current_source(&snapshot)
+            .and_then(|id| snapshot.source(id))
+            .cloned()
+        else {
+            return;
+        };
+        let file = def.settings.get("file").and_then(serde_json::Value::as_str);
+        let Some(Ok(manifest)) = file
+            .map(str::trim)
+            .filter(|f| !f.is_empty())
+            .and_then(|f| estream_capture::media::page_fields::load(std::path::Path::new(f)))
+        else {
+            self.toast(
+                "This page has no clutch.json listing its inputs".into(),
+                true,
+            );
+            return;
+        };
+        let mut commands = Vec::new();
+        let mut made = Vec::new();
+        let mut bound = 0;
+        for field in &manifest.fields {
+            let Some(name) = field.suggested() else {
+                continue;
+            };
+            let earlier = made.iter().find(|(n, _)| n == name).map(|(_, id)| *id);
+            let id = match (
+                estream_project::variables::named(&snapshot.variables, name),
+                earlier,
+            ) {
+                (Some(v), _) => v.id,
+                (None, Some(id)) => id,
+                (None, None) if estream_project::variables::check_name(name).is_err() => continue,
+                (None, None) => {
+                    let variable = field.new_variable(name);
+                    let id = variable.id;
+                    made.push((name.to_owned(), id));
+                    commands.push(Command::AddVariable {
+                        variable,
+                        index: usize::MAX,
+                    });
+                    id
+                }
+            };
+            if def.bindings.get(&field.key()) != Some(&id) {
+                bound += 1;
+                commands.push(Command::BindSetting {
+                    source: def.id,
+                    key: field.key(),
+                    variable: Some(id),
+                });
+            }
+        }
+        if commands.is_empty() {
+            self.toast(
+                "Every input that names a variable is connected".into(),
+                false,
+            );
+            return;
+        }
+        if self.exec(Command::Batch { commands }) {
+            let made = made.len();
+            self.toast(
+                match made {
+                    0 => format!("{bound} inputs connected"),
+                    1 => format!("{bound} inputs connected; 1 variable made"),
+                    _ => format!("{bound} inputs connected; {made} variables made"),
+                },
+                false,
+            );
+        }
+        self.sync_variables(true);
     }
 
     // ------------------------------------------------------------ commands
@@ -5757,7 +6590,7 @@ impl App {
     /// Picks a stinger video and makes it the transition (switching halfway by default).
     fn choose_stinger(&mut self) {
         use estream_project::{Transition, TransitionKind as K};
-        let Some(path) = rfd::FileDialog::new()
+        let Some(path) = crate::file_dialog::new()
             .set_title("Stinger video (with transparency)")
             .add_filter("Video", estream_media::player::VIDEO_EXTENSIONS)
             .pick_file()
@@ -8495,7 +9328,7 @@ impl App {
         use estream_clips::Integration;
         use estream_clips::integrations::gsi;
         if field == "clip-folder-browse" {
-            let Some(folder) = rfd::FileDialog::new()
+            let Some(folder) = crate::file_dialog::new()
                 .set_title("Clips folder")
                 .set_directory(self.settings.clips.folder(&self.settings.recording))
                 .pick_folder()
@@ -9486,7 +10319,7 @@ impl App {
                 };
                 match field {
                     "event-sound-pick" => {
-                        let Some(path) = rfd::FileDialog::new()
+                        let Some(path) = crate::file_dialog::new()
                             .set_title(format!("Sound for {}", kind.label()))
                             .add_filter("Sound", &["wav", "ogg", "mp3", "flac", "m4a"])
                             .pick_file()
@@ -9680,7 +10513,7 @@ impl App {
     }
 
     pub fn settings_browse(&mut self) {
-        if let Some(folder) = rfd::FileDialog::new()
+        if let Some(folder) = crate::file_dialog::new()
             .set_title("Recording folder")
             .set_directory(&self.settings.recording.folder)
             .pick_folder()
@@ -10565,6 +11398,14 @@ impl App {
                                     games.iter().position(|n| n == g).map_or(0, |i| i as i32)
                                 });
                             }
+                            Trigger::CountdownFinished { key } => {
+                                row.kind = "countdown".into();
+                                row.text = key.as_str().into();
+                            }
+                            Trigger::VariableChanged { key } => {
+                                row.kind = "variable".into();
+                                row.text = key.as_str().into();
+                            }
                         }
                         row
                     })
@@ -10626,6 +11467,24 @@ impl App {
                                     .map_or(-1, |i| i as i32);
                             }
                             Step::StopSounds => row.kind = "stop-sounds".into(),
+                            Step::SetVariable { key, value } => {
+                                row.kind = "variable".into();
+                                row.text = key.as_str().into();
+                                row.text2 = value.as_str().into();
+                            }
+                            Step::StartCountdown { key, spec } => {
+                                row.kind = "countdown".into();
+                                row.text = key.as_str().into();
+                                row.text2 = spec.as_str().into();
+                            }
+                            Step::StopCountdown { key } => {
+                                row.kind = "countdown-stop".into();
+                                row.text = key.as_str().into();
+                            }
+                            Step::ReloadSource { source } => {
+                                row.kind = "reload".into();
+                                row.index = source_pos(*source);
+                            }
                         }
                         row
                     })
@@ -10781,6 +11640,10 @@ impl App {
                             game: None,
                             event: estream_project::GameEventKind::Kill,
                         },
+                        6 => Trigger::CountdownFinished {
+                            key: "start".into(),
+                        },
+                        7 => Trigger::VariableChanged { key: "game".into() },
                         _ => Trigger::Output {
                             output: OutputKind::Stream,
                             started: true,
@@ -10877,6 +11740,20 @@ impl App {
                         None => return,
                     },
                     10 => Step::StopSounds,
+                    11 => Step::SetVariable {
+                        key: "game".into(),
+                        value: String::new(),
+                    },
+                    12 => Step::StartCountdown {
+                        key: "start".into(),
+                        spec: "5".into(),
+                    },
+                    13 => Step::StopCountdown {
+                        key: "start".into(),
+                    },
+                    14 => Step::ReloadSource {
+                        source: p.sources.first().map_or_else(SourceId::new, |s| s.0),
+                    },
                     _ => Step::Wait { ms: 1000 },
                 });
             }),
@@ -10911,8 +11788,11 @@ impl App {
                 let Some((id, _)) = p.sources.get(n) else {
                     return;
                 };
-                if let Some(Step::SourceVisible { source, .. } | Step::SourceMute { source, .. }) =
-                    m.steps.get_mut(i)
+                if let Some(
+                    Step::SourceVisible { source, .. }
+                    | Step::SourceMute { source, .. }
+                    | Step::ReloadSource { source },
+                ) = m.steps.get_mut(i)
                 {
                     *source = *id;
                 }
@@ -10966,7 +11846,7 @@ impl App {
     }
 
     pub fn automation_text(&mut self, field: &str, index: i32, text: &str) {
-        use estream_project::Trigger;
+        use estream_project::{Step, Trigger};
         let i = index.max(0) as usize;
         match field {
             "name" if !text.trim().is_empty() => {
@@ -10979,6 +11859,38 @@ impl App {
                     if let Some(Trigger::WindowFocus { pattern: p }) = m.triggers.get_mut(i) {
                         *p = pattern;
                     }
+                });
+            }
+            "trigger-countdown" => {
+                let name = text.trim().to_owned();
+                self.change_macro(|m, _| {
+                    if let Some(
+                        Trigger::CountdownFinished { key } | Trigger::VariableChanged { key },
+                    ) = m.triggers.get_mut(i)
+                    {
+                        *key = name;
+                    }
+                });
+            }
+            "step-key" => {
+                let name = text.trim().to_owned();
+                self.change_macro(|m, _| {
+                    if let Some(
+                        Step::SetVariable { key, .. }
+                        | Step::StartCountdown { key, .. }
+                        | Step::StopCountdown { key },
+                    ) = m.steps.get_mut(i)
+                    {
+                        *key = name;
+                    }
+                });
+            }
+            "step-value" => {
+                let v = text.to_owned();
+                self.change_macro(|m, _| match m.steps.get_mut(i) {
+                    Some(Step::SetVariable { value, .. }) => *value = v,
+                    Some(Step::StartCountdown { spec, .. }) => *spec = v,
+                    _ => {}
                 });
             }
             _ => {}
@@ -11571,7 +12483,7 @@ impl App {
         let Some(file) = estream_gpu::filter::kind(&def.kind).and_then(|k| k.file) else {
             return;
         };
-        let Some(path) = rfd::FileDialog::new()
+        let Some(path) = crate::file_dialog::new()
             .set_title(file.label)
             .add_filter(file.label, file.extensions)
             .pick_file()
@@ -11779,9 +12691,15 @@ impl App {
             self.props_model.set_vec(Vec::new());
             return;
         };
+        // Bindings and the variables they show change the rows too.
         let key = (
             source.id,
-            source.settings.to_string(),
+            format!(
+                "{}{}{}",
+                source.settings,
+                serde_json::to_string(&source.bindings).unwrap_or_default(),
+                serde_json::to_string(&snapshot.variables).unwrap_or_default()
+            ),
             self.props_generation,
         );
         if self.props.as_ref().is_some_and(|p| p.0 == key) {
@@ -11807,11 +12725,25 @@ impl App {
             .map(|p| {
                 let mut row = prop_row(p, &settings[&p.key]);
                 row.stop = self.gradient_stop as i32;
+                bind_fields(&mut row, p, source, &snapshot.variables);
                 row
             })
             .collect();
         sync_model(&self.props_model, rows);
         self.props = Some((key, schema));
+        let inputs = source.kind == "browser"
+            && source
+                .settings
+                .get("file")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|f| !f.is_empty())
+                .and_then(|f| estream_capture::media::page_fields::load(std::path::Path::new(f)))
+                .and_then(Result::ok)
+                .is_some_and(|m| m.fields.iter().any(|f| f.suggested().is_some()));
+        if let Some(w) = self.window() {
+            w.set_browser_inputs(inputs);
+        }
     }
 
     fn prop(&self, key: &str) -> Option<estream_engine::Property> {
@@ -11864,6 +12796,11 @@ impl App {
         if target == "fill" {
             return Some(PickerTarget::Fill(self.selection?));
         }
+        if let Some(id) = target.strip_prefix("var:") {
+            return uuid::Uuid::parse_str(id)
+                .ok()
+                .map(|u| PickerTarget::Variable(estream_core::VariableId(u)));
+        }
         if let Some(which) = target.strip_prefix("mask:") {
             return Some(PickerTarget::Mask(self.selection?, which.into()));
         }
@@ -11899,8 +12836,10 @@ impl App {
         };
         let Some(w) = self.window() else { return };
         // Canvas settings only change when applied; everything else edits the project live.
-        if !matches!(target, PickerTarget::CanvasBg | PickerTarget::CanvasStop(_))
-            && let Some(engine) = &self.engine
+        if !matches!(
+            target,
+            PickerTarget::CanvasBg | PickerTarget::CanvasStop(_) | PickerTarget::Variable(_)
+        ) && let Some(engine) = &self.engine
         {
             engine.hold_history();
         }
@@ -11957,6 +12896,7 @@ impl App {
             PickerTarget::Fill(_) => self.fill_color(color),
             PickerTarget::FillStop(_, i) => self.fill_gradient_color(i, color),
             PickerTarget::Mask(_, which) => self.mask_color(&which, color),
+            PickerTarget::Variable(id) => self.var_color(id, color),
         }
     }
 
@@ -12167,7 +13107,7 @@ impl App {
             _ => return,
         };
         let filters: Vec<&str> = filters.iter().map(String::as_str).collect();
-        let mut dialog = rfd::FileDialog::new().set_title("Choose a file");
+        let mut dialog = crate::file_dialog::new().set_title("Choose a file");
         if !filters.is_empty() {
             dialog = dialog.add_filter("Supported files", &filters);
         }
@@ -13051,6 +13991,12 @@ impl App {
                     w.set_board_open(!w.get_board_open());
                 }
             }
+            Action::ToggleVariables => {
+                if let Some(w) = self.window() {
+                    w.set_variables_open(!w.get_variables_open());
+                }
+                self.sync_variables(true);
+            }
             Action::EditSoundboard => self.open_board_editor(),
             Action::StopSounds => self.stop_all_pads(),
             Action::OpenStats => self.open_stats(),
@@ -13441,6 +14387,20 @@ impl estream_automation::Host for App {
     }
 }
 
+impl App {
+    fn reload_page(&mut self, source: SourceId) -> Result<(), String> {
+        let p = self.engine.as_ref().ok_or("no setup is open")?.snapshot();
+        match p.source(source) {
+            Some(s) if s.kind == "browser" => {
+                estream_capture::media::browser::reload(&source.to_string());
+                Ok(())
+            }
+            Some(_) => Err("that source isn't a web page".into()),
+            None => Err("the source no longer exists".into()),
+        }
+    }
+}
+
 /// This machine's LAN address (what remote controllers on other devices connect to).
 fn local_ip() -> Option<String> {
     // Connecting a UDP socket sends nothing; it only picks the outgoing interface.
@@ -13598,6 +14558,14 @@ impl estream_api::Studio for App {
         Ok((!active && output == Output::Record)
             .then(|| self.last_recording.clone())
             .flatten())
+    }
+
+    fn start_countdown(&mut self, key: &str, spec: &str) -> Result<(), String> {
+        self.start_countdown_now(key, spec)
+    }
+
+    fn reload_source(&mut self, source: SourceId) -> Result<(), String> {
+        self.reload_page(source)
     }
 
     fn save_replay(&mut self) -> Result<(), String> {
@@ -14245,6 +15213,48 @@ fn fill_gradient_row(row: &mut PropRow, paint: &estream_core::Paint) {
     row.preview = slint::Image::from_rgba8(buffer);
 }
 
+/// A setting row's binding: whether it can be bound, the variable it is bound to and its value,
+/// and the variables that fit it.
+fn bind_fields(
+    row: &mut PropRow,
+    p: &estream_engine::Property,
+    source: &SourceDef,
+    variables: &[estream_project::Variable],
+) {
+    row.bindable = crate::variables_ui::bindable(&p.kind);
+    if !row.bindable {
+        return;
+    }
+    if let Some(v) = source
+        .bindings
+        .get(&p.key)
+        .and_then(|id| estream_project::variables::by_id(variables, *id))
+    {
+        row.bound = v.name.as_str().into();
+        row.bound_value = v
+            .value
+            .display(crate::variables_ui::now_ms())
+            .replace('\n', " · ")
+            .into();
+    }
+    let choices: Vec<SharedString> = variables
+        .iter()
+        .filter(|v| crate::variables_ui::fits(&p.kind, v))
+        .map(|v| v.name.as_str().into())
+        .collect();
+    row.bind_choices = ModelRc::new(VecModel::from(choices));
+}
+
+/// The page input of browser source `def` whose setting is `key`.
+fn page_input(def: &SourceDef, key: &str) -> Option<estream_capture::media::page_fields::Field> {
+    if def.kind != "browser" {
+        return None;
+    }
+    let file = def.settings.get("file")?.as_str()?.trim();
+    let manifest = estream_capture::media::page_fields::load(std::path::Path::new(file))?.ok()?;
+    manifest.fields.iter().find(|f| f.key() == key).cloned()
+}
+
 /// Builds a property row for the inspector from a schema property and its current value.
 fn prop_row(p: &estream_engine::Property, value: &serde_json::Value) -> PropRow {
     let mut row = PropRow {
@@ -14543,6 +15553,8 @@ pub fn install(app: &Shared, w: &AppWindow) -> Vec<slint::Timer> {
         .prop_gradient_text(&k, i, &t));
     on!(on_prop_index, |a, k, i| a.prop_index(&k, i));
     on!(on_prop_browse, |a, k| a.prop_browse(&k));
+    on!(on_prop_bind, |a, k, v| a.prop_bind(&k, &v));
+    on!(on_browser_connect, |a| a.connect_page_inputs());
     on!(on_prop_refresh, |a| a.prop_refresh());
     on!(on_audio_set, |a, k, v| a.audio_set(&k, v));
     on!(on_filter_add, |a, i| a.filter_add(i));
@@ -14599,6 +15611,7 @@ pub fn install(app: &Shared, w: &AppWindow) -> Vec<slint::Timer> {
     on!(on_clips_text, |a, f, s| a.clips_text(&f, &s));
     on!(on_settings_text, |a, k, v| a.settings_text(&k, &v));
     on!(on_live_toggle, |a, i| a.live_toggle(i.max(0) as usize));
+    on!(on_var_act, |a, k, id, v| a.var_act(&k, &id, &v));
     on!(on_transition_set, |a, k, v| a.transition_set(&k, v));
     on!(on_studio_go, |a, m| a.studio_go(&m));
     on!(on_shader_apply, |a, c| a.shader_apply(&c));

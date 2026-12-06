@@ -3,10 +3,11 @@
 
 use estream_core::{
     BlendMode, CanvasId, Crop, ItemId, ItemTransform, Rational, Rgba8, SceneId, SourceId,
+    VariableId,
 };
 use estream_project::{
     AudioConfig, Canvas, FilterDef, ItemContent, Project, ProjectAudio, Scene, SceneItem,
-    SourceDef, Transition,
+    SourceDef, Transition, VarValue, Variable,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -192,6 +193,34 @@ pub enum Command {
     SetSoundboard {
         soundboard: estream_project::Soundboard,
     },
+    /// Sets the values of variables together (one Apply in the Variables panel).
+    SetVariables {
+        set: Vec<(VariableId, VarValue)>,
+    },
+    /// Adds a variable at `index` in the panel.
+    AddVariable {
+        variable: Variable,
+        index: usize,
+    },
+    /// Removes a variable; settings bound to it go back to their own values.
+    RemoveVariable {
+        variable: VariableId,
+    },
+    /// Replaces a variable's name, value, options, file filter and sharing.
+    UpdateVariable {
+        variable: Variable,
+    },
+    /// Moves a variable to `index` in the panel.
+    MoveVariable {
+        variable: VariableId,
+        index: usize,
+    },
+    /// Binds a source setting to a variable, or unbinds it (`None`).
+    BindSetting {
+        source: SourceId,
+        key: String,
+        variable: Option<VariableId>,
+    },
     AddItem {
         scene: SceneId,
         parent: Option<ItemId>,
@@ -229,6 +258,12 @@ pub enum Change {
     AutomationChanged,
     /// Soundboard pads or pages changed.
     SoundboardChanged,
+    /// Variables were added, removed or changed; `values` when only their values changed.
+    VariablesChanged {
+        ids: Vec<VariableId>,
+        #[serde(default)]
+        values: bool,
+    },
     CanvasAdded {
         canvas: CanvasId,
     },
@@ -299,6 +334,41 @@ pub struct Applied {
 
 fn insert_index(index: usize, len: usize) -> usize {
     index.min(len)
+}
+
+impl Command {
+    /// Sets the variable named `name` to `value` (read as the variable's type: `"3"` sets a
+    /// number, lines set a list). Says why when there's no such variable or it doesn't fit.
+    pub fn set_variable(
+        project: &Project,
+        name: &str,
+        value: &serde_json::Value,
+    ) -> Result<Command, String> {
+        let name = name.trim();
+        let var = estream_project::variables::named(&project.variables, name)
+            .ok_or_else(|| format!("there's no variable “{name}”"))?;
+        let kind = var.kind();
+        let value = VarValue::from_json(kind, value)
+            .filter(|v| var.accepts(v))
+            .ok_or_else(|| match kind {
+                estream_project::VarKind::Choice => {
+                    format!("“{name}” takes one of: {}", var.options.join(", "))
+                }
+                _ => format!("“{name}” takes {}", article(kind.label())),
+            })?;
+        Ok(Command::SetVariables {
+            set: vec![(var.id, value)],
+        })
+    }
+}
+
+fn article(label: &str) -> String {
+    let l = label.to_lowercase();
+    match l.as_str() {
+        "on/off" => "on or off".into(),
+        "text" => "text".into(),
+        _ => format!("a {l}"),
+    }
 }
 
 impl Command {
@@ -627,6 +697,163 @@ impl Command {
                     changes: vec![Change::SoundboardChanged],
                 })
             }
+            SetVariables { set } => {
+                let mut old = Vec::with_capacity(set.len());
+                for (id, value) in &set {
+                    let v = project
+                        .variables
+                        .iter()
+                        .find(|v| v.id == *id)
+                        .ok_or_else(|| CommandError::Invalid(format!("no variable {id}")))?;
+                    if !v.accepts(value) {
+                        return Err(CommandError::Invalid(format!(
+                            "\"{}\" takes {}",
+                            v.name,
+                            v.kind().label().to_lowercase()
+                        )));
+                    }
+                    old.push((*id, v.value.clone()));
+                }
+                let ids: Vec<VariableId> = set.iter().map(|(id, _)| *id).collect();
+                for (id, value) in set {
+                    if let Some(v) = project.variables.iter_mut().find(|v| v.id == id) {
+                        v.value = value;
+                    }
+                }
+                old.reverse();
+                Ok(Applied {
+                    inverse: SetVariables { set: old },
+                    changes: vec![Change::VariablesChanged { ids, values: true }],
+                })
+            }
+            AddVariable { variable, index } => {
+                check_variable(project, &variable)?;
+                if project.variables.iter().any(|v| v.id == variable.id) {
+                    return Err(CommandError::DuplicateId(variable.id.to_string()));
+                }
+                let id = variable.id;
+                let index = insert_index(index, project.variables.len());
+                project.variables.insert(index, variable);
+                Ok(Applied {
+                    inverse: RemoveVariable { variable: id },
+                    changes: vec![Change::VariablesChanged {
+                        ids: vec![id],
+                        values: false,
+                    }],
+                })
+            }
+            RemoveVariable { variable } => {
+                let index = project
+                    .variables
+                    .iter()
+                    .position(|v| v.id == variable)
+                    .ok_or_else(|| CommandError::Invalid(format!("no variable {variable}")))?;
+                let removed = project.variables.remove(index);
+                let mut restore = vec![AddVariable {
+                    variable: removed,
+                    index,
+                }];
+                let mut changes = vec![Change::VariablesChanged {
+                    ids: vec![variable],
+                    values: false,
+                }];
+                for s in &mut project.sources {
+                    let before = restore.len();
+                    let keys: Vec<String> = s
+                        .bindings
+                        .iter()
+                        .filter(|(_, v)| **v == variable)
+                        .map(|(k, _)| k.clone())
+                        .collect();
+                    for key in keys {
+                        s.bindings.remove(&key);
+                        restore.push(BindSetting {
+                            source: s.id,
+                            key,
+                            variable: Some(variable),
+                        });
+                    }
+                    if restore.len() > before {
+                        changes.push(Change::SourceChanged { source: s.id });
+                    }
+                }
+                Ok(Applied {
+                    inverse: Batch { commands: restore },
+                    changes,
+                })
+            }
+            UpdateVariable { variable } => {
+                check_variable(project, &variable)?;
+                if !variable.accepts(&variable.value) {
+                    return Err(CommandError::Invalid(format!(
+                        "\"{}\" isn't one of its options",
+                        variable.name
+                    )));
+                }
+                let id = variable.id;
+                let v = project
+                    .variables
+                    .iter_mut()
+                    .find(|v| v.id == id)
+                    .ok_or_else(|| CommandError::Invalid(format!("no variable {id}")))?;
+                let old = std::mem::replace(v, variable);
+                Ok(Applied {
+                    inverse: UpdateVariable { variable: old },
+                    changes: vec![Change::VariablesChanged {
+                        ids: vec![id],
+                        values: false,
+                    }],
+                })
+            }
+            MoveVariable { variable, index } => {
+                let from = project
+                    .variables
+                    .iter()
+                    .position(|v| v.id == variable)
+                    .ok_or_else(|| CommandError::Invalid(format!("no variable {variable}")))?;
+                let v = project.variables.remove(from);
+                let index = insert_index(index, project.variables.len());
+                project.variables.insert(index, v);
+                Ok(Applied {
+                    inverse: MoveVariable {
+                        variable,
+                        index: from,
+                    },
+                    changes: vec![Change::VariablesChanged {
+                        ids: vec![variable],
+                        values: false,
+                    }],
+                })
+            }
+            BindSetting {
+                source,
+                key,
+                variable,
+            } => {
+                if let Some(id) = variable
+                    && !project.variables.iter().any(|v| v.id == id)
+                {
+                    return Err(CommandError::Invalid(format!("no variable {id}")));
+                }
+                if key.is_empty() {
+                    return Err(CommandError::Invalid("a binding needs a setting".into()));
+                }
+                let s = project
+                    .source_mut(source)
+                    .ok_or(CommandError::NoSource(source))?;
+                let old = match variable {
+                    Some(id) => s.bindings.insert(key.clone(), id),
+                    None => s.bindings.remove(&key),
+                };
+                Ok(applied(
+                    BindSetting {
+                        source,
+                        key,
+                        variable: old,
+                    },
+                    Change::SourceChanged { source },
+                ))
+            }
             SetProjectAudio { audio } => {
                 let old = std::mem::replace(&mut project.audio, audio);
                 Ok(Applied {
@@ -816,6 +1043,22 @@ impl Command {
     }
 }
 
+/// A variable's name is valid and no other variable has it.
+fn check_variable(project: &Project, variable: &Variable) -> Result<(), CommandError> {
+    estream_project::variables::check_name(&variable.name).map_err(CommandError::Invalid)?;
+    if project
+        .variables
+        .iter()
+        .any(|v| v.id != variable.id && v.name == variable.name)
+    {
+        return Err(CommandError::Invalid(format!(
+            "there is already a variable \"{}\"",
+            variable.name
+        )));
+    }
+    Ok(())
+}
+
 fn applied(inverse: Command, change: Change) -> Applied {
     Applied {
         inverse,
@@ -889,6 +1132,113 @@ mod tests {
         .apply(p)
         .unwrap();
         id
+    }
+
+    #[test]
+    fn variables_set_bind_remove_and_undo() {
+        use estream_project::{VarValue, Variable};
+        let (mut p, _) = project();
+        let src = add_source(&mut p);
+        let game = Variable::new("game", VarValue::Text("PUBG".into()));
+        let id = game.id;
+        let add = Command::AddVariable {
+            variable: game.clone(),
+            index: usize::MAX,
+        }
+        .apply(&mut p)
+        .unwrap();
+        assert_eq!(
+            add.changes,
+            vec![Change::VariablesChanged {
+                ids: vec![id],
+                values: false,
+            }]
+        );
+        // Names are unique and checked.
+        let dup = Variable::new("game", VarValue::Text(String::new()));
+        assert!(
+            Command::AddVariable {
+                variable: dup,
+                index: 0
+            }
+            .apply(&mut p)
+            .is_err()
+        );
+        let bad = Variable::new("uptime", VarValue::Text(String::new()));
+        assert!(
+            Command::AddVariable {
+                variable: bad,
+                index: 0
+            }
+            .apply(&mut p)
+            .is_err()
+        );
+
+        // Values must fit the type.
+        let wrong = Command::SetVariables {
+            set: vec![(id, VarValue::Number(1.0))],
+        };
+        assert!(wrong.apply(&mut p).is_err());
+        let set = Command::SetVariables {
+            set: vec![(id, VarValue::Text("Apex".into()))],
+        }
+        .apply(&mut p)
+        .unwrap();
+        assert_eq!(p.variables[0].value, VarValue::Text("Apex".into()));
+
+        Command::BindSetting {
+            source: src,
+            key: "text".into(),
+            variable: Some(id),
+        }
+        .apply(&mut p)
+        .unwrap();
+        // Removing the variable unbinds; undo brings both back.
+        let rm = Command::RemoveVariable { variable: id }
+            .apply(&mut p)
+            .unwrap();
+        assert!(p.variables.is_empty());
+        assert!(p.source(src).unwrap().bindings.is_empty());
+        assert!(rm.changes.contains(&Change::SourceChanged { source: src }));
+        rm.inverse.apply(&mut p).unwrap();
+        assert_eq!(p.source(src).unwrap().bindings["text"], id);
+        set.inverse.apply(&mut p).unwrap();
+        assert_eq!(p.variables[0].value, VarValue::Text("PUBG".into()));
+
+        // Moving and updating.
+        let brb = Variable::new("brb", VarValue::Toggle(false));
+        Command::AddVariable {
+            variable: brb.clone(),
+            index: 0,
+        }
+        .apply(&mut p)
+        .unwrap();
+        assert_eq!(p.variables[0].name, "brb");
+        let mv = Command::MoveVariable {
+            variable: brb.id,
+            index: 1,
+        }
+        .apply(&mut p)
+        .unwrap();
+        assert_eq!(p.variables[1].name, "brb");
+        mv.inverse.apply(&mut p).unwrap();
+        assert_eq!(p.variables[0].name, "brb");
+        let mut renamed = brb.clone();
+        renamed.name = "game".into();
+        assert!(
+            Command::UpdateVariable {
+                variable: renamed.clone()
+            }
+            .apply(&mut p)
+            .is_err()
+        );
+        renamed.name = "break".into();
+        let up = Command::UpdateVariable { variable: renamed }
+            .apply(&mut p)
+            .unwrap();
+        assert_eq!(p.variables[0].name, "break");
+        up.inverse.apply(&mut p).unwrap();
+        assert_eq!(p.variables[0], brb);
     }
 
     #[test]

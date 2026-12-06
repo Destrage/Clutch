@@ -31,6 +31,8 @@ component TriggerEditor inherits HorizontalLayout {
             : entry.kind == "interval" ? "Every"
             : entry.kind == "scene" ? "Scene goes live"
             : entry.kind == "game" ? "Game event"
+            : entry.kind == "countdown" ? "Countdown ends"
+            : entry.kind == "variable" ? "Variable changes"
             : "Output";
     }
     if entry.kind == "hotkey": HorizontalLayout {
@@ -125,6 +127,18 @@ component TriggerEditor inherits HorizontalLayout {
             selected(i) => { root.edit("trigger-game", root.index, i); }
         }
     }
+    if entry.kind == "countdown": TextField {
+        label: "Countdown";
+        placeholder: "Countdown name, e.g. start";
+        text: entry.text;
+        edited(t) => { root.edit-text("trigger-countdown", root.index, t); }
+    }
+    if entry.kind == "variable": TextField {
+        label: "Variable";
+        placeholder: "Variable name, e.g. game";
+        text: entry.text;
+        edited(t) => { root.edit-text("trigger-countdown", root.index, t); }
+    }
     IconButton {
         icon: Icons.x;
         tooltip: "Remove trigger";
@@ -138,6 +152,7 @@ component StepEditor inherits HorizontalLayout {
     in property <int> count;
     in property <AutomationForm> form;
     callback edit(string, int, float);
+    callback edit-text(string, int, string);
 
     spacing: 8px;
     height: 30px * Theme.grow;
@@ -160,6 +175,10 @@ component StepEditor inherits HorizontalLayout {
             : entry.kind == "action" ? "Action"
             : entry.kind == "pad" ? "Reactions"
             : entry.kind == "stop-sounds" ? "Reactions"
+            : entry.kind == "variable" ? "Set variable"
+            : entry.kind == "countdown" ? "Start countdown"
+            : entry.kind == "countdown-stop" ? "Stop countdown"
+            : entry.kind == "reload" ? "Reload page"
             : "Wait";
     }
     if entry.kind == "scene": HorizontalLayout {
@@ -276,6 +295,37 @@ component StepEditor inherits HorizontalLayout {
             changed(v) => { root.edit("step-ms", root.index, v); }
         }
         Rectangle { horizontal-stretch: 1; }
+    }
+    if entry.kind == "variable" || entry.kind == "countdown" || entry.kind == "countdown-stop": HorizontalLayout {
+        spacing: 8px;
+        horizontal-stretch: 1;
+        TextField {
+            width: 120px;
+            horizontal-stretch: 0;
+            label: "Name";
+            placeholder: entry.kind == "variable" ? "game" : "start";
+            text: entry.text;
+            edited(t) => { root.edit-text("step-key", root.index, t); }
+        }
+        if entry.kind == "variable": TextField {
+            label: "Value";
+            placeholder: "Apex Legends";
+            text: entry.text2;
+            edited(t) => { root.edit-text("step-value", root.index, t); }
+        }
+        if entry.kind == "countdown": TextField {
+            label: "Minutes or time";
+            placeholder: "5 or 21:00";
+            text: entry.text2;
+            edited(t) => { root.edit-text("step-value", root.index, t); }
+        }
+        if entry.kind == "countdown-stop": Rectangle { horizontal-stretch: 1; }
+    }
+    if entry.kind == "reload": Select {
+        label: "Source";
+        options: form.source-names;
+        current-index: entry.index;
+        selected(i) => { root.edit("step-source", root.index, i); }
     }
     IconButton {
         icon: Icons.chevron-up;
@@ -473,6 +523,8 @@ export component AutomationDialog inherits Modal {
                         Button { text: "Scene live"; kind: "ghost"; clicked => { root.edit("trigger-add", 3, 0); } }
                         Button { text: "Output"; kind: "ghost"; clicked => { root.edit("trigger-add", 4, 0); } }
                         Button { text: "Game event"; kind: "ghost"; clicked => { root.edit("trigger-add", 5, 0); } }
+                        Button { text: "Countdown ends"; kind: "ghost"; clicked => { root.edit("trigger-add", 6, 0); } }
+                        Button { text: "Variable changes"; kind: "ghost"; clicked => { root.edit("trigger-add", 7, 0); } }
                     }
 
                     Rectangle { height: 6px; }
@@ -488,6 +540,7 @@ export component AutomationDialog inherits Modal {
                         count: root.form.steps.length;
                         form: root.form;
                         edit(f, n, v) => { root.edit(f, n, v); }
+                        edit-text(f, n, s) => { root.edit-text(f, n, s); }
                     }
                     HorizontalLayout {
                         spacing: 4px;
@@ -507,6 +560,15 @@ export component AutomationDialog inherits Modal {
                         Button { text: "Studio go"; kind: "ghost"; clicked => { root.edit("step-add", 5, 0); } }
                         Button { text: "Action"; kind: "ghost"; clicked => { root.edit("step-add", 6, 0); } }
                         Button { text: "Wait"; kind: "ghost"; clicked => { root.edit("step-add", 7, 0); } }
+                    }
+                    HorizontalLayout {
+                        spacing: 4px;
+                        alignment: start;
+                        Rectangle { width: 62px; }
+                        Button { text: "Set variable"; kind: "ghost"; clicked => { root.edit("step-add", 11, 0); } }
+                        Button { text: "Start countdown"; kind: "ghost"; clicked => { root.edit("step-add", 12, 0); } }
+                        Button { text: "Stop countdown"; kind: "ghost"; clicked => { root.edit("step-add", 13, 0); } }
+                        Button { text: "Reload page"; kind: "ghost"; clicked => { root.edit("step-add", 14, 0); } }
                     }
                     if root.form.pad-names.length > 0: HorizontalLayout {
                         spacing: 4px;

@@ -85,6 +85,11 @@ impl Paths {
         self.root.join("macros.json")
     }
 
+    /// Stream variables shared by every setup.
+    pub fn variables(&self) -> PathBuf {
+        self.root.join("variables.json")
+    }
+
     /// WebM copies of soundboard videos the browser can't play: the local cache, as they can
     /// be made again.
     /// Small frames for the Clips view's scrub preview: the local cache.

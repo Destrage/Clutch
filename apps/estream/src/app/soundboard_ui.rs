@@ -810,7 +810,7 @@ impl App {
             "add-files" => {
                 let mut kinds: Vec<&str> = SOUND_FILES.to_vec();
                 kinds.extend_from_slice(VISUAL_FILES);
-                if let Some(files) = rfd::FileDialog::new()
+                if let Some(files) = crate::file_dialog::new()
                     .set_title("Sounds, pictures or videos for new pads")
                     .add_filter("Sounds, pictures and videos", &kinds)
                     .pick_files()
@@ -832,7 +832,7 @@ impl App {
     }
 
     fn import_board(&mut self) {
-        let Some(file) = rfd::FileDialog::new()
+        let Some(file) = crate::file_dialog::new()
             .set_title("Import reactions")
             .add_filter("Clutch reactions", &[archive::EXTENSION])
             .pick_file()
@@ -873,7 +873,7 @@ impl App {
             self.toast("Add a reaction before sharing".into(), true);
             return;
         }
-        let Some(mut file) = rfd::FileDialog::new()
+        let Some(mut file) = crate::file_dialog::new()
             .set_title("Share reactions")
             .set_file_name(format!("{}.{}", self.collection_stem(), archive::EXTENSION))
             .add_filter("Clutch reactions", &[archive::EXTENSION])
@@ -916,7 +916,7 @@ impl App {
         };
         let i = value.round().max(0.0) as usize;
         let pick = |title: &str, name: &str, kinds: &[&str]| {
-            rfd::FileDialog::new()
+            crate::file_dialog::new()
                 .set_title(title)
                 .add_filter(name, kinds)
                 .pick_file()

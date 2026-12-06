@@ -702,7 +702,7 @@ impl MontageUi {
             }
             "step" => self.step = i.min(1),
             "pick-music" => {
-                let picked = rfd::FileDialog::new()
+                let picked = crate::file_dialog::new()
                     .set_title("Music for the montage")
                     .add_filter(
                         "Audio",
@@ -890,7 +890,7 @@ impl MontageUi {
             }
             "split" => return self.split(),
             "relink" => {
-                let Some(folder) = rfd::FileDialog::new()
+                let Some(folder) = crate::file_dialog::new()
                     .set_title("Where are the missing clips?")
                     .pick_folder()
                 else {

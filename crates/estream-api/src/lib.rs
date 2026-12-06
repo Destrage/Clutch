@@ -10,6 +10,7 @@ pub mod mcp;
 pub mod protocol;
 pub mod server;
 pub mod studio;
+pub mod variables;
 pub mod views;
 
 pub use mcp::Mcp;

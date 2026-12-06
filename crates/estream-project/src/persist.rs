@@ -85,6 +85,7 @@ pub fn from_json(text: &str) -> Result<Loaded, PersistError> {
         .and_then(Value::as_u64)
         .ok_or(PersistError::MissingSchema)? as u32;
     migrate(&mut value, original_schema, CURRENT_SCHEMA, MIGRATIONS)?;
+    crate::variables::upgrade_info(&mut value);
     if let Some(obj) = value.as_object_mut() {
         obj.remove("schema");
     }

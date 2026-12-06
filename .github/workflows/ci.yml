@@ -91,6 +91,17 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - name: More swap
+        # Checking the app and its tests side by side takes two rustc processes of about 9 GB
+        # each, more than the runner's 16 GB: without swap the runner is killed.
+        run: |
+          sudo swapoff -a
+          sudo rm -f /mnt/swapfile
+          sudo fallocate -l 16G /mnt/swapfile
+          sudo chmod 600 /mnt/swapfile
+          sudo mkswap /mnt/swapfile
+          sudo swapon /mnt/swapfile
+          free -h
       - name: System libraries
         # No distro libav*-dev: its headers would shadow the bundled FFmpeg 9.
         run: |

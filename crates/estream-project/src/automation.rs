@@ -129,6 +129,10 @@ pub enum Trigger {
         game: Option<String>,
         event: GameEventKind,
     },
+    /// A countdown variable (by name) reaches zero.
+    CountdownFinished { key: String },
+    /// A variable (by name) gets a new value.
+    VariableChanged { key: String },
 }
 
 /// The kinds of game event a trigger can wait for (see the clip integrations).
@@ -225,6 +229,24 @@ pub enum Step {
     StopSounds,
     Wait {
         ms: u32,
+    },
+    /// Sets a variable (by name) to a value typed as text, read as the variable's type.
+    #[serde(alias = "set_info")]
+    SetVariable {
+        key: String,
+        value: String,
+    },
+    /// Starts a countdown variable: minutes (`5`) or a clock time to count to (`21:00`).
+    StartCountdown {
+        key: String,
+        spec: String,
+    },
+    StopCountdown {
+        key: String,
+    },
+    /// Reloads a browser source's page.
+    ReloadSource {
+        source: SourceId,
     },
 }
 

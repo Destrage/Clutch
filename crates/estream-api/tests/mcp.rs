@@ -20,6 +20,7 @@ struct FakeStudio {
     markers: usize,
     played: Vec<String>,
     stops: usize,
+    reloaded: Vec<SourceId>,
 }
 
 fn index(o: Output) -> usize {
@@ -117,6 +118,26 @@ impl Studio for FakeStudio {
     fn stop_pads(&mut self) {
         self.stops += 1;
     }
+    fn start_countdown(&mut self, key: &str, spec: &str) -> Result<(), String> {
+        let minutes: i64 = spec.parse().map_err(|_| format!("bad spec {spec}"))?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        let command = estream_engine::Command::set_variable(
+            &self.engine.snapshot(),
+            key,
+            &json!(now + minutes * 60_000),
+        )?;
+        self.engine
+            .execute(command)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+    fn reload_source(&mut self, source: SourceId) -> Result<(), String> {
+        self.reloaded.push(source);
+        Ok(())
+    }
 }
 
 /// Scenes "Gameplay" (on air: "Box", "Mic", "Overlay") and "BRB"; a source with a secret in
@@ -152,6 +173,7 @@ fn studio() -> FakeStudio {
         markers: 0,
         played: Vec::new(),
         stops: 0,
+        reloaded: Vec::new(),
     }
 }
 
@@ -383,6 +405,12 @@ fn lists_tools_with_safety_annotations() {
         "stop_recording",
         "start_streaming",
         "stop_streaming",
+        "list_variables",
+        "set_variable",
+        "create_variable",
+        "start_countdown",
+        "stop_countdown",
+        "reload_browser_source",
     ] {
         assert!(names.contains(&expected), "{expected} missing");
     }
@@ -648,4 +676,102 @@ fn read_tools_never_return_secrets() {
     );
     assert!(scene.contains("\"Overlay\""));
     assert!(scene.contains("\"muted\""));
+}
+
+#[test]
+fn variables_countdowns_and_page_reloads() {
+    let mut s = studio();
+    let page = SourceDef::new("Starting Soon", "browser", json!({}));
+    let page_id = page.id;
+    s.engine
+        .execute(estream_engine::Command::AddSource {
+            source: page,
+            index: usize::MAX,
+        })
+        .unwrap();
+    let mut mcp = Mcp::start(0, TOKEN.into()).unwrap();
+    let session = connect(&mut mcp, &mut s);
+    let mut call = |s: &mut FakeStudio, name: &str, args: Value| {
+        tool(&mut mcp, s, false, &session, name, args)
+    };
+    for (name, kind) in [
+        ("game", "text"),
+        ("start", "countdown"),
+        ("round", "number"),
+    ] {
+        let (err, text) = call(
+            &mut s,
+            "create_variable",
+            json!({ "name": name, "type": kind }),
+        );
+        assert!(!err, "{text}");
+    }
+    let (err, text) = call(
+        &mut s,
+        "set_variable",
+        json!({ "name": "game", "value": "Apex" }),
+    );
+    assert!(!err, "{text}");
+    let value = |s: &FakeStudio, n: &str| {
+        estream_project::variables::named(&s.engine.snapshot().variables, n)
+            .unwrap()
+            .value
+            .clone()
+    };
+    assert_eq!(
+        value(&s, "game"),
+        estream_project::VarValue::Text("Apex".into())
+    );
+    // Values are read as the type, and refused when they don't fit.
+    let (err, _) = call(
+        &mut s,
+        "set_variable",
+        json!({ "name": "round", "value": "3" }),
+    );
+    assert!(!err);
+    assert_eq!(value(&s, "round"), estream_project::VarValue::Number(3.0));
+    let (err, text) = call(
+        &mut s,
+        "set_variable",
+        json!({ "name": "round", "value": "high" }),
+    );
+    assert!(err && text.contains("takes a number"), "{text}");
+    let (err, text) = call(
+        &mut s,
+        "start_countdown",
+        json!({ "name": "start", "minutes": 5 }),
+    );
+    assert!(!err, "{text}");
+    assert!(text.contains("started"), "{text}");
+    let (err, text) = call(&mut s, "list_variables", json!({}));
+    assert!(!err);
+    let v: Value = serde_json::from_str(&text).unwrap();
+    let list = v["variables"].as_array().unwrap();
+    let start = list.iter().find(|i| i["name"] == "start").unwrap();
+    assert_eq!(start["type"], "countdown");
+    assert_eq!(start["running"], true);
+    assert!(start["remaining_seconds"].as_f64().unwrap() > 290.0);
+    // A countdown can't be set as text.
+    let (err, _) = call(
+        &mut s,
+        "set_variable",
+        json!({ "name": "start", "value": "x" }),
+    );
+    assert!(err);
+    let (err, _) = call(&mut s, "stop_countdown", json!({ "name": "start" }));
+    assert!(!err);
+    assert_eq!(
+        value(&s, "start"),
+        estream_project::VarValue::Countdown(Default::default())
+    );
+    // Pages reload by name; other names list the pages there are.
+    let (err, _) = call(
+        &mut s,
+        "reload_browser_source",
+        json!({ "source": "starting soon" }),
+    );
+    assert!(!err);
+    assert_eq!(s.reloaded, [page_id]);
+    let (err, text) = call(&mut s, "reload_browser_source", json!({ "source": "Box" }));
+    assert!(err && text.contains("Starting Soon"), "{text}");
 }

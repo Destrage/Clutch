@@ -665,6 +665,64 @@ pub fn handle(
                     studio.stop_pads();
                     json!({})
                 }
+                "GetVariables" => {
+                    let p = engine(studio)?.snapshot();
+                    crate::variables::list(&p)
+                }
+                "SetVariable" => {
+                    let d = Args(&data);
+                    let name = d.str("name")?;
+                    let value = data.get("value").cloned().unwrap_or(Value::Null);
+                    let message = crate::variables::set(studio, name, &value).map_err(not_found)?;
+                    json!({ "message": message })
+                }
+                "SetVariables" => {
+                    let values = data.get("values").cloned().unwrap_or(Value::Null);
+                    let message = crate::variables::set_many(studio, &values).map_err(not_found)?;
+                    json!({ "message": message })
+                }
+                "CreateVariable" => {
+                    let d = Args(&data);
+                    let options: Vec<String> = data
+                        .get("options")
+                        .and_then(Value::as_array)
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_owned)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let shared = data.get("shared").and_then(Value::as_bool).unwrap_or(false);
+                    let message = crate::variables::create(
+                        studio,
+                        d.str("name")?,
+                        d.str("type")?,
+                        data.get("value"),
+                        &options,
+                        shared,
+                    )
+                    .map_err(not_found)?;
+                    json!({ "message": message })
+                }
+                "StartCountdown" => {
+                    let d = Args(&data);
+                    let minutes = data.get("minutes").and_then(Value::as_f64);
+                    let until = data.get("until").and_then(Value::as_str);
+                    let message = crate::variables::start(studio, d.str("name")?, minutes, until)
+                        .map_err(not_found)?;
+                    json!({ "message": message })
+                }
+                "StopCountdown" => {
+                    let message = crate::variables::stop(studio, Args(&data).str("name")?)
+                        .map_err(not_found)?;
+                    json!({ "message": message })
+                }
+                "ReloadBrowserSource" => {
+                    let message = crate::variables::reload(studio, Args(&data).str("source")?)
+                        .map_err(not_found)?;
+                    json!({ "message": message })
+                }
                 other => {
                     return Err(RequestError::new(
                         st::UNKNOWN_REQUEST_TYPE,

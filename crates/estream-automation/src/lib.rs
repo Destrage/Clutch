@@ -219,6 +219,42 @@ impl Runner {
         }
     }
 
+    /// Fires the macros waiting for variable `key` to change.
+    pub fn variable_changed(&mut self, key: &str, now: Instant) {
+        let ids: Vec<MacroId> = self
+            .automation
+            .macros
+            .iter()
+            .filter(|m| {
+                m.triggers
+                    .iter()
+                    .any(|t| matches!(t, Trigger::VariableChanged { key: k } if k.trim() == key))
+            })
+            .map(|m| m.id)
+            .collect();
+        for id in ids {
+            self.start(id, now, false);
+        }
+    }
+
+    /// Fires the macros waiting for countdown variable `key` to finish.
+    pub fn countdown_finished(&mut self, key: &str, now: Instant) {
+        let ids: Vec<MacroId> = self
+            .automation
+            .macros
+            .iter()
+            .filter(|m| {
+                m.triggers
+                    .iter()
+                    .any(|t| matches!(t, Trigger::CountdownFinished { key: k } if k.trim() == key))
+            })
+            .map(|m| m.id)
+            .collect();
+        for id in ids {
+            self.start(id, now, false);
+        }
+    }
+
     pub fn tick(&mut self, host: &mut dyn Host, now: Instant) {
         self.sync(host, now);
         self.collect_triggers(host, now);
@@ -600,6 +636,32 @@ pub fn execute(host: &mut dyn Host, step: &Step) -> Result<(), String> {
             Ok(())
         }
         Step::Wait { .. } => Ok(()),
+        Step::SetVariable { key, value } => {
+            let p = host
+                .engine()
+                .ok_or("no scene collection is open")?
+                .snapshot();
+            let command =
+                Command::set_variable(&p, key, &serde_json::Value::String(value.clone()))?;
+            engine_cmd(host, command)
+        }
+        Step::StartCountdown { key, spec } => host.start_countdown(key.trim(), spec),
+        Step::StopCountdown { key } => {
+            let p = host
+                .engine()
+                .ok_or("no scene collection is open")?
+                .snapshot();
+            let is_countdown = estream_project::variables::named(&p.variables, key.trim())
+                .is_some_and(|v| v.kind() == estream_project::VarKind::Countdown);
+            if !is_countdown {
+                return Err(format!("there's no countdown “{}”", key.trim()));
+            }
+            engine_cmd(
+                host,
+                Command::set_variable(&p, key, &serde_json::Value::Null)?,
+            )
+        }
+        Step::ReloadSource { source } => host.reload_source(*source),
     }
 }
 
@@ -629,6 +691,8 @@ pub fn trigger_summary(m: &Macro, project: &Project) -> String {
                 Some(g) => format!("On {} in {g}", event.label().to_lowercase()),
                 None => format!("On {}", event.label().to_lowercase()),
             },
+            Trigger::CountdownFinished { key } => format!("When countdown “{key}” ends"),
+            Trigger::VariableChanged { key } => format!("When “{key}” changes"),
         })
         .collect();
     if parts.is_empty() {
