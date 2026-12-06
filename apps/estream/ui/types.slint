@@ -660,6 +660,17 @@ export struct StepRow {
     text: string,
     /// Stream info: the value to set. Countdown: minutes or a time (`5`, `21:00`).
     text2: string,
+    /// Nesting: steps inside an If are one deeper.
+    depth: int,
+    /// The step number as shown (`3.`); empty on Otherwise and End rows.
+    num: string,
+    /// If: the test (index into `test-names`). `mode` is the condition kind (0 variable,
+    /// 1 scene on program, 2 output running), `flag` whether the test takes a value.
+    test: int,
+    /// If: Remove was clicked once (a second click removes it with its steps).
+    armed: bool,
+    /// If or Otherwise: Add step adds to this branch.
+    target: bool,
 }
 
 export struct AutomationForm {
@@ -672,6 +683,9 @@ export struct AutomationForm {
     setup-name: string,
     triggers: [TriggerRow],
     steps: [StepRow],
+    /// Where Add step adds, in words (empty: the end of the macro).
+    add-to: string,
+    test-names: [string],
     scene-names: [string],
     source-names: [string],
     output-names: [string],

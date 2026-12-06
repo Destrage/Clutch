@@ -4,7 +4,7 @@
 //! A setup file keeps a copy of the shared macros (so older versions still open it with them),
 //! which the shared file replaces when the setup opens.
 
-use super::{Automation, Macro, Step, Trigger};
+use super::{Automation, Condition, Macro, Step, Trigger, walk_steps, walk_steps_mut};
 use crate::model::Project;
 use crate::persist::{PersistError, write_atomic};
 use estream_core::{SceneId, SourceId};
@@ -25,26 +25,32 @@ pub struct SharedMacros {
 
 /// The scenes `m` points at (steps and triggers).
 pub fn scenes_of(m: &Macro) -> Vec<SceneId> {
-    let steps = m.steps.iter().filter_map(|s| match s {
-        Step::SwitchScene { scene, .. } => Some(*scene),
-        _ => None,
+    let mut steps = Vec::new();
+    walk_steps(&m.steps, &mut |s| match s {
+        Step::SwitchScene { scene, .. }
+        | Step::If {
+            when: Condition::SceneOnProgram { scene },
+            ..
+        } => steps.push(*scene),
+        _ => {}
     });
     let triggers = m.triggers.iter().filter_map(|t| match t {
         Trigger::SceneActivated { scene } => Some(*scene),
         _ => None,
     });
-    steps.chain(triggers).collect()
+    steps.into_iter().chain(triggers).collect()
 }
 
 /// The sources `m` points at.
 pub fn sources_of(m: &Macro) -> Vec<SourceId> {
-    m.steps
-        .iter()
-        .filter_map(|s| match s {
-            Step::SourceVisible { source, .. } | Step::SourceMute { source, .. } => Some(*source),
-            _ => None,
-        })
-        .collect()
+    let mut sources = Vec::new();
+    walk_steps(&m.steps, &mut |s| match s {
+        Step::SourceVisible { source, .. }
+        | Step::SourceMute { source, .. }
+        | Step::ReloadSource { source } => sources.push(*source),
+        _ => {}
+    });
+    sources
 }
 
 /// The shared part of `automation` in `project`: its macros not kept to one setup, with the
@@ -115,15 +121,17 @@ fn resolve(mut m: Macro, shared: &SharedMacros, project: &Project) -> Macro {
             .and_then(|name| project.sources.iter().find(|s| same_name(&s.name, name)))
             .map_or(id, |s| s.id)
     };
-    for step in &mut m.steps {
-        match step {
-            Step::SwitchScene { scene: id, .. } => *id = scene(*id),
-            Step::SourceVisible { source: id, .. } | Step::SourceMute { source: id, .. } => {
-                *id = source(*id)
-            }
-            _ => {}
-        }
-    }
+    walk_steps_mut(&mut m.steps, &mut |step| match step {
+        Step::SwitchScene { scene: id, .. }
+        | Step::If {
+            when: Condition::SceneOnProgram { scene: id },
+            ..
+        } => *id = scene(*id),
+        Step::SourceVisible { source: id, .. }
+        | Step::SourceMute { source: id, .. }
+        | Step::ReloadSource { source: id } => *id = source(*id),
+        _ => {}
+    });
     for trigger in &mut m.triggers {
         if let Trigger::SceneActivated { scene: id } = trigger {
             *id = scene(*id);

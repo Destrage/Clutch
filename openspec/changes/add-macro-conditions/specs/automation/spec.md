@@ -33,9 +33,9 @@ variable that doesn't exist, SHALL count as false and SHALL record a macro error
 
 ### Requirement: Steps From Newer Versions
 A macro step of a type this version doesn't know SHALL NOT stop the setup or its other macros
-from loading. The macro SHALL load switched off with an error saying it was made by a newer
-Clutch, and the step SHALL be saved back unchanged.
+from loading. The macro SHALL load but SHALL NOT run, showing an error that says it has a step from a
+newer version of Clutch, and the step SHALL be saved back unchanged.
 
 #### Scenario: Setup from a newer Clutch
 - **WHEN** a setup has a macro with a step type this version doesn't know
-- **THEN** the setup and its other macros load, that macro is off with an explanation, and saving keeps the step
+- **THEN** the setup and its other macros load, that macro doesn't run and says why, and saving keeps the step

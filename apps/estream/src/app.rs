@@ -201,6 +201,10 @@ pub struct App {
     runner: Option<estream_automation::Runner>,
     /// Macro open in the Automation dialog.
     auto_selected: Option<estream_core::MacroId>,
+    /// The editor row whose branch Add step adds to (an If or Otherwise row); none: the end.
+    step_target: Option<usize>,
+    /// The If row whose Remove was clicked once (a second click removes it with its steps).
+    step_armed: Option<usize>,
     /// Trigger whose hotkey is being recorded.
     auto_recording: Option<usize>,
     /// The soundboard: decoded sounds and what is playing.
@@ -1248,6 +1252,8 @@ impl App {
             wizard_choices: presets::Choices::default(),
             runner: Some(new_runner()),
             auto_selected: None,
+            step_target: None,
+            step_armed: None,
             auto_recording: None,
             board: Default::default(),
             board_ui: Default::default(),
@@ -11412,13 +11418,77 @@ impl App {
                     .collect()
             })
             .unwrap_or_default();
+        let (armed, target) = (self.step_armed, self.step_target);
+        // Where Add step puts steps, in words.
+        let add_to = selected
+            .zip(target)
+            .and_then(|(m, t)| crate::macro_rows::branch_of(&m.steps, t))
+            .map(|(when, then)| {
+                let cond = estream_automation::condition_summary(&when, &snapshot);
+                if then {
+                    format!("Adding to: if {cond}")
+                } else {
+                    format!("Adding to: otherwise (not {cond})")
+                }
+            })
+            .unwrap_or_default();
         let steps: Vec<StepRow> = selected
             .map(|m| {
-                m.steps
+                use crate::macro_rows::Role;
+                let mut tree = m.steps.clone();
+                let mut num = 0;
+                crate::macro_rows::rows(&m.steps)
                     .iter()
-                    .map(|s| {
-                        let mut row = StepRow::default();
+                    .enumerate()
+                    .map(|(at, r)| {
+                        let mut row = StepRow {
+                            depth: r.depth as i32,
+                            armed: armed == Some(at),
+                            target: target == Some(at),
+                            ..Default::default()
+                        };
+                        match r.role {
+                            Role::Otherwise => {
+                                row.kind = "otherwise".into();
+                                return row;
+                            }
+                            Role::End => {
+                                row.kind = "end".into();
+                                return row;
+                            }
+                            Role::Step | Role::If => {}
+                        }
+                        num += 1;
+                        row.num = format!("{num}.").into();
+                        let Some(s) = crate::macro_rows::step_mut(&mut tree, at) else {
+                            return row;
+                        };
+                        let s: &Step = s;
                         match s {
+                            Step::If { when, .. } => {
+                                use estream_project::{Condition, Test};
+                                row.kind = "if".into();
+                                match when {
+                                    Condition::Variable { key, test, value } => {
+                                        row.mode = 0;
+                                        row.text = key.as_str().into();
+                                        row.text2 = value.as_str().into();
+                                        row.test =
+                                            Test::ALL.iter().position(|t| t == test).unwrap_or(0)
+                                                as i32;
+                                        row.flag = test.takes_value();
+                                    }
+                                    Condition::SceneOnProgram { scene } => {
+                                        row.mode = 1;
+                                        row.index = pos(&pickers.scenes, *scene);
+                                    }
+                                    Condition::OutputRunning { output } => {
+                                        row.mode = 2;
+                                        row.index = output_pos(*output);
+                                    }
+                                }
+                            }
+                            Step::Unknown(_) => row.kind = "unknown".into(),
                             Step::SwitchScene { scene, cut } => {
                                 row.kind = "scene".into();
                                 row.index = pos(&pickers.scenes, *scene);
@@ -11506,6 +11576,14 @@ impl App {
             setup_name: self.collection_name().into(),
             triggers: keep(&m.triggers, triggers),
             steps: keep(&m.steps, steps),
+            add_to: add_to.into(),
+            test_names: strings(
+                &m.tests,
+                estream_project::Test::ALL
+                    .iter()
+                    .map(|t| t.label().to_owned())
+                    .collect(),
+            ),
             scene_names: strings(
                 &m.scenes,
                 pickers.scenes.iter().map(|(_, n)| n.clone()).collect(),
@@ -11581,10 +11659,13 @@ impl App {
         let n = value.round().max(0.0) as usize;
         let toggle = |n: usize| Toggle::ALL.get(n).copied().unwrap_or_default();
         let output = |n: usize| OutputKind::ALL.get(n).copied().unwrap_or_default();
+        let target = self.step_target;
         match field {
             "close" => self.auto_recording = None,
             "select" => {
                 self.auto_recording = None;
+                self.step_target = None;
+                self.step_armed = None;
                 self.auto_selected = self
                     .engine
                     .as_ref()
@@ -11712,7 +11793,12 @@ impl App {
             "step-add" => self.change_macro(|m, p| {
                 let scene = p.scenes.first().map_or_else(SceneId::new, |s| s.0);
                 let source = p.sources.first().map_or_else(SourceId::new, |s| s.0);
-                m.steps.push(match index {
+                let step = match index {
+                    15 => Step::If {
+                        when: estream_project::Condition::default(),
+                        then: Vec::new(),
+                        otherwise: Vec::new(),
+                    },
                     0 => Step::SwitchScene { scene, cut: false },
                     1 => Step::SourceVisible {
                         source,
@@ -11755,32 +11841,106 @@ impl App {
                         source: p.sources.first().map_or_else(SourceId::new, |s| s.0),
                     },
                     _ => Step::Wait { ms: 1000 },
+                };
+                crate::macro_rows::add(&mut m.steps, target, step);
+            }),
+            // Where Add step adds: an If or Otherwise row's branch, or (again) the end.
+            "step-target" => {
+                self.step_target = (self.step_target != Some(i)).then_some(i);
+                self.refresh_automation();
+            }
+            "step-remove" => {
+                // An If with steps in it goes on the second click.
+                let holds = self
+                    .selected_macro()
+                    .and_then(|m| {
+                        let mut steps = m.steps.clone();
+                        crate::macro_rows::step_mut(&mut steps, i)
+                            .map(|s| crate::macro_rows::inside(s))
+                    })
+                    .unwrap_or(0);
+                if holds > 0 && self.step_armed != Some(i) {
+                    self.step_armed = Some(i);
+                    self.refresh_automation();
+                    return;
+                }
+                self.step_armed = None;
+                self.step_target = None;
+                self.change_macro(|m, _| {
+                    crate::macro_rows::remove(&mut m.steps, i);
                 });
-            }),
-            "step-remove" => self.change_macro(|m, _| {
-                if i < m.steps.len() {
-                    m.steps.remove(i);
+            }
+            "step-up" => {
+                self.step_target = None;
+                self.change_macro(|m, _| {
+                    crate::macro_rows::move_up(&mut m.steps, i);
+                });
+            }
+            "step-down" => {
+                self.step_target = None;
+                self.change_macro(|m, _| {
+                    crate::macro_rows::move_down(&mut m.steps, i);
+                });
+            }
+            "if-kind" => self.change_macro(|m, p| {
+                use estream_project::Condition;
+                if let Some(Step::If { when, .. }) = crate::macro_rows::step_mut(&mut m.steps, i) {
+                    *when = match n {
+                        1 => Condition::SceneOnProgram {
+                            scene: p.scenes.first().map_or_else(SceneId::new, |s| s.0),
+                        },
+                        2 => Condition::OutputRunning {
+                            output: OutputKind::Stream,
+                        },
+                        _ => Condition::default(),
+                    };
                 }
             }),
-            "step-up" if i > 0 => self.change_macro(|m, _| {
-                if i < m.steps.len() {
-                    m.steps.swap(i, i - 1);
+            "if-test" => self.change_macro(|m, _| {
+                if let Some(Step::If {
+                    when: estream_project::Condition::Variable { test, .. },
+                    ..
+                }) = crate::macro_rows::step_mut(&mut m.steps, i)
+                    && let Some(t) = estream_project::Test::ALL.get(n)
+                {
+                    *test = *t;
                 }
             }),
-            "step-down" => self.change_macro(|m, _| {
-                if i + 1 < m.steps.len() {
-                    m.steps.swap(i, i + 1);
+            "if-scene" => self.change_macro(|m, p| {
+                if let (
+                    Some(Step::If {
+                        when: estream_project::Condition::SceneOnProgram { scene },
+                        ..
+                    }),
+                    Some((id, _)),
+                ) = (
+                    crate::macro_rows::step_mut(&mut m.steps, i),
+                    p.scenes.get(n),
+                ) {
+                    *scene = *id;
+                }
+            }),
+            "if-output" => self.change_macro(|m, _| {
+                if let Some(Step::If {
+                    when: estream_project::Condition::OutputRunning { output: o },
+                    ..
+                }) = crate::macro_rows::step_mut(&mut m.steps, i)
+                {
+                    *o = output(n);
                 }
             }),
             "step-scene" => self.change_macro(|m, p| {
-                if let (Some(Step::SwitchScene { scene, .. }), Some((id, _))) =
-                    (m.steps.get_mut(i), p.scenes.get(n))
-                {
+                if let (Some(Step::SwitchScene { scene, .. }), Some((id, _))) = (
+                    crate::macro_rows::step_mut(&mut m.steps, i),
+                    p.scenes.get(n),
+                ) {
                     *scene = *id;
                 }
             }),
             "step-cut" => self.change_macro(|m, _| {
-                if let Some(Step::SwitchScene { cut, .. }) = m.steps.get_mut(i) {
+                if let Some(Step::SwitchScene { cut, .. }) =
+                    crate::macro_rows::step_mut(&mut m.steps, i)
+                {
                     *cut = value > 0.5;
                 }
             }),
@@ -11792,7 +11952,7 @@ impl App {
                     Step::SourceVisible { source, .. }
                     | Step::SourceMute { source, .. }
                     | Step::ReloadSource { source },
-                ) = m.steps.get_mut(i)
+                ) = crate::macro_rows::step_mut(&mut m.steps, i)
                 {
                     *source = *id;
                 }
@@ -11802,42 +11962,49 @@ impl App {
                     Step::SourceVisible { mode, .. }
                     | Step::SourceMute { mode, .. }
                     | Step::Output { mode, .. },
-                ) = m.steps.get_mut(i)
+                ) = crate::macro_rows::step_mut(&mut m.steps, i)
                 {
                     *mode = toggle(n);
                 }
             }),
             "step-output" => self.change_macro(|m, _| {
-                if let Some(Step::Output { output: o, .. }) = m.steps.get_mut(i) {
+                if let Some(Step::Output { output: o, .. }) =
+                    crate::macro_rows::step_mut(&mut m.steps, i)
+                {
                     *o = output(n);
                 }
             }),
             "step-action" => self.change_macro(|m, p| {
-                if let (Some(Step::Action { id }), Some((action, _))) =
-                    (m.steps.get_mut(i), p.actions.get(n))
-                {
+                if let (Some(Step::Action { id }), Some((action, _))) = (
+                    crate::macro_rows::step_mut(&mut m.steps, i),
+                    p.actions.get(n),
+                ) {
                     *id = action.clone();
                 }
             }),
             "step-pad" => self.change_macro(|m, p| {
                 if let (Some(Step::PlayPad { pad }), Some((id, _))) =
-                    (m.steps.get_mut(i), p.pads.get(n))
+                    (crate::macro_rows::step_mut(&mut m.steps, i), p.pads.get(n))
                 {
                     *pad = *id;
                 }
             }),
             "step-ms" => self.change_macro(|m, _| {
-                if let Some(Step::Wait { ms }) = m.steps.get_mut(i) {
+                if let Some(Step::Wait { ms }) = crate::macro_rows::step_mut(&mut m.steps, i) {
                     *ms = value.round().max(0.0) as u32;
                 }
             }),
             "step-clip-before" => self.change_macro(|m, _| {
-                if let Some(Step::SaveClip { before, .. }) = m.steps.get_mut(i) {
+                if let Some(Step::SaveClip { before, .. }) =
+                    crate::macro_rows::step_mut(&mut m.steps, i)
+                {
                     *before = (value.round() as u32).clamp(1, 600);
                 }
             }),
             "step-clip-after" => self.change_macro(|m, _| {
-                if let Some(Step::SaveClip { after, .. }) = m.steps.get_mut(i) {
+                if let Some(Step::SaveClip { after, .. }) =
+                    crate::macro_rows::step_mut(&mut m.steps, i)
+                {
                     *after = (value.round() as u32).min(60);
                 }
             }),
@@ -11879,15 +12046,31 @@ impl App {
                         Step::SetVariable { key, .. }
                         | Step::StartCountdown { key, .. }
                         | Step::StopCountdown { key },
-                    ) = m.steps.get_mut(i)
+                    ) = crate::macro_rows::step_mut(&mut m.steps, i)
                     {
                         *key = name;
                     }
                 });
             }
+            "if-key" | "if-value" => {
+                let (is_key, t) = (field == "if-key", text.to_owned());
+                self.change_macro(|m, _| {
+                    if let Some(Step::If {
+                        when: estream_project::Condition::Variable { key, value, .. },
+                        ..
+                    }) = crate::macro_rows::step_mut(&mut m.steps, i)
+                    {
+                        if is_key {
+                            *key = t.trim().to_owned();
+                        } else {
+                            *value = t;
+                        }
+                    }
+                });
+            }
             "step-value" => {
                 let v = text.to_owned();
-                self.change_macro(|m, _| match m.steps.get_mut(i) {
+                self.change_macro(|m, _| match crate::macro_rows::step_mut(&mut m.steps, i) {
                     Some(Step::SetVariable { value, .. }) => *value = v,
                     Some(Step::StartCountdown { spec, .. }) => *spec = v,
                     _ => {}
@@ -14385,6 +14568,13 @@ impl estream_automation::Host for App {
     fn save_clip(&mut self, before: Duration, after: Duration) -> Result<(), String> {
         self.request_clip(before, after)
     }
+
+    fn built_in_variable(&self, key: &str) -> Option<String> {
+        // As text sources show them (the overlay tick keeps these current).
+        estream_project::variables::BUILT_IN
+            .contains(&key)
+            .then(|| estream_capture::media::text_vars::fill(&format!("{{{key}}}")))
+    }
 }
 
 impl App {
@@ -14970,6 +15160,7 @@ struct AutoModels {
     events: Rc<VecModel<SharedString>>,
     games: Rc<VecModel<SharedString>>,
     pads: Rc<VecModel<SharedString>>,
+    tests: Rc<VecModel<SharedString>>,
 }
 
 /// The settings form's lists. The form is rebuilt from background work too (account

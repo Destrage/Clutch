@@ -15,6 +15,7 @@ mod http;
 mod interact;
 mod kick;
 mod livechat;
+mod macro_rows;
 mod mask_edit;
 mod mcp_bridge;
 mod montage;

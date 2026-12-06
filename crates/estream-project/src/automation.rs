@@ -31,7 +31,9 @@ pub struct Macro {
     pub enabled: bool,
     #[serde(default)]
     pub triggers: Vec<Trigger>,
-    #[serde(default)]
+    /// Steps of a type this version doesn't know load as [`Step::Unknown`] and save back
+    /// unchanged, so a setup from a newer Clutch still opens.
+    #[serde(default, with = "lenient_steps")]
     pub steps: Vec<Step>,
     /// Kept with one setup instead of shared. Missing in files saved before sharing, whose
     /// macros point at that setup's scenes, so it reads as `true`.
@@ -248,6 +250,239 @@ pub enum Step {
     ReloadSource {
         source: SourceId,
     },
+    /// Runs `then` when `when` holds, else `otherwise`.
+    If {
+        when: Condition,
+        #[serde(default, with = "lenient_steps")]
+        then: Vec<Step>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty", with = "lenient_steps")]
+        otherwise: Vec<Step>,
+    },
+    /// A step this version doesn't know (from a newer Clutch), kept as it was. A macro with
+    /// one doesn't run.
+    #[serde(skip)]
+    Unknown(serde_json::Value),
+}
+
+impl Step {
+    /// Whether this step, or one inside it, is [`Step::Unknown`].
+    pub fn has_unknown(&self) -> bool {
+        match self {
+            Step::Unknown(_) => true,
+            Step::If {
+                then, otherwise, ..
+            } => then.iter().chain(otherwise).any(Step::has_unknown),
+            _ => false,
+        }
+    }
+}
+
+/// Calls `f` on every step in `steps`, the steps inside Ifs too (each If before its branches).
+pub fn walk_steps<'a>(steps: &'a [Step], f: &mut impl FnMut(&'a Step)) {
+    for step in steps {
+        f(step);
+        if let Step::If {
+            then, otherwise, ..
+        } = step
+        {
+            walk_steps(then, f);
+            walk_steps(otherwise, f);
+        }
+    }
+}
+
+/// [`walk_steps`], changing them.
+pub fn walk_steps_mut(steps: &mut [Step], f: &mut impl FnMut(&mut Step)) {
+    for step in steps {
+        f(step);
+        if let Step::If {
+            then, otherwise, ..
+        } = step
+        {
+            walk_steps_mut(then, f);
+            walk_steps_mut(otherwise, f);
+        }
+    }
+}
+
+/// What an If step checks.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Condition {
+    /// A variable (by name) compared with `value` (unused by tests that take none).
+    Variable {
+        key: String,
+        test: Test,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        value: String,
+    },
+    /// `scene` is on program on its canvas.
+    SceneOnProgram { scene: SceneId },
+    /// `output` is running.
+    OutputRunning { output: OutputKind },
+}
+
+impl Default for Condition {
+    fn default() -> Self {
+        Condition::Variable {
+            key: String::new(),
+            test: Test::Is,
+            value: String::new(),
+        }
+    }
+}
+
+/// How a variable is compared.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Test {
+    #[default]
+    Is,
+    IsNot,
+    Contains,
+    Empty,
+    NotEmpty,
+    More,
+    Less,
+    On,
+    Off,
+    Running,
+    Stopped,
+}
+
+impl Test {
+    pub const ALL: [Test; 11] = [
+        Test::Is,
+        Test::IsNot,
+        Test::Contains,
+        Test::Empty,
+        Test::NotEmpty,
+        Test::More,
+        Test::Less,
+        Test::On,
+        Test::Off,
+        Test::Running,
+        Test::Stopped,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Test::Is => "is",
+            Test::IsNot => "is not",
+            Test::Contains => "contains",
+            Test::Empty => "is empty",
+            Test::NotEmpty => "is not empty",
+            Test::More => "is more than",
+            Test::Less => "is less than",
+            Test::On => "is on",
+            Test::Off => "is off",
+            Test::Running => "is running",
+            Test::Stopped => "is stopped",
+        }
+    }
+
+    /// Whether the test compares with a value.
+    pub fn takes_value(self) -> bool {
+        matches!(
+            self,
+            Test::Is | Test::IsNot | Test::Contains | Test::More | Test::Less
+        )
+    }
+
+    /// Checks `value` (of variable `key`) against `against`. A test that doesn't fit the
+    /// value's type is an error that says why.
+    pub fn check(
+        self,
+        key: &str,
+        value: &crate::VarValue,
+        against: &str,
+        now_ms: i64,
+    ) -> Result<bool, String> {
+        use crate::VarValue as V;
+        let same = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim());
+        let number = |s: &str| -> Result<f64, String> {
+            s.trim()
+                .replace(',', ".")
+                .parse::<f64>()
+                .map_err(|_| format!("“{}” isn't a number", against.trim()))
+        };
+        let wrong = || {
+            Err(format!(
+                "“{key}” is {}: it can't be checked with “{}”",
+                value.kind().label().to_lowercase(),
+                self.label()
+            ))
+        };
+        let negate = |r: Result<bool, String>| r.map(|b| !b);
+        match (self, value) {
+            (Test::IsNot, _) => negate(Test::Is.check(key, value, against, now_ms)),
+            (Test::NotEmpty, _) => negate(Test::Empty.check(key, value, against, now_ms)),
+            (Test::Off, _) => negate(Test::On.check(key, value, against, now_ms)),
+            (Test::Stopped, _) => negate(Test::Running.check(key, value, against, now_ms)),
+            (Test::Is, V::Text(s) | V::Choice(s) | V::File(s)) => Ok(same(s, against)),
+            (Test::Is, V::Number(n)) => Ok((n - number(against)?).abs() < 1e-9),
+            (Test::Is, V::Toggle(b)) => {
+                match crate::VarValue::from_json(
+                    crate::VarKind::Toggle,
+                    &serde_json::Value::String(against.into()),
+                ) {
+                    Some(V::Toggle(x)) => Ok(*b == x),
+                    _ => Err(format!("“{}” isn't on or off", against.trim())),
+                }
+            }
+            (Test::Is, V::Color(c)) => {
+                crate::variables::color_from_json(&serde_json::Value::String(against.into()))
+                    .map(|x| x == *c)
+                    .ok_or_else(|| format!("“{}” isn't a color like #ff0000", against.trim()))
+            }
+            (Test::Is, V::List(items)) => {
+                let wanted: Vec<&str> = against.lines().map(str::trim).collect();
+                Ok(items.len() == wanted.len()
+                    && items.iter().zip(&wanted).all(|(a, b)| same(a, b)))
+            }
+            (Test::Contains, V::Text(s) | V::Choice(s) | V::File(s)) => {
+                Ok(s.to_lowercase().contains(&against.trim().to_lowercase()))
+            }
+            (Test::Contains, V::List(items)) => Ok(items.iter().any(|i| same(i, against))),
+            (Test::Empty, V::Text(s) | V::Choice(s) | V::File(s)) => Ok(s.trim().is_empty()),
+            (Test::Empty, V::List(items)) => Ok(items.iter().all(|i| i.trim().is_empty())),
+            (Test::More, V::Number(n)) => Ok(*n > number(against)?),
+            (Test::Less, V::Number(n)) => Ok(*n < number(against)?),
+            (Test::On, V::Toggle(b)) => Ok(*b),
+            (Test::Running, V::Countdown(c)) => Ok(c.running() && c.remaining_ms(now_ms) > 0),
+            _ => wrong(),
+        }
+    }
+}
+
+/// Reads steps one by one, keeping the ones this version doesn't know as [`Step::Unknown`];
+/// writes them back as they were.
+mod lenient_steps {
+    use super::Step;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    struct One<'a>(&'a Step);
+
+    impl Serialize for One<'_> {
+        fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+            match self.0 {
+                Step::Unknown(v) => v.serialize(s),
+                step => step.serialize(s),
+            }
+        }
+    }
+
+    pub fn serialize<S: Serializer>(steps: &[Step], s: S) -> Result<S::Ok, S::Error> {
+        s.collect_seq(steps.iter().map(One))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Step>, D::Error> {
+        let raw = Vec::<serde_json::Value>::deserialize(d)?;
+        Ok(raw
+            .into_iter()
+            .map(|v| Step::deserialize(&v).unwrap_or(Step::Unknown(v)))
+            .collect())
+    }
 }
 
 /// A key combination, e.g. Ctrl+Shift+F9. `key` is a key name: `A`–`Z`, `0`–`9`, `F1`–`F24`,
@@ -338,6 +573,69 @@ mod tests {
         assert!(json.contains("\"type\":\"switch_scene\""), "{json}");
         assert!(json.contains("\"output\":\"replay_buffer\""), "{json}");
         assert_eq!(serde_json::from_str::<Automation>(&json).unwrap(), a);
+    }
+
+    #[test]
+    fn ifs_round_trip_and_unknown_steps_stay_as_they_were() {
+        let mut m = Macro::new("Game look");
+        m.steps.push(Step::If {
+            when: Condition::Variable {
+                key: "game".into(),
+                test: Test::Is,
+                value: "Apex".into(),
+            },
+            then: vec![Step::SetVariable {
+                key: "accent".into(),
+                value: "#ff0000".into(),
+            }],
+            otherwise: vec![],
+        });
+        let json = serde_json::to_value(&m).unwrap();
+        assert_eq!(json["steps"][0]["type"], "if");
+        assert_eq!(json["steps"][0]["when"]["test"], "is");
+        assert!(json["steps"][0].get("otherwise").is_none(), "{json}");
+        assert_eq!(serde_json::from_value::<Macro>(json).unwrap(), m);
+
+        // A step from a newer version, at the top and inside a branch.
+        let future = serde_json::json!({ "type": "launch_rocket", "fuel": 3 });
+        let mut json = serde_json::to_value(&m).unwrap();
+        json["steps"].as_array_mut().unwrap().push(future.clone());
+        json["steps"][0]["then"]
+            .as_array_mut()
+            .unwrap()
+            .push(future.clone());
+        let read: Macro = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(read.steps[1], Step::Unknown(future));
+        assert!(read.steps[0].has_unknown() && read.steps[1].has_unknown());
+        assert_eq!(serde_json::to_value(&read).unwrap(), json);
+    }
+
+    #[test]
+    fn variable_tests() {
+        use crate::{Countdown, VarValue as V};
+        let t = |test: Test, v: &V, against: &str| test.check("x", v, against, 1_000);
+        let apex = V::Text("Apex".into());
+        assert_eq!(t(Test::Is, &apex, " apex "), Ok(true));
+        assert_eq!(t(Test::IsNot, &apex, "PUBG"), Ok(true));
+        assert_eq!(t(Test::Contains, &apex, "PE"), Ok(true));
+        assert_eq!(t(Test::NotEmpty, &apex, ""), Ok(true));
+        assert_eq!(t(Test::Is, &V::Number(2.0), "2,0"), Ok(true));
+        assert_eq!(t(Test::More, &V::Number(3.0), "2"), Ok(true));
+        assert_eq!(t(Test::Less, &V::Number(3.0), "2"), Ok(false));
+        assert!(t(Test::More, &V::Number(3.0), "lots").is_err());
+        assert_eq!(t(Test::On, &V::Toggle(true), ""), Ok(true));
+        assert_eq!(t(Test::Is, &V::Toggle(false), "off"), Ok(true));
+        let lines = V::List(vec!["a".into(), "B".into()]);
+        assert_eq!(t(Test::Contains, &lines, "b"), Ok(true));
+        assert_eq!(t(Test::Is, &lines, "a\nb"), Ok(true));
+        let running = V::Countdown(Countdown::ending_at(5_000));
+        assert_eq!(t(Test::Running, &running, ""), Ok(true));
+        assert_eq!(
+            t(Test::Stopped, &V::Countdown(Countdown::default()), ""),
+            Ok(true)
+        );
+        let err = t(Test::More, &apex, "3").unwrap_err();
+        assert!(err.contains("is text"), "{err}");
     }
 
     #[test]
