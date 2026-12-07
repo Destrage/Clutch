@@ -736,6 +736,19 @@ fn source_frame<'a>(
     }
 }
 
+/// The part of a stinger frame drawn over a canvas: all of it at the canvas's shape, or else
+/// its middle, so a 16:9 stinger fills a 9:16 canvas without being squashed.
+fn stinger_uv(frame: estream_core::Size, canvas: Vec2) -> (Vec2, Vec2) {
+    let cover = estream_core::ItemTransform {
+        bounds: canvas,
+        ..Default::default()
+    };
+    match cover.cover_uv(estream_core::Crop::NONE, frame) {
+        (min, max) if max.x > min.x => (min, max),
+        _ => (Vec2::ZERO, Vec2::ONE),
+    }
+}
+
 /// A canvas's gradient background, drawn once whenever it or the canvas size changes.
 struct CanvasPaint {
     paint: estream_core::Paint,
@@ -1195,7 +1208,7 @@ impl VideoCore {
             push_transition_items(ctx, t, &cg.items, progress, &mut over);
         }
         // Stinger: the outgoing scene until the switch point, then the program scene, with
-        // the stinger video stretched over the canvas on top. One normal render pass.
+        // the stinger video covering the canvas on top. One normal render pass.
         let stinger = running.and_then(|(t, _)| t.overlay.map(|o| (t, o)));
         match stinger {
             Some((t, (overlay, point))) => {
@@ -1206,12 +1219,13 @@ impl VideoCore {
                     push_items(ctx, &cg.items, |j| drawn_over_to(t, j), &mut items);
                 }
                 items.append(&mut over); // under the stinger
-                if let Some((binding, _)) = source_frame(sources, filters, overlay) {
+                if let Some((binding, frame)) = source_frame(sources, filters, overlay) {
+                    let (uv_min, uv_max) = stinger_uv(frame, size);
                     items.push(DrawItem {
                         binding,
                         matrix: glam::Affine2::from_scale(size),
-                        uv_min: Vec2::ZERO,
-                        uv_max: Vec2::ONE,
+                        uv_min,
+                        uv_max,
                         opacity: 1.0,
                         blend: estream_core::BlendMode::Normal,
                         mask: None,
@@ -1760,4 +1774,29 @@ pub(crate) fn run(mut core: VideoCore, clock: EngineClock, sink: Arc<dyn VideoSi
     // Let in-flight GPU work finish before resources drop.
     progress.enter(Stage::Shutdown);
     let _ = core.gpu.device.poll(wgpu::PollType::wait_indefinitely());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stinger_uv;
+    use estream_core::Size;
+    use glam::Vec2;
+
+    #[test]
+    fn a_stinger_covers_a_canvas_of_another_shape_without_stretching() {
+        // Same shape: the whole frame.
+        let (min, max) = stinger_uv(Size::new(1920.0, 1080.0), Vec2::new(1280.0, 720.0));
+        assert!(min.abs_diff_eq(Vec2::ZERO, 1e-5) && max.abs_diff_eq(Vec2::ONE, 1e-5));
+        // 16:9 on 9:16: the full height and the middle of the width, at 9:16.
+        let (min, max) = stinger_uv(Size::new(1920.0, 1080.0), Vec2::new(1080.0, 1920.0));
+        assert!((min.y, max.y) == (0.0, 1.0));
+        let width = (max.x - min.x) * 1920.0;
+        assert!((width / 1080.0 - 1080.0 / 1920.0).abs() < 1e-4);
+        assert!((min.x + max.x - 1.0).abs() < 1e-5, "centered");
+        // No frame yet: the whole (empty) texture rather than nothing.
+        assert_eq!(
+            stinger_uv(Size::new(0.0, 0.0), Vec2::new(1080.0, 1920.0)),
+            (Vec2::ZERO, Vec2::ONE)
+        );
+    }
 }
