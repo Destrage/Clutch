@@ -502,6 +502,8 @@ export struct SettingsForm {
     dest-name: string,
     /// The channel (or live link) the chat tab opens.
     dest-channel: string,
+    /// A YouTube destination's feed: 0 horizontal, 1 vertical; -1 for other platforms.
+    dest-youtube-feed: int,
     /// The selected destination's platform account: "twitch", "youtube" or "" (none to connect).
     account-kind: string,
     /// The connected account's name ("" when not connected).

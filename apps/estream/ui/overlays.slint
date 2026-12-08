@@ -931,6 +931,25 @@ component DestinationEditor inherits VerticalLayout {
             selected(i) => { root.set("stream-service", i); }
         }
     }
+    if root.form.dest-youtube-feed >= 0: SettingRow {
+        label: "YouTube feed";
+        hint: root.form.dest-youtube-feed == 1 ? "Sends the vertical picture of your YouTube stream, on the key YouTube Studio gives the vertical canvas (Stream page → Vertical canvas → Encoder). Your horizontal YouTube destination keeps the title, chat and viewers." : "Add a vertical feed to send a separate 9:16 picture to the same YouTube stream, instead of YouTube cropping this one";
+        HorizontalLayout {
+            spacing: 8px;
+            Select {
+                label: "YouTube feed";
+                options: ["Horizontal", "Vertical (dual format)"];
+                current-index: root.form.dest-youtube-feed;
+                selected(i) => { root.set("dest-youtube-feed", i); }
+            }
+            if root.form.dest-youtube-feed == 0: Button {
+                text: "Add vertical feed";
+                kind: "ghost";
+                tooltip: "Add a destination that sends your 9:16 canvas to this YouTube stream";
+                clicked => { root.set("dest-add-vertical", 0); }
+            }
+        }
+    }
     SettingRow {
         label: "Server";
         hint: root.form.stream-protocol != "" ? "Detected: " + root.form.stream-protocol : "rtmp(s)://, srt://, rist:// or https:// (WHIP)";
