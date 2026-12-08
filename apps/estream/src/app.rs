@@ -7211,13 +7211,14 @@ impl App {
             .collect()
     }
 
-    /// Watch links of the streamed destinations, and what's missing for the others.
-    fn collect_share_links(&self) -> (Vec<crate::share::Link>, Vec<String>) {
+    /// Watch links of the streamed destinations, and what's missing for the others, leaving
+    /// out the destinations in `leave_out`.
+    fn collect_share_links(&self, leave_out: &[usize]) -> (Vec<crate::share::Link>, Vec<String>) {
         let mut links: Vec<crate::share::Link> = Vec::new();
         let mut notes: Vec<String> = Vec::new();
         // A YouTube vertical feed is the same broadcast as the horizontal one.
         for (config, d) in self.streamed_destinations() {
-            if d.is_vertical_feed() {
+            if d.is_vertical_feed() || leave_out.contains(&config) {
                 continue;
             }
             let youtube = self.share_youtube.get(&config).map(String::as_str);
@@ -7266,11 +7267,38 @@ impl App {
         (title, category)
     }
 
-    /// The share message for the running stream, from the template in settings.
-    fn share_message(&self) -> String {
-        let (links, _) = self.collect_share_links();
+    /// Streamed destinations the go-live announcement leaves out: unlisted or private YouTube
+    /// broadcasts (and their vertical feeds), unless Sharing says to announce them.
+    fn hidden_from_announcement(&self) -> Vec<usize> {
+        if !self.settings.share.skip_hidden_youtube {
+            return Vec::new();
+        }
+        let dests = self.streamed_destinations();
+        let seen: Vec<crate::share::Announced> = dests
+            .iter()
+            .map(|(_, d)| crate::share::Announced {
+                service: d.stream.service,
+                vertical: d.is_vertical_feed(),
+                privacy: d.details.youtube.as_ref().map(|y| y.privacy.as_str()),
+            })
+            .collect();
+        dests
+            .iter()
+            .zip(crate::share::hidden_youtube(&seen))
+            .filter_map(|((config, _), hidden)| hidden.then_some(*config))
+            .collect()
+    }
+
+    /// The go-live announcement: the share message without the left-out destinations' links,
+    /// or nothing when every streamed destination is left out.
+    fn announcement(&self) -> Option<String> {
+        let hidden = self.hidden_from_announcement();
+        if !hidden.is_empty() && hidden.len() == self.streamed_destinations().len() {
+            return None;
+        }
+        let (links, _) = self.collect_share_links(&hidden);
         let (title, category) = self.share_details();
-        self.fill_share_message(&links, &title, &category)
+        Some(self.fill_share_message(&links, &title, &category))
     }
 
     fn fill_share_message(
@@ -7307,7 +7335,7 @@ impl App {
             );
             return;
         }
-        let (links, notes) = self.collect_share_links();
+        let (links, notes) = self.collect_share_links(&[]);
         let (title, category) = self.share_details();
         let message = self.fill_share_message(&links, &title, &category);
         let Some(w) = self.window() else { return };
@@ -7490,6 +7518,10 @@ impl App {
         if !on_air && since.elapsed() < Duration::from_secs(90) {
             return;
         }
+        // Only unlisted or private YouTube is live: nothing to announce.
+        let Some(text) = self.announcement() else {
+            return;
+        };
         let hooks: Vec<(&str, bool)> = self
             .settings
             .share
@@ -7501,7 +7533,6 @@ impl App {
         if due.is_empty() {
             return;
         }
-        let text = self.share_message();
         for i in due {
             if let Some(hook) = self.settings.share.webhooks.get(i) {
                 self.spawn_post(hook, text.clone(), true);
@@ -9443,6 +9474,7 @@ impl App {
                 .map_or(0, |d| index_of(d.stream.canvas)),
             ask_details: self.settings.ask_details,
             share_template: self.settings.share.template.clone().into(),
+            share_skip_hidden: self.settings.share.skip_hidden_youtube,
             share_placeholders: crate::share::PLACEHOLDERS.into(),
             share_webhooks: keep(
                 &self.form_models.share_webhooks,
@@ -10602,6 +10634,7 @@ impl App {
                 r.canvas = ids.get(i).copied();
             }
             "ask-details" => self.settings.ask_details = value > 0.5,
+            "share-skip-hidden" => self.settings.share.skip_hidden_youtube = value > 0.5,
             "share-webhook-go-live" => {
                 if let Some(w) = self.settings.share.webhooks.get_mut(i) {
                     w.on_go_live = !w.on_go_live;
@@ -10617,10 +10650,14 @@ impl App {
             }
             "share-webhook-test" => {
                 if let Some(w) = self.settings.share.webhooks.get(i) {
-                    let text = format!(
-                        "Test from Clutch. When you go live, this channel gets:\n\n{}",
-                        self.share_message()
-                    );
+                    let text = match self.announcement() {
+                        Some(message) => format!(
+                            "Test from Clutch. When you go live, this channel gets:\n\n{message}"
+                        ),
+                        None => "Test from Clutch. Unlisted and private YouTube streams aren't \
+                                 announced, so this channel gets nothing for them."
+                            .to_owned(),
+                    };
                     self.spawn_post(w, text, false);
                 }
                 return;

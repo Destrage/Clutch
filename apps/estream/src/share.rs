@@ -61,6 +61,34 @@ pub fn watch_link(
     }
 }
 
+/// A streamed destination, as the go-live announcement sees it.
+pub struct Announced<'a> {
+    pub service: Service,
+    /// A YouTube vertical feed: part of the horizontal feed's broadcast.
+    pub vertical: bool,
+    /// The YouTube broadcast's privacy, as applied for this stream.
+    pub privacy: Option<&'a str>,
+}
+
+/// Which destinations the go-live announcement leaves out: YouTube broadcasts set to Unlisted
+/// or Private, and vertical feeds when every streamed broadcast is.
+pub fn hidden_youtube(dests: &[Announced]) -> Vec<bool> {
+    let hidden = |d: &Announced| matches!(d.privacy, Some("unlisted" | "private"));
+    let broadcasts: Vec<&Announced> = dests
+        .iter()
+        .filter(|d| d.service == Service::YouTube && !d.vertical)
+        .collect();
+    let all_hidden = !broadcasts.is_empty() && broadcasts.iter().all(|d| hidden(d));
+    dests
+        .iter()
+        .map(|d| match (d.service, d.vertical) {
+            (Service::YouTube, true) => all_hidden,
+            (Service::YouTube, false) => hidden(d),
+            _ => false,
+        })
+        .collect()
+}
+
 /// What a template is filled with.
 #[derive(Clone, Debug, Default)]
 pub struct Details<'a> {
@@ -326,6 +354,40 @@ impl Announcer {
 mod tests {
     use super::*;
     use std::io::{Read, Write};
+
+    #[test]
+    fn unlisted_and_private_youtube_are_hidden() {
+        let d = |service, vertical, privacy| Announced {
+            service,
+            vertical,
+            privacy,
+        };
+        // Only YouTube, unlisted: the broadcast and its vertical feed are hidden.
+        assert_eq!(
+            hidden_youtube(&[
+                d(Service::YouTube, false, Some("unlisted")),
+                d(Service::YouTube, true, None),
+            ]),
+            [true, true]
+        );
+        // Private YouTube with Twitch: only YouTube is left out.
+        assert_eq!(
+            hidden_youtube(&[
+                d(Service::Twitch, false, None),
+                d(Service::YouTube, false, Some("private")),
+            ]),
+            [false, true]
+        );
+        // Public, or no details yet: announced.
+        assert_eq!(
+            hidden_youtube(&[
+                d(Service::YouTube, false, Some("public")),
+                d(Service::YouTube, true, None),
+                d(Service::YouTube, false, None),
+            ]),
+            [false, false, false]
+        );
+    }
 
     fn link(service: Service, url: &str) -> Link {
         Link {

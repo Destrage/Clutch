@@ -532,6 +532,8 @@ export struct SettingsForm {
     ask-details: bool,
     // Sharing: the message template, the Discord webhooks, and where secrets are kept.
     share-template: string,
+    // The go-live announcement leaves out unlisted and private YouTube streams.
+    share-skip-hidden: bool,
     share-placeholders: string,
     share-webhooks: [ShareWebhookRow],
     share-storage: string,
