@@ -730,6 +730,11 @@ fn stream_form(
         dest_selected: selected.map_or(-1, |i| i as i32),
         dest_name: d.name.clone().into(),
         dest_channel: d.channel.clone().into(),
+        dest_youtube_feed: match (s.service, d.youtube_feed) {
+            (Service::YouTube, crate::settings::YouTubeFeed::Vertical) => 1,
+            (Service::YouTube, _) => 0,
+            _ => -1,
+        },
         stream_services: ModelRc::new(VecModel::from(
             Service::ALL
                 .iter()
@@ -1515,11 +1520,12 @@ impl App {
     /// Rebuilds the platform pages and the combined chat's readers when the enabled
     /// destinations, their channels or the connected accounts change.
     fn refresh_chat_tabs(&mut self) {
+        // A YouTube vertical feed shares its broadcast's chat (the horizontal feed's).
         let enabled: Vec<&crate::settings::DestinationConfig> = self
             .settings
             .destinations
             .iter()
-            .filter(|d| d.enabled)
+            .filter(|d| d.enabled && !d.is_vertical_feed())
             .collect();
         // The combined chat reads every destination that has chat.
         let twitch_login = self.settings.twitch.as_ref().map(|a| a.login.clone());
@@ -2415,12 +2421,16 @@ impl App {
         };
         let (tx, rx) = std::sync::mpsc::channel();
         let service = d.stream.service;
+        let vertical = d.is_vertical_feed();
         let (twitch, youtube, kick) =
             (self.twitch.clone(), self.youtube.clone(), self.kick.clone());
         let _ = std::thread::Builder::new()
             .name("estream-stream-fill".into())
             .spawn(move || {
                 let result = match service {
+                    Service::YouTube if vertical => youtube
+                        .vertical_stream_setup()
+                        .map(|s| (Some(s.server), s.key)),
                     Service::YouTube => youtube.stream_setup().map(|s| (Some(s.server), s.key)),
                     Service::Twitch => twitch.stream_key().map(|k| (None, k)),
                     Service::Kick => kick.stream_setup().map(|(s, k)| (Some(s), k)),
@@ -2429,6 +2439,63 @@ impl App {
                 let _ = tx.send(result);
             });
         self.stream_fill.push((index, rx));
+    }
+
+    /// Adds a vertical feed for the selected (horizontal) YouTube destination: the same
+    /// settings on the first canvas taller than it is wide, its key from the account.
+    fn add_vertical_feed(&mut self) {
+        let Some(source) = self
+            .dest_selected
+            .and_then(|i| self.settings.destinations.get(i))
+            .filter(|d| d.stream.service == Service::YouTube && !d.is_vertical_feed())
+        else {
+            return;
+        };
+        let portrait = self.engine.as_ref().and_then(|e| {
+            e.snapshot()
+                .canvases
+                .iter()
+                .find(|c| c.height > c.width)
+                .map(|c| c.id)
+        });
+        let mut stream = source.stream.clone();
+        stream.key.clear();
+        stream.canvas = portrait.or(stream.canvas);
+        let base = format!("{} Vertical", source.name);
+        let taken = |n: &str| self.settings.destinations.iter().any(|d| d.name == n);
+        let name = (1..)
+            .map(|n| match n {
+                1 => base.clone(),
+                n => format!("{base} {n}"),
+            })
+            .find(|n| !taken(n))
+            .unwrap_or(base);
+        let enabled = source.enabled;
+        self.settings
+            .destinations
+            .push(crate::settings::DestinationConfig {
+                name: name.clone(),
+                enabled,
+                stream,
+                youtube_feed: crate::settings::YouTubeFeed::Vertical,
+                ..Default::default()
+            });
+        let index = self.settings.destinations.len() - 1;
+        self.dest_selected = Some(index);
+        if portrait.is_none() {
+            self.toast(
+                format!("Added {name}. Add a 9:16 canvas and pick it as its canvas"),
+                false,
+            );
+        }
+        if self.settings.youtube.is_some() {
+            self.fill_from_account(index);
+        } else if portrait.is_some() {
+            self.toast(
+                format!("Added {name}. Connect YouTube to fill in its stream key"),
+                false,
+            );
+        }
     }
 
     fn tick_stream_fill(&mut self) {
@@ -2478,7 +2545,9 @@ impl App {
             .destinations
             .iter()
             .zip(rows.iter())
-            .position(|(d, row)| d.stream.service == Service::YouTube && row.state == 2);
+            .position(|(d, row)| {
+                d.stream.service == Service::YouTube && !d.is_vertical_feed() && row.state == 2
+            });
         let wanted = live
             .filter(|_| self.settings.youtube.is_some())
             .map(|i| self.settings.destinations[i].stream.key.clone())
@@ -5888,7 +5957,7 @@ impl App {
             .settings
             .destinations
             .iter()
-            .position(|d| d.stream.service == service)
+            .position(|d| d.stream.service == service && !d.is_vertical_feed())
         {
             Some(i) => i,
             None => {
@@ -7146,7 +7215,11 @@ impl App {
     fn collect_share_links(&self) -> (Vec<crate::share::Link>, Vec<String>) {
         let mut links: Vec<crate::share::Link> = Vec::new();
         let mut notes: Vec<String> = Vec::new();
+        // A YouTube vertical feed is the same broadcast as the horizontal one.
         for (config, d) in self.streamed_destinations() {
+            if d.is_vertical_feed() {
+                continue;
+            }
             let youtube = self.share_youtube.get(&config).map(String::as_str);
             match crate::share::watch_link(d.stream.service, &d.channel, youtube) {
                 Ok(Some(url)) if !links.iter().any(|l| l.url == url) => {
@@ -7817,7 +7890,8 @@ impl App {
             return;
         };
         stream.stop_destination(engine, k);
-        if self.settings.destinations[config].stream.service == Service::YouTube {
+        let d = &self.settings.destinations[config];
+        if d.stream.service == Service::YouTube && !d.is_vertical_feed() {
             self.drop_unused_broadcast();
         }
         let name = self.settings.destinations[config].name.clone();
@@ -9225,7 +9299,7 @@ impl App {
             .destinations
             .iter()
             .zip(&rows)
-            .filter(|(_, row)| row.state == 2)
+            .filter(|(d, row)| row.state == 2 && !d.is_vertical_feed())
             .map(|(d, _)| (d.name.clone(), d.stream.service, d.channel.clone()))
             .collect();
         self.viewers.set_targets(targets);
@@ -10448,6 +10522,19 @@ impl App {
                     d.enabled = !d.enabled;
                 }
             }
+            "dest-youtube-feed" => {
+                if let Some(d) = self
+                    .dest_selected
+                    .and_then(|s| self.settings.destinations.get_mut(s))
+                {
+                    d.youtube_feed = if i == 1 {
+                        crate::settings::YouTubeFeed::Vertical
+                    } else {
+                        crate::settings::YouTubeFeed::Horizontal
+                    };
+                }
+            }
+            "dest-add-vertical" => self.add_vertical_feed(),
             _ => {}
         }
         // Editor fields act on the selected destination.

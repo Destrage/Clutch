@@ -311,6 +311,11 @@ impl Window {
         let mut ready = Vec::new();
         for (config, d) in dests {
             let service = d.stream.service;
+            // A YouTube vertical feed only sends video: the horizontal feed's section is its
+            // broadcast.
+            if d.is_vertical_feed() {
+                continue;
+            }
             if !window.sessions.connected(service) {
                 window.keys_only.push(d.name.clone());
                 continue;

@@ -403,7 +403,29 @@ fn pick_stream_of<'a>(streams: &'a Value, broadcasts: &Value, fallback: bool) ->
                     .is_some_and(|t| t.to_ascii_lowercase().contains("default"))
             })
         })
+        .or_else(|| items.iter().find(|s| !is_vertical_stream(s)))
         .or_else(|| items.first())
+}
+
+/// Whether YouTube Studio made `stream` for a vertical canvas ("Vertical stream key"). The API
+/// doesn't mark a broadcast's vertical feed, so the title is all there is to go by.
+fn is_vertical_stream(stream: &Value) -> bool {
+    stream["snippet"]["title"]
+        .as_str()
+        .is_some_and(|t| t.to_ascii_lowercase().contains("vertical"))
+}
+
+/// The stream for a broadcast's vertical feed: one titled as vertical, preferring one no open
+/// broadcast is bound to (that one would be another broadcast's horizontal feed).
+fn pick_vertical_stream<'a>(streams: &'a Value, broadcasts: &Value) -> Option<&'a Value> {
+    let items = streams.get("items")?.as_array()?;
+    let open = open_broadcasts(broadcasts);
+    let bound = |s: &Value| {
+        open.iter()
+            .any(|b| b["contentDetails"]["boundStreamId"] == s["id"])
+    };
+    let vertical = || items.iter().filter(|s| is_vertical_stream(s));
+    vertical().find(|s| !bound(s)).or_else(|| vertical().next())
 }
 
 fn setup_of(stream: &Value) -> Option<StreamSetup> {
@@ -498,6 +520,23 @@ impl Session {
             .and_then(setup_of)
             .ok_or_else(|| {
                 "Your YouTube channel has no stream yet: open YouTube Studio → Go live once, then try again"
+                    .into()
+            })
+    }
+
+    /// The server and key of the channel's stream for a vertical feed (see
+    /// [`pick_vertical_stream`]).
+    pub fn vertical_stream_setup(&self) -> Result<StreamSetup, String> {
+        if self.account().is_none() {
+            return Err("Connect YouTube in Settings → Stream first".into());
+        }
+        let (streams, broadcasts) = self
+            .streams_and_broadcasts()
+            .ok_or("Couldn't read your YouTube streams. Connect YouTube again and retry.")?;
+        pick_vertical_stream(&streams, &broadcasts)
+            .and_then(setup_of)
+            .ok_or_else(|| {
+                "Your YouTube channel has no vertical stream key yet: in YouTube Studio's Stream page,                  set Vertical canvas to Encoder, then try again"
                     .into()
             })
     }
@@ -985,6 +1024,38 @@ mod tests {
         assert_eq!(
             pick_stream(&streams, &none).and_then(setup_of).unwrap().key,
             "aaaa-1111"
+        );
+    }
+
+    #[test]
+    fn the_vertical_stream_is_picked_by_its_title() {
+        let streams = serde_json::json!({ "items": [
+            stream("s1", "Vertical stream key", "vvvv-1111", "inactive"),
+            stream("s2", "Default stream key", "aaaa-2222", "inactive"),
+            stream("s3", "Vertical (old)", "vvvv-3333", "inactive"),
+        ]});
+        // s1 is some broadcast's horizontal feed: the unbound vertical stream wins.
+        let bound = serde_json::json!({ "items": [broadcast("b1", "ready", "s1", true)] });
+        let key = |b: &Value| {
+            pick_vertical_stream(&streams, b)
+                .and_then(setup_of)
+                .unwrap()
+                .key
+        };
+        assert_eq!(key(&bound), "vvvv-3333");
+        let none = serde_json::json!({ "items": [] });
+        assert_eq!(key(&none), "vvvv-1111");
+
+        // Without a vertical stream there's nothing to pick, and the horizontal feed never
+        // falls back to the vertical one.
+        let plain = serde_json::json!({ "items": [
+            stream("s1", "Vertical stream key", "vvvv-1111", "inactive"),
+            stream("s2", "Scheduled", "bbbb-2222", "inactive"),
+        ]});
+        assert!(pick_vertical_stream(&serde_json::json!({ "items": [] }), &none).is_none());
+        assert_eq!(
+            pick_stream(&plain, &none).and_then(setup_of).unwrap().key,
+            "bbbb-2222"
         );
     }
 

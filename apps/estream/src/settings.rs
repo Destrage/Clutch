@@ -524,6 +524,20 @@ pub struct DestinationConfig {
     /// Each setup's own details for this destination, by setup name. The Go live window fills
     /// in from these first.
     pub setup_details: BTreeMap<String, StreamDetails>,
+    /// For YouTube: whether this is the broadcast's horizontal feed or its vertical one.
+    pub youtube_feed: YouTubeFeed,
+}
+
+/// Which of a dual-format YouTube stream's feeds a YouTube destination sends.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum YouTubeFeed {
+    /// The broadcast itself: Go live details, chat, viewers, status (every YouTube destination
+    /// before dual format).
+    #[default]
+    Horizontal,
+    /// Only video, on the stream key YouTube Studio gives the vertical canvas.
+    Vertical,
 }
 
 impl Default for DestinationConfig {
@@ -536,6 +550,7 @@ impl Default for DestinationConfig {
             channel: String::new(),
             details: StreamDetails::default(),
             setup_details: BTreeMap::new(),
+            youtube_feed: YouTubeFeed::default(),
         }
     }
 }
@@ -561,6 +576,13 @@ impl StreamDetails {
 }
 
 impl DestinationConfig {
+    /// A YouTube destination that sends only the vertical feed of the broadcast another
+    /// YouTube destination stands for.
+    pub fn is_vertical_feed(&self) -> bool {
+        self.stream.service == estream_media::Service::YouTube
+            && self.youtube_feed == YouTubeFeed::Vertical
+    }
+
     /// `setup`'s own details for this destination (only the platforms it has saved).
     pub fn own_details(&self, setup: &str) -> StreamDetails {
         self.setup_details.get(setup).cloned().unwrap_or_default()
@@ -1306,6 +1328,31 @@ mod tests {
         });
         let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(back.destinations[0].details, s.destinations[0].details);
+    }
+
+    #[test]
+    fn youtube_feeds_load_as_horizontal_and_round_trip() {
+        let old: Settings = serde_json::from_str(
+            r#"{ "destinations": [{ "name": "YouTube", "stream": { "service": "you_tube" } }] }"#,
+        )
+        .unwrap();
+        assert_eq!(old.destinations[0].youtube_feed, YouTubeFeed::Horizontal);
+        assert!(!old.destinations[0].is_vertical_feed());
+
+        let mut s = Settings::default();
+        let mut vertical = DestinationConfig {
+            youtube_feed: YouTubeFeed::Vertical,
+            ..Default::default()
+        };
+        // Only a YouTube destination can be a vertical feed.
+        assert!(!vertical.is_vertical_feed());
+        vertical.stream.service = estream_media::Service::YouTube;
+        assert!(vertical.is_vertical_feed());
+        s.destinations.push(vertical);
+        let text = serde_json::to_string(&s).unwrap();
+        assert!(text.contains(r#""youtube_feed":"vertical""#));
+        let back: Settings = serde_json::from_str(&text).unwrap();
+        assert!(back.destinations[0].is_vertical_feed());
     }
 
     #[test]
