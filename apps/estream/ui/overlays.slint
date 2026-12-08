@@ -1596,6 +1596,14 @@ export component SettingsDialog inherits Modal {
                         }
                     }
                     Text { text: "Discord"; color: Theme.text; font-size: Theme.font-m; font-weight: 700; }
+                    SettingRow {
+                        label: "Skip unlisted and private YouTube";
+                        hint: "Nothing is posted when only those are live; with other platforms, the YouTube link is left out";
+                        HorizontalLayout {
+                            alignment: start;
+                            Toggle { checked: root.form.share-skip-hidden; toggled(v) => { root.set("share-skip-hidden", v ? 1 : 0); } }
+                        }
+                    }
                     if root.form.share-webhooks.length == 0: Text {
                         text: "No Discord channels yet. In Discord: Server settings → Integrations → Webhooks → New webhook, pick the channel, then Copy webhook URL and paste it below.";
                         color: Theme.text-faint;

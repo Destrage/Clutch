@@ -458,6 +458,8 @@ pub struct ShareSettings {
     /// The share message, with placeholders (see `share::PLACEHOLDERS`).
     pub template: String,
     pub webhooks: Vec<DiscordWebhook>,
+    /// The go-live announcement leaves out YouTube broadcasts set to Unlisted or Private.
+    pub skip_hidden_youtube: bool,
 }
 
 impl Default for ShareSettings {
@@ -465,6 +467,7 @@ impl Default for ShareSettings {
         Self {
             template: crate::share::DEFAULT_TEMPLATE.into(),
             webhooks: Vec::new(),
+            skip_hidden_youtube: true,
         }
     }
 }
@@ -1353,6 +1356,17 @@ mod tests {
         assert!(text.contains(r#""youtube_feed":"vertical""#));
         let back: Settings = serde_json::from_str(&text).unwrap();
         assert!(back.destinations[0].is_vertical_feed());
+    }
+
+    #[test]
+    fn hidden_youtube_announcements_are_skipped_by_default() {
+        let old: Settings =
+            serde_json::from_str(r#"{ "share": { "template": "{links}", "webhooks": [] } }"#)
+                .unwrap();
+        assert!(old.share.skip_hidden_youtube);
+        let off: Settings =
+            serde_json::from_str(r#"{ "share": { "skip_hidden_youtube": false } }"#).unwrap();
+        assert!(!off.share.skip_hidden_youtube);
     }
 
     #[test]
