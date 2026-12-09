@@ -320,6 +320,7 @@ export component AppWindow inherits Window {
     callback details-flag(int, string, bool);
     callback details-choose(int, string, int);
     callback details-retry(int);
+    callback details-studio(int);
     callback details-skip(int);
     callback details-set-ask(bool);
     callback details-go();
@@ -1196,6 +1197,7 @@ export component AppWindow inherits Window {
         flag(i, field, value) => { root.details-flag(i, field, value); }
         choose(i, field, value) => { root.details-choose(i, field, value); }
         retry(i) => { root.details-retry(i); }
+        studio(i) => { root.details-studio(i); }
         skip(i) => { root.details-skip(i); }
         set-ask(v) => { root.details-set-ask(v); }
         go => { root.details-go(); }
