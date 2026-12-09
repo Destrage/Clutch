@@ -30,15 +30,22 @@ new broadcast a Refresh button that loads the broadcasts again.
 - **WHEN** the user goes live without a vertical feed
 - **THEN** the YouTube section shows no vertical canvas line
 
+### Requirement: YouTube latency is Clutch's setting
+The YouTube latency in the Go live window SHALL be the setup's, else the last one used, else Normal.
+It SHALL NOT be copied from a broadcast waiting on the key or from the channel's last broadcast.
+
+#### Scenario: Studio set Ultra-low
+- **WHEN** YouTube Studio made a broadcast on the key with Ultra-low latency and the setup uses
+  Normal
+- **THEN** the window chooses that broadcast with Normal latency, and Clutch applies Normal to it
+
 ## MODIFIED Requirements
 
 ### Requirement: Stream details per setup
 Each setup SHALL keep its own go-live details for each destination. Going live and Save SHALL
 store the details in the open setup. The Go live window SHALL pre-fill each section from the open
 setup's details, and only without them from the channel's current details or the destination's
-last details. Hotkey, macro and remote starts SHALL use the open setup's details. YouTube latency
-SHALL be Clutch's own setting: the setup's, else the last one used, else Normal. It SHALL NOT be
-copied from a broadcast waiting on the key or from the channel's last broadcast.
+last details. Hotkey, macro and remote starts SHALL use the open setup's details.
 
 #### Scenario: Switching games
 - **WHEN** the user went live with the Apex setup titled "Apex with friends" in category Apex
