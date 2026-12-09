@@ -28,7 +28,12 @@ pub fn load_youtube(
         tracing::debug!(error = %e, "YouTube categories");
         Vec::new()
     });
-    let new = saved.cloned().unwrap_or_else(|| session.last_details());
+    // Latency is Clutch's own setting (Normal until the user picks another): the last broadcast
+    // may be one YouTube Studio made with its own latency.
+    let new = saved.cloned().unwrap_or_else(|| BroadcastDetails {
+        latency: Latency::Normal,
+        ..session.last_details()
+    });
     Ok(YouTubeLoaded {
         broadcasts,
         categories,
@@ -563,7 +568,12 @@ impl Window {
                 if index == 0 {
                     *details = loaded.new.clone();
                 } else if let Some(b) = loaded.broadcasts.get(index - 1) {
+                    // The latency picked here stays on a broadcast that hasn't started.
+                    let latency = details.latency;
                     *details = b.details.clone();
+                    if can_edit(b) {
+                        details.latency = latency;
+                    }
                 } else {
                     return;
                 }
@@ -744,6 +754,13 @@ impl Window {
                         first_choice(&loaded.broadcasts, &s.key, live)
                     };
                     let own = s.saved.youtube.clone().filter(|_| s.own);
+                    // Clutch's latency (the setup's or the last one used, else Normal), not the
+                    // one a waiting broadcast copied in YouTube Studio.
+                    let latency = s
+                        .saved
+                        .youtube
+                        .as_ref()
+                        .map_or(Latency::Normal, |d| d.latency);
                     if let Form::YouTube {
                         loaded: l,
                         choice,
@@ -752,17 +769,7 @@ impl Window {
                     {
                         *choice = first.map_or(0, |n| n + 1);
                         *details = match first {
-                            Some(n) => {
-                                let b = &loaded.broadcasts[n];
-                                match own {
-                                    // One waiting on the key (as Studio makes, a copy of the last
-                                    // stream's) gets what the setup says viewers see.
-                                    Some(own) if !live && can_edit(b) => {
-                                        with_setup_details(&b.details, &own)
-                                    }
-                                    _ => b.details.clone(),
-                                }
-                            }
+                            Some(n) => chosen_details(&loaded.broadcasts[n], own, latency, live),
                             None => loaded.new.clone(),
                         };
                         *l = Some(loaded);
@@ -930,6 +937,25 @@ impl Window {
 /// Whether a broadcast hasn't started yet (its latency and auto-start can still change).
 fn can_edit(b: &Broadcast) -> bool {
     matches!(b.status.as_str(), "created" | "ready")
+}
+
+/// The form for broadcast `b` as the window opens: a waiting one (as Studio makes, a copy of the
+/// last stream's) gets what the setup says viewers see (`own`) and Clutch's `latency`.
+fn chosen_details(
+    b: &Broadcast,
+    own: Option<BroadcastDetails>,
+    latency: Latency,
+    live: bool,
+) -> BroadcastDetails {
+    if live || !can_edit(b) {
+        return b.details.clone();
+    }
+    let mut d = match own {
+        Some(own) => with_setup_details(&b.details, &own),
+        None => b.details.clone(),
+    };
+    d.latency = latency;
+    d
 }
 
 /// A waiting broadcast's details with what a setup says viewers see: title, description,
@@ -1376,6 +1402,31 @@ mod tests {
         empty.setup_details.clear();
         let w = Window::remembered(&[(0, &empty)], sessions(), "Apex");
         assert!(!w.has_sections());
+    }
+
+    #[test]
+    fn a_waiting_broadcast_gets_clutchs_latency() {
+        let studio = Broadcast {
+            id: "b".into(),
+            details: BroadcastDetails {
+                title: "Copied by Studio".into(),
+                latency: Latency::UltraLow,
+                ..Default::default()
+            },
+            scheduled: String::new(),
+            status: "ready".into(),
+            stream: None,
+        };
+        let d = chosen_details(&studio, None, Latency::Normal, false);
+        assert_eq!(d.latency, Latency::Normal);
+        assert_eq!(d.title, "Copied by Studio");
+        // While live it can't change: the broadcast's own stays.
+        let mut on = studio.clone();
+        on.status = "live".into();
+        assert_eq!(
+            chosen_details(&on, None, Latency::Normal, true).latency,
+            Latency::UltraLow
+        );
     }
 
     #[test]

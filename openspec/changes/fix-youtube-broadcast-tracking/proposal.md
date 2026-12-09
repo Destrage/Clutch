@@ -20,10 +20,13 @@ long hint that is easy to skip, and the Go live window said nothing.
   broadcast's page, else the Stream page) and, for a new broadcast, Refresh to load and pick the
   broadcast Studio made.
 - The Settings hint on a vertical feed is cut to one direct sentence.
+- YouTube latency is Clutch's own setting (the setup's, else the last used, else Normal). It is no
+  longer copied from a broadcast waiting on the key or from the channel's last broadcast, which
+  YouTube Studio may have set to Ultra-low (the cause of the lagging Dec 9 stream).
 
 ## Impact
 - Affected specs: streaming (new requirements "Following the live YouTube broadcast" and
-  "Vertical canvas reminder").
+  "Vertical canvas reminder"; modified "Stream details per setup").
 - Affected code: `apps/estream` (`youtube.rs` `LiveState::Live`, `app.rs` YouTube status and
   share link, `golive.rs` and `ui/golive.slint` note and buttons, `ui/overlays.slint` hint).
 - No API quota change.

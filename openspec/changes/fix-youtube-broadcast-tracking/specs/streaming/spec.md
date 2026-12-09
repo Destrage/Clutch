@@ -29,3 +29,46 @@ new broadcast a Refresh button that loads the broadcasts again.
 #### Scenario: No vertical feed
 - **WHEN** the user goes live without a vertical feed
 - **THEN** the YouTube section shows no vertical canvas line
+
+## MODIFIED Requirements
+
+### Requirement: Stream details per setup
+Each setup SHALL keep its own go-live details for each destination. Going live and Save SHALL
+store the details in the open setup. The Go live window SHALL pre-fill each section from the open
+setup's details, and only without them from the channel's current details or the destination's
+last details. Hotkey, macro and remote starts SHALL use the open setup's details. YouTube latency
+SHALL be Clutch's own setting: the setup's, else the last one used, else Normal. It SHALL NOT be
+copied from a broadcast waiting on the key or from the channel's last broadcast.
+
+#### Scenario: Switching games
+- **WHEN** the user went live with the Apex setup titled "Apex with friends" in category Apex
+  Legends, switches to the PUBG setup that was saved with "PUBG squads" in category PUBG, and
+  clicks Go Live
+- **THEN** the window shows "PUBG squads" and PUBG on Twitch and Kick, and PUBG's YouTube title and
+  description
+
+#### Scenario: Switching back
+- **WHEN** the user then switches back to the Apex setup and clicks Go Live
+- **THEN** the window shows "Apex with friends" and Apex Legends again, although the channels still
+  show PUBG
+
+#### Scenario: Setup without details
+- **WHEN** the user opens a new setup that has never been saved or streamed with
+- **THEN** the window pre-fills from the channel's current details, else the destination's last
+  details, as before, with Normal latency
+
+#### Scenario: Hotkey start
+- **WHEN** the user starts the stream with a hotkey in the PUBG setup
+- **THEN** Clutch applies the PUBG setup's details on every connected platform before the video
+  starts
+
+#### Scenario: Existing details carried over
+- **WHEN** a user with remembered details starts this version for the first time
+- **THEN** the Go live window fills in as before, and going live keeps the details in the open
+  setup
+
+#### Scenario: Broadcast waiting on YouTube
+- **WHEN** the PUBG setup has its own YouTube details with Normal latency and YouTube Studio has a
+  broadcast waiting on the key, copied from the last Apex stream with Ultra-low latency
+- **THEN** the window chooses that broadcast with the PUBG setup's title, description, privacy,
+  category and Normal latency, and keeps the broadcast's auto-start
