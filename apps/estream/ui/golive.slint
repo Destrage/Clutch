@@ -52,6 +52,8 @@ export struct DetailsSection {
     /// Twitch: languages to pick from, and the chosen one.
     languages: [string],
     language: int,
+    /// YouTube with a vertical feed: the one step left in YouTube Studio ("" none).
+    vertical-note: string,
 }
 
 /// Each connected platform's stream details, applied before the video starts.
@@ -82,6 +84,8 @@ export component StreamDetailsDialog inherits Modal {
     callback flag(int, string, bool);
     callback choose(int, string, int);
     callback retry(int);
+    /// Open YouTube Studio where the section's vertical canvas is set.
+    callback studio(int);
     callback skip(int);
     callback set-ask(bool);
     callback go();
@@ -211,6 +215,33 @@ export component StreamDetailsDialog inherits Modal {
                                 options: s.broadcasts;
                                 current-index: s.broadcast;
                                 selected(v) => { root.choose(i, "broadcast", v); }
+                            }
+                            if s.vertical-note != "": Rectangle {
+                                border-radius: Theme.radius-s;
+                                border-width: 1px;
+                                border-color: Theme.accent;
+                                background: Theme.accent-soft;
+                                height: note.preferred-height;
+                                note := HorizontalLayout {
+                                    padding: 10px;
+                                    spacing: 8px;
+                                    Text {
+                                        text: s.vertical-note;
+                                        color: Theme.text;
+                                        font-size: Theme.font-s;
+                                        wrap: word-wrap;
+                                        vertical-alignment: center;
+                                        horizontal-stretch: 1;
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Button { text: "Open YouTube Studio"; kind: "ghost"; clicked => { root.studio(i); } }
+                                    }
+                                    if s.broadcast == 0: VerticalLayout {
+                                        alignment: center;
+                                        Button { text: "Refresh"; kind: "ghost"; tooltip: "Load the broadcasts again"; clicked => { root.retry(i); } }
+                                    }
+                                }
                             }
                             TextField {
                                 label: "Title";

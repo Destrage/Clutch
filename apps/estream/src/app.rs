@@ -445,7 +445,7 @@ impl YouTubeWatch {
                 let mut created = created;
                 while !s.load(Ordering::Acquire) {
                     let state = session.live_state(&k);
-                    let live = state == Some(LiveState::Live);
+                    let live = matches!(state, Some(LiveState::Live { .. }));
                     // The broadcast was bound before the video started, so auto-start should
                     // act; if it hasn't by now, start it, until it's live.
                     if state == Some(LiveState::Starting)
@@ -2571,24 +2571,27 @@ impl App {
             if watch.state.as_ref() != Some(&state) {
                 changed = Some(state.clone());
             }
-            watch.seen_live |= state == LiveState::Live;
+            watch.seen_live |= matches!(state, LiveState::Live { .. });
             watch.state = Some(state);
         }
         let seen_live = watch.seen_live;
         let current = watch.state.clone();
-        if seen_live {
-            self.yt_created = None;
-        }
+        let note = match &changed {
+            Some(LiveState::Live { broadcast }) => self.youtube_went_live(live, broadcast),
+            _ => None,
+        };
         if let (Some(i), Some(state)) = (live, &current)
             && let Some(row) = rows.get_mut(i)
-            && *state != LiveState::Live
+            && !matches!(state, LiveState::Live { .. })
         {
             row.info = state.line().into();
             row.health = 2;
         }
         let Some(state) = changed else { return };
         match state {
-            LiveState::Live => self.toast("Live on YouTube".into(), false),
+            LiveState::Live { .. } => {
+                self.toast(note.unwrap_or_else(|| "Live on YouTube".into()), false);
+            }
             LiveState::Starting => {}
             LiveState::WaitingToStart { broadcast } => self.toast_with_action(
                 "YouTube is getting your video, but the broadcast waits to be started (auto-start is off)"
@@ -2651,9 +2654,32 @@ impl App {
     /// Deletes the broadcast Clutch created when the stream ends before it went live, so it
     /// doesn't stay on the channel as an upcoming stream holding the stream key.
     fn drop_unused_broadcast(&mut self) {
-        let Some((id, _)) = self.yt_created.take() else {
-            return;
-        };
+        if let Some((id, _)) = self.yt_created.take() {
+            self.delete_if_unused(id);
+        }
+    }
+
+    /// YouTube went live on `broadcast` for destination `config`. When that isn't the broadcast
+    /// Clutch created (YouTube Studio's own one on the same key can win), Clutch's one is deleted
+    /// now and the share link points at the live one: the note to show, if so.
+    fn youtube_went_live(&mut self, config: Option<usize>, broadcast: &str) -> Option<String> {
+        let created = self.yt_created.take();
+        if let Some(i) = config {
+            let url = format!("https://www.youtube.com/watch?v={broadcast}");
+            self.share_youtube.insert(i, url);
+        }
+        let (id, _) = created.filter(|(id, _)| id != broadcast)?;
+        tracing::info!(%id, live = %broadcast, "YouTube went live on another broadcast");
+        self.delete_if_unused(id);
+        Some(
+            "Live on YouTube, on YouTube Studio's broadcast instead of the one Clutch made: \
+             Clutch removed its unused one, and your share link points at the live one"
+                .into(),
+        )
+    }
+
+    /// Deletes broadcast `id` in the background if YouTube says it never went live.
+    fn delete_if_unused(&self, id: String) {
         let youtube = self.youtube.clone();
         let _ = std::thread::Builder::new()
             .name("estream-youtube-delete".into())
@@ -7760,6 +7786,19 @@ impl App {
             }
         }
         self.show_details();
+    }
+
+    /// Opens YouTube Studio where a section's vertical canvas is set.
+    pub fn details_studio(&mut self, row: i32) {
+        let url = self
+            .details
+            .as_ref()
+            .and_then(|d| d.studio_link(d.section_of_row(row)?));
+        if let Some(url) = url
+            && let Err(e) = crate::shell::open_url(&url)
+        {
+            self.toast(format!("Couldn't open YouTube Studio ({e})"), true);
+        }
     }
 
     pub fn details_set_ask(&mut self, ask: bool) {
@@ -16332,6 +16371,7 @@ pub fn install(app: &Shared, w: &AppWindow) -> Vec<slint::Timer> {
     on!(on_details_choose, |a, i, field, value| a
         .details_choose(i, &field, value));
     on!(on_details_retry, |a, i| a.details_retry(i));
+    on!(on_details_studio, |a, i| a.details_studio(i));
     on!(on_details_skip, |a, i| a.details_skip(i));
     on!(on_details_set_ask, |a, v| a.details_set_ask(v));
     on!(on_details_canvas_picked, |a, i| a.details_canvas(i));

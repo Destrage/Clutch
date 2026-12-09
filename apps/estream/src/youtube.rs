@@ -326,13 +326,13 @@ pub struct StreamSetup {
 /// What YouTube is doing with the stream Clutch sends (see [`Session::live_state`]).
 #[derive(Clone, Debug, PartialEq)]
 pub enum LiveState {
-    Live,
+    /// A broadcast on this stream is live: its id (not always the one Clutch created: YouTube
+    /// Studio's own broadcast on the same key can win).
+    Live { broadcast: String },
     /// Starting the broadcast (auto-start, or a start in progress).
     Starting,
     /// Receiving video, but the broadcast waits to be started (auto-start is off).
-    WaitingToStart {
-        broadcast: String,
-    },
+    WaitingToStart { broadcast: String },
     /// The stream exists but YouTube isn't getting video on it yet.
     NoVideo,
     /// No broadcast uses this stream.
@@ -348,7 +348,7 @@ impl LiveState {
     /// One line for the YouTube row of the Live deck.
     pub fn line(&self) -> &'static str {
         match self {
-            LiveState::Live => "Live on YouTube",
+            LiveState::Live { .. } => "Live on YouTube",
             LiveState::Starting => "YouTube is starting your broadcast…",
             LiveState::WaitingToStart { .. } => "Waiting for you to start the broadcast",
             LiveState::NoVideo => "YouTube isn't receiving video yet",
@@ -459,11 +459,13 @@ fn state_of(streams: &Value, broadcasts: &Value, key: &str) -> LiveState {
         .iter()
         .filter(|b| b["contentDetails"]["boundStreamId"].as_str() == Some(id))
         .collect();
-    if mine
+    if let Some(live) = mine
         .iter()
-        .any(|b| b["status"]["lifeCycleStatus"] == "live")
+        .find(|b| b["status"]["lifeCycleStatus"] == "live")
     {
-        return LiveState::Live;
+        return LiveState::Live {
+            broadcast: live["id"].as_str().unwrap_or_default().to_owned(),
+        };
     }
     if mine.is_empty()
         && let Some(setup) = other()
@@ -536,7 +538,7 @@ impl Session {
         pick_vertical_stream(&streams, &broadcasts)
             .and_then(setup_of)
             .ok_or_else(|| {
-                "Your YouTube channel has no vertical stream key yet: in YouTube Studio's Stream page,                  set Vertical canvas to Encoder, then try again"
+                "Your YouTube channel has no vertical stream key yet: in YouTube Studio's Stream page, set Vertical canvas to Encoder, then try again"
                     .into()
             })
     }
@@ -1111,7 +1113,26 @@ mod tests {
                 &list(broadcast("b", "live", "s1", false)),
                 "k1"
             ),
-            LiveState::Live
+            LiveState::Live {
+                broadcast: "b".into()
+            }
+        );
+    }
+
+    #[test]
+    fn the_live_state_names_the_broadcast_that_went_live() {
+        // Clutch's broadcast waits on the key while YouTube Studio's own one went live on it.
+        let streams =
+            serde_json::json!({ "items": [stream("s1", "Default stream key", "k1", "active")] });
+        let both = serde_json::json!({ "items": [
+            broadcast("clutch", "ready", "s1", true),
+            broadcast("studio", "live", "s1", true),
+        ]});
+        assert_eq!(
+            state_of(&streams, &both, "k1"),
+            LiveState::Live {
+                broadcast: "studio".into()
+            }
         );
     }
 

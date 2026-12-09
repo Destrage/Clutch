@@ -247,6 +247,9 @@ pub struct Window {
     auto: bool,
     /// What failed without the window ("YouTube: …"), for a toast.
     pub errors: Vec<String>,
+    /// A YouTube vertical feed streams too: its broadcast needs Vertical canvas → Encoder, which
+    /// only YouTube Studio can set.
+    vertical: bool,
 }
 
 impl Window {
@@ -307,6 +310,7 @@ impl Window {
             applied: Vec::new(),
             auto,
             errors: Vec::new(),
+            vertical: false,
         };
         let mut ready = Vec::new();
         for (config, d) in dests {
@@ -314,6 +318,7 @@ impl Window {
             // A YouTube vertical feed only sends video: the horizontal feed's section is its
             // broadcast.
             if d.is_vertical_feed() {
+                window.vertical = true;
                 continue;
             }
             if !window.sessions.connected(service) {
@@ -426,6 +431,11 @@ impl Window {
                 self.load_one(i, saved);
             }
             Some(SectionState::ApplyFailed(_)) => self.apply_one(i),
+            // Refresh: a broadcast made in YouTube Studio meanwhile shows up (and is chosen).
+            Some(SectionState::Ready) if matches!(self.sections[i].form, Form::YouTube { .. }) => {
+                let saved = self.form_details(i);
+                self.load_one(i, saved);
+            }
             _ => {}
         }
     }
@@ -871,8 +881,38 @@ impl Window {
         self.sections
             .iter()
             .filter(|s| !s.skipped)
-            .map(|s| row(s, self.live, image))
+            .map(|s| row(s, self.live, self.vertical_note(), image))
             .collect()
+    }
+
+    /// Whether the YouTube sections remind about the vertical canvas (going live with a
+    /// vertical feed).
+    fn vertical_note(&self) -> bool {
+        self.vertical && !self.live && !self.saving
+    }
+
+    /// The YouTube Studio page where section `i`'s vertical canvas is set: the chosen
+    /// broadcast's, else the Stream page (which makes Studio's own broadcast on the key).
+    pub fn studio_link(&self, i: usize) -> Option<String> {
+        let Some(Form::YouTube { loaded, choice, .. }) = self.sections.get(i).map(|s| &s.form)
+        else {
+            return None;
+        };
+        let chosen = choice
+            .checked_sub(1)
+            .and_then(|n| loaded.as_ref()?.broadcasts.get(n));
+        Some(match chosen {
+            Some(b) => format!("https://studio.youtube.com/video/{}/livestreaming", b.id),
+            None => {
+                let channel = self.sessions.youtube.account().map(|a| a.channel_id);
+                match channel.filter(|c| !c.is_empty()) {
+                    Some(c) => {
+                        format!("https://studio.youtube.com/channel/{c}/livestreaming/stream")
+                    }
+                    None => "https://studio.youtube.com/".into(),
+                }
+            }
+        })
     }
 
     /// Maps a row of [`Self::rows`] back to its section index.
@@ -1038,6 +1078,7 @@ fn apply_youtube(
 fn row(
     s: &Section,
     live: bool,
+    vertical: bool,
     image: &mut dyn FnMut(&str) -> Option<slint::Image>,
 ) -> crate::ui::DetailsSection {
     use slint::{ModelRc, SharedString, VecModel};
@@ -1104,6 +1145,9 @@ fn row(
             out.auto_start = details.auto_start;
             out.auto_stop = details.auto_stop;
             out.locked = locked || live;
+            if vertical {
+                out.vertical_note = vertical_note(*choice > 0).into();
+            }
         }
         Form::Twitch {
             details,
@@ -1141,6 +1185,15 @@ fn row(
         }
     }
     out
+}
+
+/// The vertical feed's one step in YouTube Studio (the API can't set the vertical canvas).
+fn vertical_note(chosen: bool) -> &'static str {
+    if chosen {
+        "Vertical feed: in YouTube Studio, set this broadcast's Vertical canvas to Encoder before you go live."
+    } else {
+        "Vertical feed: in YouTube Studio's Stream page, set Vertical canvas to Encoder, then click Refresh and pick that broadcast."
+    }
 }
 
 /// The pictures for a list of addresses (empty images while they load).
@@ -1222,6 +1275,12 @@ mod tests {
         let mut old = Some(("gta".to_owned(), Instant::now() - SEARCH_DELAY));
         assert_eq!(due(&mut old), Some("gta".into()));
         assert!(old.is_none());
+    }
+
+    #[test]
+    fn the_vertical_note_says_what_to_do_for_the_choice() {
+        assert!(vertical_note(true).contains("this broadcast's Vertical canvas to Encoder"));
+        assert!(vertical_note(false).contains("click Refresh"));
     }
 
     #[test]
