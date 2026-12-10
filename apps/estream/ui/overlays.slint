@@ -2382,8 +2382,6 @@ export component LivePanel inherits Rectangle {
                         : "Title, category and more for this setup, filled in when you go live";
                     clicked => { root.edit-details(); }
                 }
-                Button { text: "Add platform"; kind: "ghost"; clicked => { root.add-platform(); } }
-                Button { text: "Manage…"; kind: "ghost"; clicked => { root.manage(); } }
             }
             if root.streaming: Rectangle {
                 height: share-row.preferred-height;
@@ -2440,6 +2438,13 @@ export component LivePanel inherits Rectangle {
                         clicked => { root.toggle(i); }
                     }
                 }
+            }
+            // Footer: the header has room only for the title and Stream details.
+            Rectangle { height: 1px; background: Theme.border; }
+            HorizontalLayout {
+                Button { text: "Add platform"; kind: "ghost"; clicked => { root.add-platform(); } }
+                Rectangle { horizontal-stretch: 1; }
+                Button { text: "Manage…"; kind: "ghost"; clicked => { root.manage(); } }
             }
         }
     }
