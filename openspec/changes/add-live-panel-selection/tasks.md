@@ -1,9 +1,8 @@
 ## 1. Selection
 - [x] 1.1 `LiveRow` gains `included: bool`; rows fill it from `DestinationConfig::enabled` and
       drop the "not included in Go Live" text
-- [x] 1.2 `LivePanel` shows a checkbox per row; a `include(int, bool)` callback reaches a
-      `live-include` action that sets `enabled`, saves settings and refreshes the rows and the
-      Settings → Stream list
+- [x] 1.2 `LivePanel` shows a checkbox per row; its `include(int)` callback runs the
+      `dest-enable` setting that Settings → Stream uses, which saves and refreshes the rows
 
 ## 2. Starting several
 - [x] 2.1 `details_only` becomes `Vec<usize>`; a details window opened for several destinations

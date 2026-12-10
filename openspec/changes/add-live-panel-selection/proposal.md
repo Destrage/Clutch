@@ -25,6 +25,6 @@ destinations Go Live will start or how to pick a different set for tonight's str
 - Affected specs: `streaming` (Live panel selection).
 - Affected code: `apps/estream/ui/overlays.slint` (`LivePanel` rows and footer),
   `apps/estream/ui/types.slint` (`LiveRow` gains `included`), `apps/estream/ui/app.slint`
-  (wiring), `apps/estream/src/app.rs` (`live-include` action, rows, starting several
+  (wiring), `apps/estream/src/app.rs` (rows, the footer button, starting several
   destinations: `details_only` becomes a list and `start_destination` handles several).
 - Builds on `fix-live-panel-header` (Add platform and Manage… in the panel footer).
