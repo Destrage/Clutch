@@ -307,8 +307,9 @@ pub struct App {
     share_rx: std::sync::mpsc::Receiver<ShareResult>,
     /// `details` is shown as the Go live window.
     details_shown: bool,
-    /// `details` was opened by one destination's Start (settings index): only it starts.
-    details_only: Option<usize>,
+    /// `details` was opened by the live panel for these destinations (settings indices): only
+    /// they start. Empty: opened by Go Live, every enabled destination starts.
+    details_only: Vec<usize>,
     /// Starting a waiting YouTube broadcast.
     yt_start: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
     /// Viewer counts while live.
@@ -1312,7 +1313,7 @@ impl App {
             share_tx,
             share_rx,
             details_shown: false,
-            details_only: None,
+            details_only: Vec::new(),
             yt_start: None,
             viewers: crate::viewers::ViewerCounts::start(crate::viewers::Accounts {
                 twitch: twitch.clone(),
@@ -7107,7 +7108,7 @@ impl App {
             return;
         }
         self.details_shown = ask;
-        self.details_only = None;
+        self.details_only.clear();
         self.details = Some(window);
         if ask {
             self.show_details();
@@ -7212,7 +7213,7 @@ impl App {
             return;
         }
         self.details_shown = true;
-        self.details_only = None;
+        self.details_only.clear();
         self.details = Some(window);
         self.show_details();
     }
@@ -7720,10 +7721,13 @@ impl App {
             self.toast(format!("Saved\n{}", lines.join("\n")), false);
             return;
         }
-        // Opened by one destination's Start: start just that one (unless it was skipped).
-        if let Some(config) = self.details_only.take() {
-            if !window.skipped().contains(&config) {
-                self.start_destination(config, lines);
+        // Opened by the live panel: start just those destinations (except the skipped ones).
+        let only = std::mem::take(&mut self.details_only);
+        if !only.is_empty() {
+            let skipped = window.skipped();
+            let start: Vec<usize> = only.into_iter().filter(|c| !skipped.contains(c)).collect();
+            if !start.is_empty() {
+                self.start_destinations(&start, lines);
             }
             if !window.errors.is_empty() {
                 self.toast(window.errors.join("\n"), true);
@@ -7848,7 +7852,7 @@ impl App {
             return;
         }
         self.details = None;
-        self.details_only = None;
+        self.details_only.clear();
         if let Some(w) = self.window() {
             // Closed after the Cancel click has finished: removing the window during its own
             // click left the pointer stuck on it, and the next clicks (the destinations panel's
@@ -7865,9 +7869,9 @@ impl App {
     /// Start or stop one destination (by settings index) from the live panel. Starting one whose
     /// platform account is connected sets up its details first, as Go Live does.
     pub fn live_toggle(&mut self, config: usize) {
-        let Some(dest) = self.settings.destinations.get(config) else {
+        if config >= self.settings.destinations.len() {
             return;
-        };
+        }
         let live = self.stream_dests.iter().position(|d| d.config == config);
         let active = match (&self.stream, live) {
             (Some(stream), Some(k)) => stream.destinations()[k].is_active(),
@@ -7886,18 +7890,70 @@ impl App {
             self.show_details();
             return;
         }
+        self.open_live_start(vec![config]);
+    }
+
+    /// The live panel's footer button. Offline it is Go Live (every ticked destination). While
+    /// live it starts the ticked destinations that are off, together, next to the live ones.
+    pub fn live_start_selected(&mut self) {
+        if self.stream.is_none() {
+            self.go_live(self.settings.ask_details);
+            return;
+        }
+        if self.details.is_some() {
+            self.show_details();
+            return;
+        }
+        let targets = self.selected_offline();
+        if targets.is_empty() {
+            return;
+        }
+        self.open_live_start(targets);
+    }
+
+    /// Ticked (enabled) destinations that aren't streaming right now, by settings index.
+    fn selected_offline(&self) -> Vec<usize> {
+        let active: Vec<usize> = match &self.stream {
+            Some(stream) => self
+                .stream_dests
+                .iter()
+                .zip(stream.destinations())
+                .filter(|(_, d)| d.is_active())
+                .map(|(t, _)| t.config)
+                .collect(),
+            None => Vec::new(),
+        };
+        self.settings
+            .destinations
+            .iter()
+            .enumerate()
+            .filter(|(i, d)| d.enabled && !active.contains(i))
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// Sets up the details of `configs` (settings indices), as Go Live does, then starts just
+    /// those destinations.
+    fn open_live_start(&mut self, configs: Vec<usize>) {
+        let dests: Vec<(usize, &crate::settings::DestinationConfig)> = configs
+            .iter()
+            .filter_map(|&c| Some((c, self.settings.destinations.get(c)?)))
+            .collect();
+        if dests.is_empty() {
+            return;
+        }
         let setup = self.collection_name();
         let window = if self.settings.ask_details {
-            crate::golive::Window::open(&[(config, dest)], self.golive_sessions(), &setup)
+            crate::golive::Window::open(&dests, self.golive_sessions(), &setup)
         } else {
-            crate::golive::Window::remembered(&[(config, dest)], self.golive_sessions(), &setup)
+            crate::golive::Window::remembered(&dests, self.golive_sessions(), &setup)
         };
         if !window.has_sections() {
-            self.start_destination(config, Vec::new());
+            self.start_destinations(&configs, Vec::new());
             return;
         }
         self.details_shown = self.settings.ask_details;
-        self.details_only = Some(config);
+        self.details_only = configs;
         self.details = Some(window);
         if self.details_shown {
             self.show_details();
@@ -7906,43 +7962,57 @@ impl App {
         }
     }
 
-    /// Starts one destination (by settings index), next to any already live; `lines` says what
-    /// was set up on its platform.
+    /// Starts one destination (by settings index), next to any already live.
     fn start_destination(&mut self, config: usize, lines: Vec<String>) {
+        self.start_destinations(&[config], lines);
+    }
+
+    /// Starts `configs` (settings indices) together, next to any already live; `lines` says
+    /// what was set up on their platforms.
+    fn start_destinations(&mut self, configs: &[usize], lines: Vec<String>) {
+        // A running upload test would take the stream's upload: stop it.
+        self.upload_test = None;
         let Some(engine) = &self.engine else { return };
-        let Some(dest) = self
-            .settings
-            .destinations
-            .get(config)
-            .map(|d| d.to_destination())
-        else {
+        let picked: Vec<(usize, estream_media::Destination)> = configs
+            .iter()
+            .filter_map(|&c| Some((c, self.settings.destinations.get(c)?.to_destination())))
+            .collect();
+        if picked.is_empty() {
             return;
-        };
-        let live = self.stream_dests.iter().position(|d| d.config == config);
-        match (&mut self.stream, live) {
-            (None, _) => {
-                match estream_media::MultiStream::start(engine, std::slice::from_ref(&dest)) {
+        }
+        match &mut self.stream {
+            None => {
+                let dests: Vec<_> = picked.iter().map(|(_, d)| d.clone()).collect();
+                match estream_media::MultiStream::start(engine, &dests) {
                     Ok(stream) => {
                         self.stream = Some(stream);
-                        self.stream_dests = vec![LiveDest::new(config)];
+                        self.stream_dests = picked.iter().map(|(c, _)| LiveDest::new(*c)).collect();
                     }
                     Err(e) => {
-                        let hint = self.tall_canvas_hint(&e, &[dest.settings.canvas]);
+                        let wanted: Vec<_> = dests.iter().map(|d| d.settings.canvas).collect();
+                        let hint = self.tall_canvas_hint(&e, &wanted);
                         self.toast(format!("Couldn't go live: {e}{hint}"), true);
                         return;
                     }
                 }
             }
-            (Some(stream), Some(k)) => {
-                stream.restart_destination(engine, k, &dest);
-                self.stream_dests[k] = LiveDest::new(config);
-            }
-            (Some(stream), None) => {
-                stream.add_destination(engine, &dest);
-                self.stream_dests.push(LiveDest::new(config));
+            Some(stream) => {
+                for (config, dest) in &picked {
+                    match self.stream_dests.iter().position(|d| d.config == *config) {
+                        Some(k) => {
+                            stream.restart_destination(engine, k, dest);
+                            self.stream_dests[k] = LiveDest::new(*config);
+                        }
+                        None => {
+                            stream.add_destination(engine, dest);
+                            self.stream_dests.push(LiveDest::new(*config));
+                        }
+                    }
+                }
             }
         }
-        let mut text = format!("Going live on {}", dest.name);
+        let names: Vec<&str> = picked.iter().map(|(_, d)| d.name.as_str()).collect();
+        let mut text = format!("Going live on {}", names.join(", "));
         for line in lines {
             text.push('\n');
             text.push_str(&line);
@@ -9285,13 +9355,10 @@ impl App {
             .map(|d| LiveRow {
                 name: d.name.clone().into(),
                 state: 0,
-                info: if d.enabled {
-                    "Off".into()
-                } else {
-                    "Off · not included in Go Live".into()
-                },
+                info: "Off".into(),
                 health: 0,
                 viewers: -1,
+                included: d.enabled,
             })
             .collect();
         let mut summary = Vec::new();
@@ -9357,6 +9424,7 @@ impl App {
                         info: info.into(),
                         health,
                         viewers: -1,
+                        included: row.included,
                     };
                 }
             }
@@ -9385,6 +9453,13 @@ impl App {
         w.set_viewers_total(total.map_or(-1, |n| n.min(i32::MAX as u64) as i32));
         let active: Vec<LiveRow> = rows.iter().filter(|r| r.state != 0).cloned().collect();
         sync_model(&self.live_active_model, active);
+        // The live panel's footer button: Go Live on every ticked destination, or while live,
+        // start the ticked ones that are off.
+        let start_count = rows
+            .iter()
+            .filter(|r| r.included && (self.stream.is_none() || r.state == 0 || r.state == 4))
+            .count();
+        w.set_live_start_count(start_count as i32);
         sync_model(&self.live_model, rows);
 
         let Some(stream) = &self.stream else {
@@ -10592,6 +10667,8 @@ impl App {
                 if let Some(d) = self.settings.destinations.get_mut(i) {
                     d.enabled = !d.enabled;
                 }
+                // The live panel's checkboxes show it too.
+                self.update_outputs();
             }
             "dest-youtube-feed" => {
                 if let Some(d) = self
@@ -16453,6 +16530,7 @@ pub fn install(app: &Shared, w: &AppWindow) -> Vec<slint::Timer> {
     on!(on_clips_text, |a, f, s| a.clips_text(&f, &s));
     on!(on_settings_text, |a, k, v| a.settings_text(&k, &v));
     on!(on_live_toggle, |a, i| a.live_toggle(i.max(0) as usize));
+    on!(on_live_start_selected, |a| a.live_start_selected());
     on!(on_var_act, |a, k, id, v| a.var_act(&k, &id, &v));
     on!(on_transition_set, |a, k, v| a.transition_set(&k, v));
     on!(on_studio_go, |a, m| a.studio_go(&m));

@@ -1547,6 +1547,41 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The live panel's checkboxes are the destinations' "included in Go Live" setting: the
+    /// choice is saved and is what Go Live starts.
+    #[test]
+    fn go_live_choice_survives_a_reload() {
+        let dir = std::env::temp_dir().join(format!("estream-golive-pick-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        // Kick and YouTube Vertical unticked.
+        let s = Settings {
+            destinations: [
+                ("Kick", false),
+                ("Twitch", true),
+                ("YouTube", true),
+                ("YouTube Vertical", false),
+            ]
+            .iter()
+            .map(|(n, on)| DestinationConfig {
+                name: (*n).to_owned(),
+                enabled: *on,
+                ..Default::default()
+            })
+            .collect(),
+            ..Default::default()
+        };
+        s.save(&path);
+        let loaded = Settings::load(&path);
+        let picked: Vec<usize> = loaded
+            .enabled_destinations()
+            .iter()
+            .map(|(i, _)| *i)
+            .collect();
+        assert_eq!(picked, vec![1, 2]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn single_stream_settings_migrate_to_a_destination() {
         let dir = std::env::temp_dir().join(format!("estream-migrate-{}", std::process::id()));

@@ -2349,6 +2349,12 @@ export component LivePanel inherits Rectangle {
     callback toggle(int);
     callback manage();
     callback add-platform();
+    /// Tick or untick a destination for Go Live (settings index).
+    callback include(int);
+    /// Destinations the footer button would start: the ticked ones, or while live the ticked
+    /// ones that are off.
+    in property <int> start-count;
+    callback start-selected();
     callback dismiss();
 
     // Click-away layer.
@@ -2414,6 +2420,32 @@ export component LivePanel inherits Rectangle {
                 VerticalLayout {
                     alignment: center;
                     Rectangle {
+                        width: 18px;
+                        height: 18px;
+                        border-radius: 4px;
+                        background: r.included ? Theme.accent : transparent;
+                        border-width: r.included ? 0px : 1px;
+                        border-color: tick.has-hover ? Theme.text-muted : Theme.border-strong;
+                        accessible-role: checkbox;
+                        accessible-label: "Include " + r.name + " in Go Live";
+                        accessible-checked: r.included;
+                        accessible-action-default => { root.include(i); }
+                        if r.included: Icon {
+                            source: Icons.check;
+                            size: 14px;
+                            tint: Theme.on-accent;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                        }
+                        tick := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.include(i); }
+                        }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
                         width: 8px;
                         height: 8px;
                         border-radius: 4px;
@@ -2445,6 +2477,16 @@ export component LivePanel inherits Rectangle {
                 Button { text: "Add platform"; kind: "ghost"; clicked => { root.add-platform(); } }
                 Rectangle { horizontal-stretch: 1; }
                 Button { text: "Manage…"; kind: "ghost"; clicked => { root.manage(); } }
+                if root.rows.length > 0 && (!root.streaming || root.start-count > 0): Button {
+                    text: root.streaming ? "Start " + root.start-count + " selected"
+                        : root.start-count == 0 ? "Pick destinations"
+                        : "Go live on " + root.start-count;
+                    kind: root.streaming ? "default" : "live";
+                    enabled: root.start-count > 0;
+                    tooltip: root.streaming ? "Start the ticked destinations that are off, next to the live ones"
+                        : "Go live on every ticked destination";
+                    clicked => { root.start-selected(); }
+                }
             }
         }
     }

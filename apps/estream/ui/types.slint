@@ -382,6 +382,8 @@ export struct LiveRow {
     info: string,
     /// 1 good, 2 congested / connecting, 3 failing
     health: int,
+    /// Go Live includes it (the destination's ticked checkbox).
+    included: bool,
 }
 
 /// A shared stream info value in the live panel (game, next stream, countdowns).
