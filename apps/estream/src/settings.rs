@@ -1554,17 +1554,23 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("estream-golive-pick-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("settings.json");
-        let mut s = Settings::default();
-        s.destinations = ["Kick", "Twitch", "YouTube", "YouTube Vertical"]
+        // Kick and YouTube Vertical unticked.
+        let s = Settings {
+            destinations: [
+                ("Kick", false),
+                ("Twitch", true),
+                ("YouTube", true),
+                ("YouTube Vertical", false),
+            ]
             .iter()
-            .map(|n| DestinationConfig {
+            .map(|(n, on)| DestinationConfig {
                 name: (*n).to_owned(),
-                enabled: true,
+                enabled: *on,
                 ..Default::default()
             })
-            .collect();
-        s.destinations[0].enabled = false;
-        s.destinations[3].enabled = false;
+            .collect(),
+            ..Default::default()
+        };
         s.save(&path);
         let loaded = Settings::load(&path);
         let picked: Vec<usize> = loaded
