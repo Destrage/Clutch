@@ -14,6 +14,6 @@
 
 ## 3. Checks
 - [x] 3.1 Unit test: rows report `included`; toggling saves and survives a reload
-- [ ] 3.2 Build, then check the panel in the app: tick two of four, Go live on 2 starts those two;
+- [x] 3.2 Build, then check the panel in the app: tick two of four, Go live on 2 starts those two;
       while live, tick a third and Start 1 selected adds it without restarting the others
 - [x] 3.3 `openspec validate add-live-panel-selection --strict`
