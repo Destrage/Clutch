@@ -264,8 +264,9 @@ impl Window {
         dests: &[(usize, &crate::settings::DestinationConfig)],
         sessions: Sessions,
         setup: &str,
+        set: &str,
     ) -> Self {
-        Self::start(dests, sessions, setup, Mode::GoLive)
+        Self::start(dests, sessions, setup, set, Mode::GoLive)
     }
 
     /// The window for editing the running stream's details (the channels as they are now).
@@ -273,7 +274,7 @@ impl Window {
         dests: &[(usize, &crate::settings::DestinationConfig)],
         sessions: Sessions,
     ) -> Self {
-        Self::start(dests, sessions, "", Mode::Live)
+        Self::start(dests, sessions, "", "", Mode::Live)
     }
 
     /// The window for saving `setup`'s details without going live.
@@ -281,8 +282,9 @@ impl Window {
         dests: &[(usize, &crate::settings::DestinationConfig)],
         sessions: Sessions,
         setup: &str,
+        set: &str,
     ) -> Self {
-        Self::start(dests, sessions, setup, Mode::Save)
+        Self::start(dests, sessions, setup, set, Mode::Save)
     }
 
     /// The same work without the window, with `setup`'s details (else the ones used last):
@@ -292,14 +294,16 @@ impl Window {
         dests: &[(usize, &crate::settings::DestinationConfig)],
         sessions: Sessions,
         setup: &str,
+        set: &str,
     ) -> Self {
-        Self::start(dests, sessions, setup, Mode::Auto)
+        Self::start(dests, sessions, setup, set, Mode::Auto)
     }
 
     fn start(
         dests: &[(usize, &crate::settings::DestinationConfig)],
         sessions: Sessions,
         setup: &str,
+        set: &str,
         mode: Mode,
     ) -> Self {
         let (live, auto) = (mode == Mode::Live, mode == Mode::Auto);
@@ -335,7 +339,7 @@ impl Window {
             let own = if live {
                 StreamDetails::default()
             } else {
-                d.own_details(setup)
+                d.own_details(setup, set)
             };
             let saved = own.clone().or(&d.details);
             let (has_saved, has_own) = match service {
@@ -504,6 +508,61 @@ impl Window {
             None => {}
         }
         saved
+    }
+
+    /// A set of details was chosen: each section takes what `details` (by settings index) has
+    /// for its platform; platforms the set has nothing for stay as they are. A YouTube
+    /// broadcast that is already chosen keeps how it runs (latency, auto-start), as a waiting
+    /// broadcast does when the window opens; a new broadcast takes the set's whole form.
+    pub fn fill_from(&mut self, details: impl Fn(usize) -> StreamDetails) {
+        let live = self.live;
+        for s in &mut self.sections {
+            let own = details(s.config);
+            let mut changed = true;
+            match &mut s.form {
+                Form::YouTube {
+                    details, choice, ..
+                } => match &own.youtube {
+                    Some(y) if *choice == 0 && !live => *details = y.clone(),
+                    Some(y) => *details = with_setup_details(details, y),
+                    None => changed = false,
+                },
+                Form::Twitch {
+                    details,
+                    results,
+                    search,
+                    asked,
+                    typed,
+                } => match &own.twitch {
+                    Some(t) => {
+                        *details = t.clone();
+                        results.clear();
+                        (*search, *asked) = (None, None);
+                        typed.clear();
+                    }
+                    None => changed = false,
+                },
+                Form::Kick {
+                    details,
+                    results,
+                    search,
+                    asked,
+                    typed,
+                } => match &own.kick {
+                    Some(k) => {
+                        *details = k.clone();
+                        results.clear();
+                        (*search, *asked) = (None, None);
+                        typed.clear();
+                    }
+                    None => changed = false,
+                },
+            }
+            if changed {
+                s.saved = own.or(&s.saved);
+                s.own = true;
+            }
+        }
     }
 
     // ---- Editing ----
@@ -1262,6 +1321,7 @@ fn broadcast_label(b: &Broadcast) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::DEFAULT_SET;
 
     #[test]
     fn the_channel_wins_over_the_saved_details() {
@@ -1348,8 +1408,17 @@ mod tests {
         d.details.kick = Some(kick("Apex with friends", "Apex Legends"));
         d.keep_setup_details(
             "PUBG",
+            DEFAULT_SET,
             StreamDetails {
                 kick: Some(kick("PUBG squads", "PUBG: Battlegrounds")),
+                ..Default::default()
+            },
+        );
+        d.keep_setup_details(
+            "PUBG",
+            "Duos",
+            StreamDetails {
+                kick: Some(kick("PUBG duos", "PUBG: Battlegrounds")),
                 ..Default::default()
             },
         );
@@ -1366,7 +1435,7 @@ mod tests {
     #[test]
     fn the_setup_details_fill_the_window_without_asking_the_channel() {
         let d = kick_destination();
-        let w = Window::open(&[(0, &d)], sessions(), "PUBG");
+        let w = Window::open(&[(0, &d)], sessions(), "PUBG", DEFAULT_SET);
         assert_eq!(w.sections.len(), 1);
         // Ready at once: the channel (still showing the last game) isn't read.
         assert_eq!(w.sections[0].state, SectionState::Ready);
@@ -1382,7 +1451,7 @@ mod tests {
             )]
         );
 
-        let w = Window::saving(&[(0, &d)], sessions(), "PUBG");
+        let w = Window::saving(&[(0, &d)], sessions(), "PUBG", DEFAULT_SET);
         assert!(w.saving && !w.live);
         assert_eq!(kick_form(&w), kick("PUBG squads", "PUBG: Battlegrounds"));
     }
@@ -1390,18 +1459,33 @@ mod tests {
     #[test]
     fn without_the_window_the_setup_details_come_first_then_the_last_ones() {
         let d = kick_destination();
-        let w = Window::remembered(&[(0, &d)], sessions(), "PUBG");
+        let w = Window::remembered(&[(0, &d)], sessions(), "PUBG", DEFAULT_SET);
         assert_eq!(kick_form(&w), kick("PUBG squads", "PUBG: Battlegrounds"));
         // A setup without its own details uses the ones used last.
-        let w = Window::remembered(&[(0, &d)], sessions(), "Apex");
+        let w = Window::remembered(&[(0, &d)], sessions(), "Apex", DEFAULT_SET);
         assert_eq!(w.sections[0].state, SectionState::Ready);
         assert_eq!(kick_form(&w), kick("Apex with friends", "Apex Legends"));
         // Nothing saved at all: Kick is left as it is.
         let mut empty = kick_destination();
         empty.details = StreamDetails::default();
-        empty.setup_details.clear();
-        let w = Window::remembered(&[(0, &empty)], sessions(), "Apex");
+        empty.setup_sets.clear();
+        let w = Window::remembered(&[(0, &empty)], sessions(), "Apex", DEFAULT_SET);
         assert!(!w.has_sections());
+    }
+
+    #[test]
+    fn the_chosen_set_fills_the_window() {
+        let d = kick_destination();
+        // Hotkey starts and the window use the chosen set.
+        let w = Window::remembered(&[(0, &d)], sessions(), "PUBG", "Duos");
+        assert_eq!(kick_form(&w), kick("PUBG duos", "PUBG: Battlegrounds"));
+        // Choosing another set in the window fills every section from it.
+        let mut w = Window::open(&[(0, &d)], sessions(), "PUBG", "Duos");
+        w.fill_from(|i| d.own_details(if i == 0 { "PUBG" } else { "" }, DEFAULT_SET));
+        assert_eq!(kick_form(&w), kick("PUBG squads", "PUBG: Battlegrounds"));
+        // A set without details for the platform leaves it as it is.
+        w.fill_from(|_| StreamDetails::default());
+        assert_eq!(kick_form(&w), kick("PUBG squads", "PUBG: Battlegrounds"));
     }
 
     #[test]

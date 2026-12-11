@@ -392,6 +392,9 @@ pub struct Settings {
     pub recording: estream_media::RecordingSettings,
     /// Where Go Live streams to.
     pub destinations: Vec<DestinationConfig>,
+    /// Each setup's named sets of stream details and its chosen one, by setup name (the details
+    /// themselves are on each destination). A setup without an entry has one set, "Default".
+    pub detail_sets: BTreeMap<String, DetailSets>,
     /// The obs-websocket compatible remote control server.
     pub remote: RemoteSettings,
     /// AI assistants (Model Context Protocol), on this PC only.
@@ -524,8 +527,12 @@ pub struct DestinationConfig {
     pub channel: String,
     /// The stream details used last time on this destination's platform (the Go live window).
     pub details: StreamDetails,
-    /// Each setup's own details for this destination, by setup name. The Go live window fills
-    /// in from these first.
+    /// Each setup's named sets of details for this destination: setup name, then set name. The
+    /// Go live window fills in from the open setup's chosen set first.
+    pub setup_sets: BTreeMap<String, BTreeMap<String, StreamDetails>>,
+    /// Before named sets: each setup's one set of details. Read once, moved into `setup_sets`
+    /// as "Default" ([`Settings::migrate_detail_sets`]), and never written again.
+    #[serde(skip_serializing)]
     pub setup_details: BTreeMap<String, StreamDetails>,
     /// For YouTube: whether this is the broadcast's horizontal feed or its vertical one.
     pub youtube_feed: YouTubeFeed,
@@ -552,10 +559,23 @@ impl Default for DestinationConfig {
             key_protected: String::new(),
             channel: String::new(),
             details: StreamDetails::default(),
+            setup_sets: BTreeMap::new(),
             setup_details: BTreeMap::new(),
             youtube_feed: YouTubeFeed::default(),
         }
     }
+}
+
+/// The name of a setup's first set of stream details.
+pub const DEFAULT_SET: &str = "Default";
+
+/// A setup's named sets of stream details: their names in order and the chosen one. Empty
+/// names mean the one set [`DEFAULT_SET`].
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DetailSets {
+    pub names: Vec<String>,
+    pub chosen: String,
 }
 
 /// A destination's remembered stream details; only its platform's part is used.
@@ -586,14 +606,24 @@ impl DestinationConfig {
             && self.youtube_feed == YouTubeFeed::Vertical
     }
 
-    /// `setup`'s own details for this destination (only the platforms it has saved).
-    pub fn own_details(&self, setup: &str) -> StreamDetails {
-        self.setup_details.get(setup).cloned().unwrap_or_default()
+    /// `setup`'s set `set` for this destination (only the platforms it has saved).
+    pub fn own_details(&self, setup: &str, set: &str) -> StreamDetails {
+        self.setup_sets
+            .get(setup)
+            .and_then(|sets| sets.get(set))
+            .cloned()
+            .unwrap_or_default()
     }
 
-    /// Keeps `details` as `setup`'s own, for the platforms they hold (others stay as they were).
-    pub fn keep_setup_details(&mut self, setup: &str, details: StreamDetails) {
-        let own = self.setup_details.entry(setup.to_owned()).or_default();
+    /// Keeps `details` in `setup`'s set `set`, for the platforms they hold (others stay as they
+    /// were).
+    pub fn keep_setup_details(&mut self, setup: &str, set: &str, details: StreamDetails) {
+        let own = self
+            .setup_sets
+            .entry(setup.to_owned())
+            .or_default()
+            .entry(set.to_owned())
+            .or_default();
         *own = details.or(own);
     }
 
@@ -923,6 +953,7 @@ impl Default for Settings {
             last_collection: None,
             recording: estream_media::RecordingSettings::default(),
             destinations: Vec::new(),
+            detail_sets: BTreeMap::new(),
             remote: RemoteSettings::default(),
             mcp: McpSettings::default(),
             vcam_canvas: None,
@@ -979,6 +1010,7 @@ impl Settings {
             Err(_) => Self::default(),
         };
         settings.migrate();
+        settings.migrate_detail_sets();
         // Integrations added since the file was saved get their default rules.
         settings.clips.fill_rules();
         // The accent before the Clutch look; anyone who kept it gets the new default.
@@ -1098,20 +1130,164 @@ impl Settings {
             .collect()
     }
 
+    /// Before named sets each setup had one set of details per destination: they become the
+    /// setup's set "Default", chosen.
+    pub fn migrate_detail_sets(&mut self) {
+        let mut setups = Vec::new();
+        for d in &mut self.destinations {
+            for (setup, details) in std::mem::take(&mut d.setup_details) {
+                d.setup_sets
+                    .entry(setup.clone())
+                    .or_default()
+                    .entry(DEFAULT_SET.to_owned())
+                    .or_insert(details);
+                setups.push(setup);
+            }
+        }
+        for setup in setups {
+            self.detail_sets.entry(setup).or_default();
+        }
+    }
+
+    /// `setup`'s set names, in order (never empty).
+    pub fn set_names(&self, setup: &str) -> Vec<String> {
+        self.detail_sets
+            .get(setup)
+            .map(|s| s.names.clone())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| vec![DEFAULT_SET.to_owned()])
+    }
+
+    /// `setup`'s chosen set (the first one when the choice is gone).
+    pub fn chosen_set(&self, setup: &str) -> String {
+        let names = self.set_names(setup);
+        self.detail_sets
+            .get(setup)
+            .map(|s| s.chosen.clone())
+            .filter(|c| names.contains(c))
+            .unwrap_or_else(|| names[0].clone())
+    }
+
+    /// Makes `set` `setup`'s chosen set (ignored when it has no such set).
+    pub fn choose_set(&mut self, setup: &str, set: &str) {
+        if self.set_names(setup).iter().any(|n| n == set) {
+            let names = self.set_names(setup);
+            let entry = self.detail_sets.entry(setup.to_owned()).or_default();
+            entry.names = names;
+            entry.chosen = set.to_owned();
+        }
+    }
+
+    /// The name, trimmed, if `setup` has no set by that name (ignoring case) besides `except`.
+    fn free_set_name(
+        &self,
+        setup: &str,
+        name: &str,
+        except: Option<&str>,
+    ) -> Result<String, String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("Give the details a name".into());
+        }
+        let taken = self
+            .set_names(setup)
+            .iter()
+            .any(|n| n.to_lowercase() == name.to_lowercase() && Some(n.as_str()) != except);
+        if taken {
+            return Err(format!("“{name}” is already used in this setup"));
+        }
+        Ok(name.to_owned())
+    }
+
+    /// Adds an empty set `name` to `setup` and chooses it. Returns the name as saved.
+    pub fn add_set(&mut self, setup: &str, name: &str) -> Result<String, String> {
+        let name = self.free_set_name(setup, name, None)?;
+        let mut names = self.set_names(setup);
+        names.push(name.clone());
+        self.detail_sets.insert(
+            setup.to_owned(),
+            DetailSets {
+                names,
+                chosen: name.clone(),
+            },
+        );
+        Ok(name)
+    }
+
+    /// Renames `setup`'s set `old` to `new`, with its details on every destination. Returns
+    /// the new name as saved.
+    pub fn rename_set(&mut self, setup: &str, old: &str, new: &str) -> Result<String, String> {
+        let names = self.set_names(setup);
+        if !names.iter().any(|n| n == old) {
+            return Err(format!("There are no details named “{old}”"));
+        }
+        let new = self.free_set_name(setup, new, Some(old))?;
+        let chosen = self.chosen_set(setup);
+        self.detail_sets.insert(
+            setup.to_owned(),
+            DetailSets {
+                names: names
+                    .into_iter()
+                    .map(|n| if n == old { new.clone() } else { n })
+                    .collect(),
+                chosen: if chosen == old { new.clone() } else { chosen },
+            },
+        );
+        for d in &mut self.destinations {
+            if let Some(sets) = d.setup_sets.get_mut(setup)
+                && let Some(details) = sets.remove(old)
+            {
+                sets.insert(new.clone(), details);
+            }
+        }
+        Ok(new)
+    }
+
+    /// Deletes `setup`'s set `name` from every destination; the first remaining set is chosen
+    /// if it was. The last set can't be deleted.
+    pub fn delete_set(&mut self, setup: &str, name: &str) -> Result<(), String> {
+        let mut names = self.set_names(setup);
+        if !names.iter().any(|n| n == name) {
+            return Err(format!("There are no details named “{name}”"));
+        }
+        if names.len() == 1 {
+            return Err("A setup keeps at least one set of details".into());
+        }
+        let chosen = self.chosen_set(setup);
+        names.retain(|n| n != name);
+        let chosen = if chosen == name {
+            names[0].clone()
+        } else {
+            chosen
+        };
+        self.detail_sets
+            .insert(setup.to_owned(), DetailSets { names, chosen });
+        for d in &mut self.destinations {
+            if let Some(sets) = d.setup_sets.get_mut(setup) {
+                sets.remove(name);
+            }
+        }
+        Ok(())
+    }
+
     /// A setup was renamed: its stream details go with it.
     pub fn rename_setup_details(&mut self, old: &str, new: &str) {
         for d in &mut self.destinations {
-            if let Some(details) = d.setup_details.remove(old) {
-                d.setup_details.insert(new.to_owned(), details);
+            if let Some(sets) = d.setup_sets.remove(old) {
+                d.setup_sets.insert(new.to_owned(), sets);
             }
+        }
+        if let Some(sets) = self.detail_sets.remove(old) {
+            self.detail_sets.insert(new.to_owned(), sets);
         }
     }
 
     /// A setup was deleted: its stream details go too.
     pub fn remove_setup_details(&mut self, setup: &str) {
         for d in &mut self.destinations {
-            d.setup_details.remove(setup);
+            d.setup_sets.remove(setup);
         }
+        self.detail_sets.remove(setup);
     }
 
     pub fn save(&self, path: &Path) {
@@ -1373,7 +1549,7 @@ mod tests {
     fn setup_details_are_kept_per_setup() {
         let old: Settings =
             serde_json::from_str(r#"{ "destinations": [{ "name": "Kick" }] }"#).unwrap();
-        assert!(old.destinations[0].setup_details.is_empty());
+        assert!(old.destinations[0].setup_sets.is_empty());
 
         let kick = |title: &str| crate::kick::ChannelDetails {
             title: title.into(),
@@ -1389,6 +1565,7 @@ mod tests {
         let d = &mut s.destinations[0];
         d.keep_setup_details(
             "Apex",
+            DEFAULT_SET,
             StreamDetails {
                 kick: Some(kick("Apex with friends")),
                 twitch: Some(twitch.clone()),
@@ -1397,6 +1574,7 @@ mod tests {
         );
         d.keep_setup_details(
             "PUBG",
+            DEFAULT_SET,
             StreamDetails {
                 kick: Some(kick("PUBG squads")),
                 ..Default::default()
@@ -1405,39 +1583,142 @@ mod tests {
         // Saving one platform keeps the setup's others.
         d.keep_setup_details(
             "Apex",
+            DEFAULT_SET,
             StreamDetails {
                 kick: Some(kick("Apex ranked")),
                 ..Default::default()
             },
         );
-        let apex = d.own_details("Apex");
+        let apex = d.own_details("Apex", DEFAULT_SET);
         assert_eq!(apex.kick, Some(kick("Apex ranked")));
         assert_eq!(apex.twitch, Some(twitch));
-        assert_eq!(d.own_details("PUBG").kick, Some(kick("PUBG squads")));
-        assert_eq!(d.own_details("PUBG").twitch, None);
-        assert_eq!(d.own_details("New"), StreamDetails::default());
+        assert_eq!(
+            d.own_details("PUBG", DEFAULT_SET).kick,
+            Some(kick("PUBG squads"))
+        );
+        assert_eq!(d.own_details("PUBG", DEFAULT_SET).twitch, None);
+        assert_eq!(d.own_details("New", DEFAULT_SET), StreamDetails::default());
 
         let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(
-            back.destinations[0].setup_details,
-            s.destinations[0].setup_details
+            back.destinations[0].setup_sets,
+            s.destinations[0].setup_sets
         );
 
         s.rename_setup_details("PUBG", "PUBG squads");
         assert_eq!(
-            s.destinations[0].own_details("PUBG squads").kick,
+            s.destinations[0]
+                .own_details("PUBG squads", DEFAULT_SET)
+                .kick,
             Some(kick("PUBG squads"))
         );
         assert_eq!(
-            s.destinations[0].own_details("PUBG"),
+            s.destinations[0].own_details("PUBG", DEFAULT_SET),
             StreamDetails::default()
         );
         s.remove_setup_details("Apex");
         assert_eq!(
-            s.destinations[0].own_details("Apex"),
+            s.destinations[0].own_details("Apex", DEFAULT_SET),
             StreamDetails::default()
         );
-        assert_eq!(s.destinations[0].setup_details.len(), 1);
+        assert_eq!(s.destinations[0].setup_sets.len(), 1);
+    }
+
+    fn kick_title(title: &str) -> StreamDetails {
+        StreamDetails {
+            kick: Some(crate::kick::ChannelDetails {
+                title: title.into(),
+                category_id: 1,
+                category: "Game".into(),
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn old_setup_details_become_the_default_set() {
+        let text = r#"{ "destinations": [{ "name": "Kick", "setup_details": {
+            "Apex": { "kick": { "title": "Apex ranked", "category_id": 1, "category": "Game" } }
+        } }] }"#;
+        let mut s: Settings = serde_json::from_str(text).unwrap();
+        s.migrate_detail_sets();
+        let d = &s.destinations[0];
+        assert!(d.setup_details.is_empty());
+        assert_eq!(
+            d.own_details("Apex", DEFAULT_SET),
+            kick_title("Apex ranked")
+        );
+        assert_eq!(s.set_names("Apex"), vec![DEFAULT_SET.to_owned()]);
+        assert_eq!(s.chosen_set("Apex"), DEFAULT_SET);
+        // The old field isn't written again.
+        let saved = serde_json::to_string(&s).unwrap();
+        assert!(!saved.contains("setup_details"));
+        assert!(saved.contains("setup_sets"));
+    }
+
+    #[test]
+    fn named_sets_in_a_setup() {
+        let mut s = Settings::default();
+        s.destinations.push(DestinationConfig::default());
+        // A setup never saved has one set, "Default".
+        assert_eq!(s.set_names("Apex"), vec!["Default".to_owned()]);
+        assert_eq!(s.chosen_set("Apex"), "Default");
+        s.destinations[0].keep_setup_details("Apex", DEFAULT_SET, kick_title("Apex ranked"));
+
+        // Save as new.
+        assert_eq!(s.add_set("Apex", "  Wildcard ").unwrap(), "Wildcard");
+        s.destinations[0].keep_setup_details("Apex", "Wildcard", kick_title("Wildcard fun"));
+        assert_eq!(s.set_names("Apex"), vec!["Default", "Wildcard"]);
+        assert_eq!(s.chosen_set("Apex"), "Wildcard");
+        assert_eq!(
+            s.destinations[0].own_details("Apex", DEFAULT_SET),
+            kick_title("Apex ranked")
+        );
+
+        // Names are unique, ignoring case, and not empty.
+        assert!(s.add_set("Apex", "default").is_err());
+        assert!(s.add_set("Apex", "   ").is_err());
+        assert!(s.rename_set("Apex", "Wildcard", "DEFAULT").is_err());
+        // Renaming to the same name in another case is fine.
+        assert_eq!(
+            s.rename_set("Apex", "Wildcard", "wildcard").unwrap(),
+            "wildcard"
+        );
+
+        // Rename keeps the details and the choice.
+        s.rename_set("Apex", "wildcard", "Wildcard nights").unwrap();
+        assert_eq!(s.chosen_set("Apex"), "Wildcard nights");
+        assert_eq!(
+            s.destinations[0].own_details("Apex", "Wildcard nights"),
+            kick_title("Wildcard fun")
+        );
+
+        // Choosing.
+        s.choose_set("Apex", "Default");
+        assert_eq!(s.chosen_set("Apex"), "Default");
+        s.choose_set("Apex", "Nope");
+        assert_eq!(s.chosen_set("Apex"), "Default");
+
+        // Delete: the chosen one goes to the first remaining; the last one stays.
+        s.choose_set("Apex", "Wildcard nights");
+        s.delete_set("Apex", "Wildcard nights").unwrap();
+        assert_eq!(s.set_names("Apex"), vec!["Default"]);
+        assert_eq!(s.chosen_set("Apex"), "Default");
+        assert_eq!(
+            s.destinations[0].own_details("Apex", "Wildcard nights"),
+            StreamDetails::default()
+        );
+        assert!(s.delete_set("Apex", "Default").is_err());
+
+        // Setup rename and delete take the sets along.
+        s.add_set("Apex", "Ranked").unwrap();
+        s.rename_setup_details("Apex", "Apex Legends");
+        assert_eq!(s.set_names("Apex Legends"), vec!["Default", "Ranked"]);
+        assert_eq!(s.chosen_set("Apex Legends"), "Ranked");
+        assert_eq!(s.set_names("Apex"), vec!["Default"]);
+        s.remove_setup_details("Apex Legends");
+        assert!(s.detail_sets.is_empty());
+        assert!(s.destinations[0].setup_sets.is_empty());
     }
 
     #[test]
