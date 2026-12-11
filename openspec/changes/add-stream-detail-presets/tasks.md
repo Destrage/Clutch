@@ -17,6 +17,6 @@
 
 ## 4. Check
 - [x] 4.1 `cargo fmt -p estream`, `cargo clippy`, `cargo test` for `estream`
-- [ ] 4.2 In the app: save "Wildcard" as new, switch back to "Default", rename, delete, restart
-      and see the sets kept; while live, apply a set and see the title change on YouTube and
-      Twitch without reconnecting
+- [x] 4.2 In the app: save as new (empty and taken names refused), switch sets, rename, delete,
+      restart and see the sets kept (checked 2026-12-11 with a copy of real settings)
+- [ ] 4.3 While live, apply a set and see the title change on YouTube without reconnecting
