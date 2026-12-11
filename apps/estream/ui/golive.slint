@@ -67,6 +67,17 @@ export component StreamDetailsDialog inherits Modal {
     in property <bool> saving;
     /// The open setup's name (details are saved with it).
     in property <string> setup;
+    /// The open setup's named sets of details, and the one the window works with.
+    in property <[string]> sets;
+    in property <int> set-index;
+    /// Naming a set: "" no, "new" (Save as new) or "rename".
+    in-out property <string> set-naming;
+    /// What is wrong with the typed name ("" nothing).
+    in-out property <string> set-error;
+    callback pick-set(int);
+    callback new-set(string);
+    callback rename-set(string);
+    callback delete-set();
     /// Applying the details (the button says what's happening).
     in property <string> busy;
     /// A platform's details are still loading (Go live waits for them).
@@ -129,6 +140,81 @@ export component StreamDetailsDialog inherits Modal {
                     wrap: word-wrap;
                 }
             }
+        }
+
+        // Named sets of details in the open setup ("Wildcard", "Ranked").
+        if root.set-naming == "": HorizontalLayout {
+            spacing: 8px;
+            VerticalLayout {
+                alignment: center;
+                Text { text: "Details"; color: Theme.text; font-size: Theme.font-m; font-weight: 600; }
+            }
+            Select {
+                width: 240px;
+                label: "Saved details";
+                options: root.sets;
+                current-index: root.set-index;
+                enabled: !root.loading && root.busy == "";
+                selected(i) => { root.pick-set(i); }
+            }
+            Button {
+                text: "Save as new";
+                kind: "ghost";
+                tooltip: "Save these details under a new name in the “" + root.setup + "” setup";
+                enabled: !root.loading && root.busy == "";
+                clicked => {
+                    root.set-error = "";
+                    root.set-naming = "new";
+                }
+            }
+            Button {
+                text: "Rename";
+                kind: "ghost";
+                enabled: root.busy == "";
+                clicked => {
+                    root.set-error = "";
+                    root.set-naming = "rename";
+                }
+            }
+            Button {
+                text: "Delete";
+                kind: "ghost";
+                tooltip: root.sets.length > 1 ? "Delete these saved details" : "A setup keeps at least one set of details";
+                enabled: root.sets.length > 1 && !root.loading && root.busy == "";
+                clicked => { root.delete-set(); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        if root.set-naming != "": VerticalLayout {
+            spacing: 4px;
+            HorizontalLayout {
+                spacing: 8px;
+                name-field := TextField {
+                    horizontal-stretch: 1;
+                    label: root.set-naming == "new" ? "Name for these details" : "New name";
+                    placeholder: root.set-naming == "new" ? "Wildcard, Ranked, With friends…" : "";
+                    text: root.set-naming == "rename" ? root.sets[root.set-index] : "";
+                    accepted(v) => {
+                        if (root.set-naming == "new") { root.new-set(v); } else { root.rename-set(v); }
+                    }
+                }
+                Button {
+                    text: root.set-naming == "new" ? "Save" : "Rename";
+                    kind: "primary";
+                    clicked => {
+                        if (root.set-naming == "new") { root.new-set(name-field.text); } else { root.rename-set(name-field.text); }
+                    }
+                }
+                Button {
+                    text: "Cancel";
+                    kind: "ghost";
+                    clicked => {
+                        root.set-naming = "";
+                        root.set-error = "";
+                    }
+                }
+            }
+            if root.set-error != "": Text { text: root.set-error; color: Theme.live; font-size: Theme.font-s; wrap: word-wrap; }
         }
 
         if root.canvases.length > 1 && !root.live && !root.saving: VerticalLayout {

@@ -292,6 +292,8 @@ pub struct App {
     /// Setting up the stream details before going live (the Go live window, or the same work
     /// without it).
     details: Option<crate::golive::Window>,
+    /// The set of details the Go live window works with ("" the open setup's chosen one).
+    details_set_name: String,
     /// The Go live window's sections, updated in place: a new model on every search result
     /// would rebuild the category field under the cursor and take its focus.
     details_model: Rc<VecModel<crate::ui::DetailsSection>>,
@@ -1304,6 +1306,7 @@ impl App {
             yt_watch: None,
             yt_created: None,
             details: None,
+            details_set_name: String::new(),
             details_model: Rc::new(VecModel::default()),
             share_youtube: HashMap::new(),
             share_links: Vec::new(),
@@ -5027,11 +5030,12 @@ impl App {
     /// YouTube's title), for the built-in variables.
     fn setup_title_category(&self) -> (String, String) {
         let setup = self.collection_name();
+        let set = self.settings.chosen_set(&setup);
         let own: Vec<_> = self
             .settings
             .destinations
             .iter()
-            .map(|d| d.own_details(&setup))
+            .map(|d| d.own_details(&setup, &set))
             .collect();
         let first = |values: Vec<&String>| {
             values
@@ -7098,10 +7102,12 @@ impl App {
             .collect();
         let sessions = self.golive_sessions();
         let setup = self.collection_name();
+        let set = self.settings.chosen_set(&setup);
+        self.details_set_name.clear();
         let window = if ask {
-            crate::golive::Window::open(&dests, sessions, &setup)
+            crate::golive::Window::open(&dests, sessions, &setup, &set)
         } else {
-            crate::golive::Window::remembered(&dests, sessions, &setup)
+            crate::golive::Window::remembered(&dests, sessions, &setup, &set)
         };
         if !window.has_sections() {
             self.start_stream(&[], Vec::new());
@@ -7202,8 +7208,11 @@ impl App {
                 .iter()
                 .map(|(i, _)| (*i, &self.settings.destinations[*i]))
                 .collect();
-            crate::golive::Window::saving(&dests, self.golive_sessions(), &self.collection_name())
+            let setup = self.collection_name();
+            let set = self.settings.chosen_set(&setup);
+            crate::golive::Window::saving(&dests, self.golive_sessions(), &setup, &set)
         };
+        self.details_set_name.clear();
         if !window.has_sections() {
             self.toast(
                 "Connect YouTube, Twitch or Kick in Settings → Stream to change your stream details from Clutch"
@@ -7582,6 +7591,12 @@ impl App {
         w.set_details_live(d.live);
         w.set_details_saving(d.saving);
         w.set_details_setup(self.collection_name().into());
+        let setup = self.collection_name();
+        let (sets, set) = (self.settings.set_names(&setup), self.details_set());
+        w.set_details_set_index(sets.iter().position(|n| *n == set).map_or(0, |i| i as i32));
+        w.set_details_sets(ModelRc::new(VecModel::from(
+            sets.into_iter().map(SharedString::from).collect::<Vec<_>>(),
+        )));
         w.set_details_busy(d.busy().unwrap_or_default().into());
         w.set_details_loading(d.loading());
         w.set_details_ask(self.settings.ask_details);
@@ -7689,15 +7704,19 @@ impl App {
         };
         if let Some(w) = self.window() {
             w.set_details_open(false);
+            w.set_details_set_naming("".into());
+            w.set_details_set_error("".into());
         }
         let mut lines = Vec::new();
         let mut link = None;
         let setup = self.collection_name();
+        // The window's set keeps them too, for the setup's next Go live, and is its choice.
+        let set = self.details_set();
+        self.settings.choose_set(&setup, &set);
         for (config, a) in applied {
             if let Some(d) = self.settings.destinations.get_mut(config) {
                 d.details = a.details.clone().or(&d.details);
-                // The open setup keeps them too, for its next Go live.
-                d.keep_setup_details(&setup, a.details);
+                d.keep_setup_details(&setup, &set, a.details);
                 if let Some(setup) = a.switch {
                     d.stream.server = setup.server;
                     d.set_key(&setup.key);
@@ -7835,14 +7854,122 @@ impl App {
             return;
         }
         let setup = self.collection_name();
+        let set = self.details_set();
+        self.settings.choose_set(&setup, &set);
         for (config, details) in saved {
             if let Some(dest) = self.settings.destinations.get_mut(config) {
-                dest.keep_setup_details(&setup, details);
+                dest.keep_setup_details(&setup, &set, details);
             }
         }
         self.settings.save(&self.paths.settings());
         self.details_closed();
-        self.toast(format!("Stream details saved for “{setup}”"), false);
+        self.toast(format!("Stream details “{set}” saved for “{setup}”"), false);
+    }
+
+    /// The set of details the Go live window works with: the one picked in it, else the open
+    /// setup's chosen one.
+    fn details_set(&self) -> String {
+        let setup = self.collection_name();
+        let names = self.settings.set_names(&setup);
+        if names.contains(&self.details_set_name) {
+            self.details_set_name.clone()
+        } else {
+            self.settings.chosen_set(&setup)
+        }
+    }
+
+    /// A set was picked in the window's Details dropdown: every section fills in from it.
+    pub fn details_set_picked(&mut self, index: i32) {
+        let setup = self.collection_name();
+        let Some(name) = usize::try_from(index)
+            .ok()
+            .and_then(|i| self.settings.set_names(&setup).get(i).cloned())
+        else {
+            return;
+        };
+        self.details_set_name = name.clone();
+        let dests = &self.settings.destinations;
+        if let Some(d) = &mut self.details {
+            d.fill_from(|config| {
+                dests
+                    .get(config)
+                    .map(|dest| dest.own_details(&setup, &name))
+                    .unwrap_or_default()
+            });
+        }
+        self.show_details();
+    }
+
+    /// Save as new: the window's details become a new set of the open setup, chosen.
+    pub fn details_set_new(&mut self, name: &str) {
+        let Some(d) = &self.details else { return };
+        let saved = d.to_save();
+        if saved.is_empty() {
+            self.toast("Still loading your stream details…".into(), false);
+            return;
+        }
+        let setup = self.collection_name();
+        let name = match self.settings.add_set(&setup, name) {
+            Ok(name) => name,
+            Err(e) => return self.details_set_error(e),
+        };
+        for (config, details) in saved {
+            if let Some(dest) = self.settings.destinations.get_mut(config) {
+                dest.keep_setup_details(&setup, &name, details);
+            }
+        }
+        self.details_set_name = name.clone();
+        self.settings.save(&self.paths.settings());
+        self.details_set_error(String::new());
+        self.toast(
+            format!("Stream details “{name}” saved for “{setup}”"),
+            false,
+        );
+    }
+
+    /// Renames the window's set.
+    pub fn details_set_rename(&mut self, name: &str) {
+        let setup = self.collection_name();
+        let old = self.details_set();
+        match self.settings.rename_set(&setup, &old, name) {
+            Ok(new) => {
+                self.details_set_name = new;
+                self.settings.save(&self.paths.settings());
+                self.details_set_error(String::new());
+            }
+            Err(e) => self.details_set_error(e),
+        }
+    }
+
+    /// Deletes the window's set; the window fills in from the one chosen instead.
+    pub fn details_set_delete(&mut self) {
+        let setup = self.collection_name();
+        let old = self.details_set();
+        if let Err(e) = self.settings.delete_set(&setup, &old) {
+            self.toast(e, true);
+            return;
+        }
+        self.settings.save(&self.paths.settings());
+        let chosen = self.settings.chosen_set(&setup);
+        let index = self
+            .settings
+            .set_names(&setup)
+            .iter()
+            .position(|n| *n == chosen);
+        self.details_set_picked(index.map_or(0, |i| i as i32));
+        self.toast(format!("Stream details “{old}” deleted"), false);
+    }
+
+    /// Shows a problem with a set's name in the window ("" none); the name field closes when
+    /// there is none.
+    fn details_set_error(&mut self, error: String) {
+        self.show_details();
+        if let Some(w) = self.window() {
+            if error.is_empty() {
+                w.set_details_set_naming("".into());
+            }
+            w.set_details_set_error(error.into());
+        }
     }
 
     /// The window was closed (Cancel, Escape). While details are being applied it stays open,
@@ -7861,6 +7988,8 @@ impl App {
             slint::Timer::single_shot(Duration::ZERO, move || {
                 if let Some(w) = w.upgrade() {
                     w.set_details_open(false);
+                    w.set_details_set_naming("".into());
+                    w.set_details_set_error("".into());
                 }
             });
         }
@@ -7943,10 +8072,12 @@ impl App {
             return;
         }
         let setup = self.collection_name();
+        let set = self.settings.chosen_set(&setup);
+        self.details_set_name.clear();
         let window = if self.settings.ask_details {
-            crate::golive::Window::open(&dests, self.golive_sessions(), &setup)
+            crate::golive::Window::open(&dests, self.golive_sessions(), &setup, &set)
         } else {
-            crate::golive::Window::remembered(&dests, self.golive_sessions(), &setup)
+            crate::golive::Window::remembered(&dests, self.golive_sessions(), &setup, &set)
         };
         if !window.has_sections() {
             self.start_destinations(&configs, Vec::new());
@@ -16456,6 +16587,10 @@ pub fn install(app: &Shared, w: &AppWindow) -> Vec<slint::Timer> {
         .details_dest_canvas(d, c));
     on!(on_details_go, |a| a.details_go());
     on!(on_details_save, |a| a.details_save());
+    on!(on_details_set_picked, |a, i| a.details_set_picked(i));
+    on!(on_details_set_new, |a, name| a.details_set_new(&name));
+    on!(on_details_set_rename, |a, name| a.details_set_rename(&name));
+    on!(on_details_set_delete, |a| a.details_set_delete());
     on!(on_details_closed, |a| a.details_closed());
     on!(on_recovery_restore, |a| a.recovery(true));
     on!(on_recovery_discard, |a| a.recovery(false));
