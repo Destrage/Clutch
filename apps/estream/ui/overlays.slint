@@ -1368,7 +1368,7 @@ export component SettingsDialog inherits Modal {
                             label: "Graphics card";
                             options: root.form.gpu-cards;
                             current-index: root.form.gpu-card;
-                            selected(i) => { root.set("gpu-card", i); }
+                            selected(i) => { root.set("perf-gpu-card", i); }
                         }
                     }
                     if root.form.gpu-cards.length > 2 && root.form.gpu-card-warning != "": Text {
