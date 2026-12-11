@@ -10552,7 +10552,7 @@ impl App {
                 self.perf_pending = None;
                 self.perf_ticked.clear();
             }
-            "gpu-card" => {
+            "perf-gpu-card" => {
                 let card = match i {
                     0 => None,
                     i => self
