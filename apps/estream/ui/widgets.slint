@@ -92,6 +92,28 @@ export component Button inherits Rectangle {
             }
         }
     }
+    // Keyboard focus: Tab reaches it (a click doesn't focus it, so no ring after clicks), and
+    // Enter or Space presses it. Other keys go on to the window's shortcuts.
+    keys := FocusScope {
+        width: 0px;
+        enabled: root.enabled;
+        key-pressed(e) => {
+            if (e.text == Key.Return || e.text == Key.Space) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    if keys.has-focus: Rectangle {
+        x: -3px;
+        y: -3px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+        border-radius: root.border-radius + 3px;
+        border-width: 2px;
+        border-color: Theme.accent;
+    }
 }
 
 export component IconButton inherits Rectangle {
@@ -139,6 +161,28 @@ export component IconButton inherits Rectangle {
                 Hint.text = "";
             }
         }
+    }
+    // Keyboard focus: Tab reaches it (a click doesn't focus it, so no ring after clicks), and
+    // Enter or Space presses it. Other keys go on to the window's shortcuts.
+    keys := FocusScope {
+        width: 0px;
+        enabled: root.enabled;
+        key-pressed(e) => {
+            if (e.text == Key.Return || e.text == Key.Space) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    if keys.has-focus: Rectangle {
+        x: -3px;
+        y: -3px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+        border-radius: root.border-radius + 3px;
+        border-width: 2px;
+        border-color: Theme.accent;
     }
 }
 
@@ -403,6 +447,27 @@ export component Toggle inherits Rectangle {
         mouse-cursor: MouseCursor.pointer;
         clicked => { root.toggled(!root.checked); }
     }
+    // Keyboard focus: Tab reaches it, Enter or Space flips it.
+    keys := FocusScope {
+        width: 0px;
+        enabled: root.enabled;
+        key-pressed(e) => {
+            if (e.text == Key.Return || e.text == Key.Space) {
+                root.toggled(!root.checked);
+                return accept;
+            }
+            return reject;
+        }
+    }
+    if keys.has-focus: Rectangle {
+        x: -3px;
+        y: -3px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+        border-radius: root.border-radius + 3px;
+        border-width: 2px;
+        border-color: Theme.accent;
+    }
 }
 
 export component Slider inherits Rectangle {
@@ -410,6 +475,8 @@ export component Slider inherits Rectangle {
     in property <float> minimum: 0;
     in property <float> maximum: 1;
     in property <string> label;
+    /// Takes pointer input across this height even when drawn smaller (thin mixer faders).
+    in property <length> hit-height: 0px;
     callback changed(float);
     callback committed();
 
@@ -446,6 +513,8 @@ export component Slider inherits Rectangle {
         drop-shadow-color: #00000040;
     }
     ta := TouchArea {
+        y: -max(0px, root.hit-height - root.height) / 2;
+        height: max(root.height, root.hit-height);
         mouse-cursor: MouseCursor.pointer;
         function set(x: length) {
             root.changed(root.minimum + clamp(x / root.width, 0, 1) * (root.maximum - root.minimum));
@@ -881,6 +950,30 @@ export component Segmented inherits Rectangle {
                 clicked => { root.selected(i); }
             }
         }
+    }
+    // Keyboard focus: Tab reaches it, Left and Right pick the option beside the current one.
+    keys := FocusScope {
+        width: 0px;
+        key-pressed(e) => {
+            if (e.text == Key.LeftArrow && root.current > 0) {
+                root.selected(root.current - 1);
+                return accept;
+            }
+            if (e.text == Key.RightArrow && root.current < root.options.length - 1) {
+                root.selected(root.current + 1);
+                return accept;
+            }
+            return reject;
+        }
+    }
+    if keys.has-focus: Rectangle {
+        x: -3px;
+        y: -3px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+        border-radius: root.border-radius + 3px;
+        border-width: 2px;
+        border-color: Theme.accent;
     }
 }
 

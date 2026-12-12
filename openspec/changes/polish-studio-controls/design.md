@@ -28,8 +28,8 @@ expression).
 program scene's visible items. Each unavailable one becomes an `AlertRow` (severity 1, title
 "<name> is unavailable", advice from `problem`), and the alert also feeds the status bar's health.
 The deck gets `source-problems: [{id, name}]` and shows the first as a warning chip ("Game capture
-unavailable", "+2 more" when there are more). Clicking it opens that item's settings over the
-deck, the way sound settings already open there.
+unavailable", "+2 more" when there are more). Clicking it opens Edit layout with that item
+selected (the stream keeps running), where the inspector shows the problem and its settings.
 
 ## Meters and faders
 `LevelMeter` draws ticks as 1 px lines at the dB positions on the same -60..0 scale, at

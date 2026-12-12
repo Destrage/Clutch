@@ -42,8 +42,8 @@ those two changes:
   drops to match the shorter row.
 - **Missing sources show up while live:** when a visible source in the program scene becomes
   unavailable, a health alert names it and the deck shows a warning with the source's name. A
-  click opens its settings over the deck. The mixer's "●" becomes a warning icon with the reason
-  in a tooltip.
+  click opens Edit layout with it selected, where its settings show the problem. The mixer's
+  "●" becomes a warning icon with the reason in a tooltip.
 - **Readable meters and faders:** meters get faint ticks at -40, -20, -10 and -3 dB. Faders keep
   a thin track but get a 20 px hit area. A clip marker lights when a peak reaches 0 dB and stays
   lit until clicked.

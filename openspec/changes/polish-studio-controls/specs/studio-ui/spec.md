@@ -23,12 +23,14 @@ and open Automation. A scene button SHALL show the scene's global hotkey when a 
 
 ### Requirement: Missing sources on the Live deck
 When a visible item in the program scene becomes unavailable while live, the Live deck SHALL show
-a warning that names it, and clicking the warning SHALL open that item's settings over the deck.
+a warning that names it, and clicking the warning SHALL open Edit layout with that item
+selected, so its settings and the problem are shown.
 Mixer rows SHALL show a source's problem as a warning icon with the reason in its tooltip.
 
 #### Scenario: Camera unplugged
 - **WHEN** the webcam is unplugged during a stream
-- **THEN** the deck shows "Webcam unavailable", and clicking it opens the webcam's settings
+- **THEN** the deck shows "Webcam unavailable", and clicking it opens Edit layout with the webcam
+  selected
 
 ### Requirement: Readable meters and faders
 Level meters SHALL show ticks at -40, -20, -10 and -3 dB and a clip marker that lights when a peak

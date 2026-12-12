@@ -161,12 +161,25 @@ export component LiveDeck inherits Rectangle {
     in property <string> stream-worst;
     /// End stream was clicked once and waits for the second click.
     in property <bool> end-armed;
+    /// Stop recording was clicked once and waits for the second click.
+    in property <bool> record-armed;
     /// The microphones: 0 none, 1 on, 2 muted, 3 some muted; and the hotkey that toggles them.
     in property <int> mic-state;
     in property <string> mic-hotkey;
     callback toggle-mics();
     callback open-stats();
     callback open-destinations();
+    /// Clips can be saved (a buffer is running); otherwise the clip button starts one.
+    in property <bool> clip-ready;
+    callback toggle-replay();
+    /// A visible source in the program scene that has gone missing ("" none), its item and
+    /// how many more; clicking opens it for editing.
+    in property <string> source-problem;
+    in property <string> source-problem-id;
+    in property <int> source-problem-more;
+    callback open-problem(string);
+    /// "Set game hotkeys…" under the scene buttons.
+    callback set-game-hotkeys();
     in property <bool> recording;
     in property <string> record-time;
     in property <bool> replay-active;
@@ -230,10 +243,14 @@ export component LiveDeck inherits Rectangle {
     callback board-act(string, string);
 
     /// The F-key label for scene `i` ("" past F9, or when the key is the clip hotkey).
-    pure function key-label(i: int) -> string {
-        if (i >= 9) { return ""; }
-        if ("F" + (i + 1) == root.clip-hotkey) { return ""; }
-        return "F" + (i + 1);
+    /// A scene button's key: the scene's own global hotkey if a macro binds one, else F1–F9
+    /// for the first nine scenes and Shift+F1–F9 for the next nine ("" past that, or when the
+    /// key is the clip hotkey).
+    pure function key-label(i: int, scene: SceneRow) -> string {
+        if (scene.hotkey != "") { return scene.hotkey; }
+        if (i < 9) { return ("F" + (i + 1)) == root.clip-hotkey ? "" : "F" + (i + 1); }
+        if (i < 18) { return ("Shift+F" + (i - 8)) == root.clip-hotkey ? "" : "⇧F" + (i - 8); }
+        return "";
     }
 
     // Narrow windows: the secondary buttons become icons and the platforms one chip
@@ -341,6 +358,37 @@ export component LiveDeck inherits Rectangle {
                     TouchArea {
                         mouse-cursor: MouseCursor.pointer;
                         clicked => { root.open-stats(); }
+                    }
+                }
+            }
+            // A source viewers should see has gone missing: name it, open it on click.
+            if root.source-problem != "": VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    height: 30px * Theme.grow;
+                    width: min(problem-row.preferred-width, root.narrow ? 180px : 280px);
+                    border-radius: 8px;
+                    background: problem-ta.has-hover ? Theme.warn.mix(Theme.text, 0.9) : Theme.warn;
+                    accessible-role: button;
+                    accessible-label: root.source-problem + ", open it";
+                    accessible-action-default => { root.open-problem(root.source-problem-id); }
+                    problem-row := HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 12px;
+                        spacing: 8px;
+                        VerticalLayout { alignment: center; Icon { source: Icons.triangle-alert; size: 16px; tint: Theme.on-accent; } }
+                        Text {
+                            text: root.source-problem + (root.source-problem-more > 0 ? " (+" + root.source-problem-more + ")" : "");
+                            color: Theme.on-accent;
+                            font-size: Theme.font-m;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                    problem-ta := TouchArea {
+                        mouse-cursor: MouseCursor.pointer;
+                        clicked => { root.open-problem(root.source-problem-id); }
                     }
                 }
             }
@@ -519,7 +567,7 @@ export component LiveDeck inherits Rectangle {
                         badge: !root.studio-mode;
                     }
                     if root.studio-mode: ViewTag { x: 12px; y: 12px; text: "Live"; tint: Theme.live; }
-                    Button {
+                    if root.clip-ready: Button {
                         x: parent.width - self.width - 16px;
                         y: parent.height - self.height - 16px;
                         width: 150px;
@@ -531,16 +579,83 @@ export component LiveDeck inherits Rectangle {
                         tooltip: "Save the last moments as a clip";
                         clicked => { root.clip-now(); }
                     }
+                    // Without a buffer there is nothing to clip: offer to start one instead.
+                    if !root.clip-ready: Button {
+                        x: parent.width - self.width - 16px;
+                        y: parent.height - self.height - 16px;
+                        width: 190px;
+                        height: 40px;
+                        text: "Start clip buffer";
+                        has-icon: true;
+                        icon: Icons.rotate-cw;
+                        tooltip: "Keep the last moments ready so Clip that can save them";
+                        clicked => { root.toggle-replay(); }
+                    }
                 }
                 }
-                // Scenes (in studio mode they pick the Preview), then Transition and Cut.
+                // Scenes (in studio mode they pick the Preview), then Transition and Cut. The
+                // buttons keep a readable width and wrap; past two rows they scroll.
                 HorizontalLayout {
+                    vertical-stretch: 0;
                     spacing: 10px;
-                    for scene[i] in root.scenes: SceneButton {
-                        scene: scene;
-                        studio: root.studio-mode;
-                        key-label: root.key-label(i);
-                        clicked => { root.scene(scene.id); }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        vertical-stretch: 0;
+                        alignment: start;
+                        spacing: 6px;
+                        scene-grid := Flickable {
+                            vertical-stretch: 0;
+                            // From the deck's width (not its own, which would loop): less the chat column (380),
+                            // padding and spacing (48) and the studio buttons.
+                            property <length> avail: root.width - 428px - (root.studio-mode ? 180px : 0px);
+                            property <int> per-row: max(1, floor((self.avail + 10px) / (150px * Theme.grow + 10px)));
+                            property <int> rows: max(1, ceil(root.scenes.length / self.per-row));
+                            property <int> shown: min(self.rows, 2);
+                            height: self.shown * 76px + (self.shown - 1) * 10px;
+                            content-height: self.rows * 76px + (self.rows - 1) * 10px;
+                            VerticalLayout {
+                                width: scene-grid.width;
+                                spacing: 10px;
+                                for r in scene-grid.rows: HorizontalLayout {
+                                    height: 76px;
+                                    spacing: 10px;
+                                    for k in scene-grid.per-row: Rectangle {
+                                        property <int> i: r * scene-grid.per-row + k;
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
+                                        if self.i < root.scenes.length: SceneButton {
+                                            width: parent.width;
+                                            height: parent.height;
+                                            scene: root.scenes[parent.i];
+                                            studio: root.studio-mode;
+                                            key-label: root.key-label(parent.i, root.scenes[parent.i]);
+                                            clicked => { root.scene(root.scenes[parent.i].id); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        // F-keys only reach Clutch while it's in front; say so, and offer keys
+                        // that work in games.
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: start;
+                            Text { text: "Scene keys work while Clutch is in front."; color: Theme.text-faint; font-size: Theme.font-xs; vertical-alignment: center; }
+                            Text {
+                                text: "Set game hotkeys…";
+                                color: games-ta.has-hover ? Theme.accent-strong : Theme.accent;
+                                font-size: Theme.font-xs;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                                accessible-role: button;
+                                accessible-label: "Set game hotkeys for scenes";
+                                accessible-action-default => { root.set-game-hotkeys(); }
+                                games-ta := TouchArea {
+                                    mouse-cursor: MouseCursor.pointer;
+                                    clicked => { root.set-game-hotkeys(); }
+                                }
+                            }
+                        }
                     }
                     if root.studio-mode: VerticalLayout {
                         width: 170px;
@@ -593,14 +708,14 @@ export component LiveDeck inherits Rectangle {
                             alignment: end;
                             spacing: 8px;
                             Button {
-                                text: root.recording ? "Recording  " + root.record-time : "Record";
+                                text: !root.recording ? "Record" : root.record-armed ? "Click again to stop" : "Recording  " + root.record-time;
                                 kind: root.recording ? "live" : "default";
                                 has-icon: true;
                                 icon: Icons.circle;
                                 clicked => { root.toggle-record(); }
                             }
                             Text {
-                                text: root.replay-active ? "Clip buffer ready" : "Clip buffer off";
+                                text: root.clip-ready ? "Clip buffer ready" : "Clip buffer off";
                                 color: Theme.text-muted;
                                 font-size: Theme.font-s;
                                 horizontal-alignment: right;

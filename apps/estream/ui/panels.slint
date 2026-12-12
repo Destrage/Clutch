@@ -238,6 +238,8 @@ export component TopBar inherits Rectangle {
     in property <int> stream-attempt;
     /// End stream was clicked once and waits for the second click.
     in property <bool> end-armed;
+    /// Stop recording was clicked once and waits for the second click.
+    in property <bool> record-armed;
     /// 0 off, 1 starting or installing, 2 on, 3 in use by an app.
     in property <int> vcam-state;
     in property <string> vcam-tooltip;
@@ -403,22 +405,6 @@ export component TopBar inherits Rectangle {
         VerticalLayout {
             alignment: center;
             IconButton {
-                icon: Theme.dark ? Icons.sun : Icons.moon;
-                tooltip: Theme.dark ? "Switch to light theme" : "Switch to dark theme";
-                clicked => { root.toggle-theme(); }
-            }
-        }
-        VerticalLayout {
-            alignment: center;
-            IconButton {
-                icon: Icons.zap;
-                tooltip: "Automation: hotkeys, macros and triggers";
-                clicked => { root.open-automation(); }
-            }
-        }
-        VerticalLayout {
-            alignment: center;
-            IconButton {
                 icon: Icons.music;
                 toggled: root.soundboard-open;
                 tooltip: "Reactions";
@@ -432,22 +418,6 @@ export component TopBar inherits Rectangle {
                 toggled: root.variables-open;
                 tooltip: "Variables: values your scenes show";
                 clicked => { root.open-variables(); }
-            }
-        }
-        VerticalLayout {
-            alignment: center;
-            IconButton {
-                icon: Icons.film;
-                tooltip: "Clips: your saved highlights";
-                clicked => { root.open-clips(); }
-            }
-        }
-        VerticalLayout {
-            alignment: center;
-            IconButton {
-                icon: Icons.settings;
-                tooltip: "Settings (Ctrl+,)";
-                clicked => { root.open-settings(); }
             }
         }
         VerticalLayout {
@@ -501,12 +471,12 @@ export component TopBar inherits Rectangle {
         VerticalLayout {
             alignment: center;
             record-button := Button {
-                text: root.recording ? root.record-time : root.compact ? "" : "Record";
+                text: root.recording ? (root.record-armed ? "Click again to stop" : root.record-time) : root.compact ? "" : "Record";
                 has-icon: true;
                 icon: root.recording ? Icons.square : Icons.circle;
                 kind: root.recording ? "live" : "default";
                 active: root.recording;
-                tooltip: root.recording ? "Stop recording" : "Start recording";
+                tooltip: !root.recording ? "Start recording" : root.record-armed ? "Click again within 4 seconds to stop recording" : "Stop recording (asks you to click again)";
                 clicked => { root.toggle-record(); }
             }
         }
@@ -1024,12 +994,19 @@ component LevelMeter inherits Rectangle {
             background: ch.hold > 0.95 ? Theme.live : Theme.text;
         }
     }
+    // Scale ticks at -40, -20, -10 and -3 dB (the scale is linear in dB from -60 to 0).
+    for t in [40, 20, 10, 3]: Rectangle {
+        x: root.width * (60 - t) / 60;
+        width: 1px;
+        background: Theme.text-faint.with-alpha(0.45);
+    }
 }
 
 component MixerRow inherits Rectangle {
     in property <MixerStrip> strip;
     in property <bool> master;
     callback select();
+    callback clear-clip();
     callback fader(float);
     callback commit();
     callback toggle-mute();
@@ -1067,7 +1044,28 @@ component MixerRow inherits Rectangle {
             }
             if root.strip.global: Text { text: "ALL SCENES"; color: Theme.text-faint; font-size: Theme.font-2xs; font-weight: 700; vertical-alignment: center; }
             if root.strip.monitoring: Icon { source: Icons.volume; size: 12px; tint: Theme.accent; y: 2px; }
-            if root.strip.problem != "": Text { text: "●"; color: Theme.warn; font-size: Theme.font-s; vertical-alignment: center; }
+            // What's wrong (unavailable, heard twice), in the tooltip.
+            if root.strip.problem != "": VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 13px;
+                    height: 13px;
+                    accessible-role: text;
+                    accessible-label: root.strip.problem;
+                    Icon { source: Icons.triangle-alert; size: 13px; tint: Theme.warn; }
+                    TouchArea {
+                        changed has-hover => {
+                            if (self.has-hover) {
+                                Hint.text = root.strip.problem;
+                                Hint.x = parent.absolute-position.x + parent.width / 2;
+                                Hint.y = parent.absolute-position.y - 28px;
+                            } else {
+                                Hint.text = "";
+                            }
+                        }
+                    }
+                }
+            }
             if !root.master: Text {
                 text: root.strip.muted ? "Muted" : root.strip.volume-db <= -60 ? "-∞ dB" : root.strip.volume-db.to-fixed(1) + " dB";
                 color: root.strip.muted ? Theme.live : Theme.text-muted;
@@ -1082,17 +1080,38 @@ component MixerRow inherits Rectangle {
             VerticalLayout {
                 horizontal-stretch: 1;
                 spacing: 3px;
-                LevelMeter {
-                    level-l: root.strip.level-l;
-                    level-r: root.strip.level-r;
-                    rms-l: root.strip.rms-l;
-                    rms-r: root.strip.rms-r;
-                    hold-l: root.strip.hold-l;
-                    hold-r: root.strip.hold-r;
-                    dim: root.strip.muted;
+                HorizontalLayout {
+                    spacing: 6px;
+                    LevelMeter {
+                        horizontal-stretch: 1;
+                        level-l: root.strip.level-l;
+                        level-r: root.strip.level-r;
+                        rms-l: root.strip.rms-l;
+                        rms-r: root.strip.rms-r;
+                        hold-l: root.strip.hold-l;
+                        hold-r: root.strip.hold-r;
+                        dim: root.strip.muted;
+                    }
+                    // Stays lit after a 0 dB peak until clicked, so a clip isn't missed.
+                    if root.strip.clipped: Rectangle {
+                        width: clip-text.preferred-width + 8px;
+                        height: 13px;
+                        y: -1px;
+                        border-radius: 3px;
+                        background: Theme.live;
+                        accessible-role: button;
+                        accessible-label: root.strip.name + " clipped, click to clear";
+                        accessible-action-default => { root.clear-clip(); }
+                        clip-text := Text { text: "CLIP"; color: Theme.on-accent; font-size: Theme.font-2xs; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
+                        TouchArea {
+                            mouse-cursor: MouseCursor.pointer;
+                            clicked => { root.clear-clip(); }
+                        }
+                    }
                 }
                 if !root.master: Slider {
                     height: 12px;
+                    hit-height: 20px;
                     label: root.strip.name + " volume";
                     value: root.strip.fader;
                     changed(v) => { root.fader(v); }
@@ -1161,6 +1180,7 @@ export component MixerPanel inherits Panel {
     in property <[MixerStrip]> strips;
     in property <MixerStrip> master;
     callback select(string);
+    callback clear-clip(string);
     callback fader(string, float);
     callback commit();
     callback toggle-mute(string);
@@ -1176,7 +1196,7 @@ export component MixerPanel inherits Panel {
         padding-left: 6px;
         padding-right: 6px;
         padding-top: 6px;
-        MixerRow { strip: root.master; master: true; }
+        MixerRow { strip: root.master; master: true; clear-clip => { root.clear-clip(root.master.id); } }
         Rectangle { height: 1px; background: Theme.border; }
     }
     if root.strips.length == 0: EmptyState {
@@ -1199,6 +1219,7 @@ export component MixerPanel inherits Panel {
                 commit => { root.commit(); }
                 toggle-mute => { root.toggle-mute(strip.id); }
                 remove => { root.remove(strip.id); }
+                clear-clip => { root.clear-clip(strip.id); }
             }
         }
     }
@@ -1248,13 +1269,22 @@ export component StatusBar inherits Rectangle {
                 color: Theme.text-muted;
                 font-size: Theme.font-xs;
                 vertical-alignment: center;
+                // Troubleshooting details live in the tooltip and in Stats.
                 TouchArea {
                     mouse-cursor: MouseCursor.pointer;
                     clicked => { root.open-stats(); }
+                    changed has-hover => {
+                        if (self.has-hover) {
+                            Hint.text = "Render " + root.render-ms.to-fixed(2) + " ms per frame · " + root.gpu + " · click for Stats";
+                            Hint.x = parent.absolute-position.x + parent.width / 2;
+                            Hint.y = parent.absolute-position.y - 28px;
+                        } else {
+                            Hint.text = "";
+                        }
+                    }
                 }
             }
         }
-        Text { text: "render " + root.render-ms.to-fixed(2) + " ms"; color: Theme.text-muted; font-size: Theme.font-xs; vertical-alignment: center; }
         Text {
             text: root.health-text;
             color: root.health == 2 ? Theme.live : root.health == 1 ? Theme.warn : Theme.text-muted;
@@ -1267,7 +1297,6 @@ export component StatusBar inherits Rectangle {
                 clicked => { root.open-stats(); }
             }
         }
-        Text { text: root.gpu; color: Theme.text-faint; font-size: Theme.font-xs; vertical-alignment: center; overflow: elide; }
         Rectangle { horizontal-stretch: 1; }
         if root.stream-health > 0: HorizontalLayout {
             spacing: 6px;
@@ -1284,7 +1313,7 @@ export component StatusBar inherits Rectangle {
         }
         if root.mcp-clients != "": Text {
             text: "AI assistant connected";
-            color: Theme.accent;
+            color: Theme.text-faint;
             font-size: Theme.font-xs;
             vertical-alignment: center;
             accessible-role: button;

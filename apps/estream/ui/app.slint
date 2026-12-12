@@ -207,6 +207,15 @@ export component AppWindow inherits Window {
     in property <string> stream-worst;
     /// End stream was clicked once (Rust keeps the confirmation for every path).
     in property <bool> end-armed;
+    /// Stop recording was clicked once and waits for the second click.
+    in property <bool> record-armed;
+    /// Clips can be saved now (the replay buffer or clip mode is buffering).
+    in property <bool> clip-ready;
+    /// The first visible source of the program scene that has gone missing ("Webcam
+    /// unavailable"), its item, and how many more there are.
+    in property <string> source-problem;
+    in property <string> source-problem-id;
+    in property <int> source-problem-more;
     /// The microphones in the mix: 0 none, 1 on, 2 muted, 3 some muted; the toggle's hotkey.
     in property <int> mic-state;
     in property <string> mic-hotkey;
@@ -483,6 +492,7 @@ export component AppWindow inherits Window {
     callback mixer-select(string);
     callback mixer-fader(string, float);
     callback mixer-mute(string);
+    callback mixer-clear-clip(string);
     callback mixer-remove(string);
     callback audio-remove();
     callback palette-query-changed(string);
@@ -540,9 +550,11 @@ export component AppWindow inherits Window {
                 return EventResult.accept;
             }
             // On the Live deck, F1 to F9 switch scenes (except the clip hotkey).
-            if (root.deck-visible) {
-                let i = root.fkey-index(e.text);
-                if (i >= 0 && i < root.scenes.length && "F" + (i + 1) != root.clip-hotkey) {
+            // Shift+F1 to F9 switch scenes 10 to 18.
+            if (root.deck-visible && !e.modifiers.control && !e.modifiers.alt) {
+                let f = root.fkey-index(e.text);
+                let i = f + (e.modifiers.shift ? 9 : 0);
+                if (f >= 0 && i < root.scenes.length && (e.modifiers.shift ? "Shift+F" : "F") + (f + 1) != root.clip-hotkey) {
                     root.scene-activate(root.scenes[i].id);
                     return EventResult.accept;
                 }
@@ -612,6 +624,7 @@ export component AppWindow inherits Window {
                 toggle-stream => { root.go-live-clicked(); }
                 stream-attempt: root.stream-attempt;
                 end-armed: root.end-armed;
+                record-armed: root.record-armed;
                 show-deck => { root.deck-edit = false; main-keys.focus(); }
                 live-panel-open: root.live-panel-open;
                 open-destinations => { root.live-panel-open = !root.live-panel-open; }
@@ -623,9 +636,9 @@ export component AppWindow inherits Window {
                 update-ready: root.update-ready;
                 update-restart => { root.action("update-restart"); }
                 toggle-studio => { root.action("studio.toggle"); }
-                // Full labels need about 1380px, more while the replay buffer or a stream
+                // Full labels need about 1200px, more while the replay buffer or a stream
                 // adds buttons. `window-width` comes from the app, so there is no layout loop.
-                compact: root.window-width > 0px && root.window-width < (1380px + (root.replay-active ? 110px : 0px) + (root.stream-state != 0 ? 300px : 0px)) * max(1.0, Theme.text-scale);
+                compact: root.window-width > 0px && root.window-width < (1200px + (root.replay-active ? 110px : 0px) + (root.stream-state != 0 ? 300px : 0px)) * max(1.0, Theme.text-scale);
             }
             // The Stage: the preview fills the page; layers and settings float over it.
             VerticalLayout {
@@ -858,6 +871,7 @@ export component AppWindow inherits Window {
                             commit => { root.inspect-commit(); }
                             toggle-mute(id) => { root.mixer-mute(id); }
                             remove(id) => { root.mixer-remove(id); }
+                            clear-clip(id) => { root.mixer-clear-clip(id); }
                             add => { root.action("source.add"); }
                         }
                     }
@@ -940,8 +954,21 @@ export component AppWindow inherits Window {
             stream-worst: root.stream-worst;
             end-armed: root.end-armed;
             mic-state: root.mic-state;
+            record-armed: root.record-armed;
             mic-hotkey: root.mic-hotkey;
             toggle-mics => { root.action("audio.mics.toggle"); main-keys.focus(); }
+            clip-ready: root.clip-ready;
+            toggle-replay => { root.action("replay.toggle"); main-keys.focus(); }
+            source-problem: root.source-problem;
+            source-problem-id: root.source-problem-id;
+            source-problem-more: root.source-problem-more;
+            // Edit layout with the item selected: its settings show the problem.
+            open-problem(id) => {
+                root.deck-edit = true;
+                root.layer-select(id);
+                main-keys.focus();
+            }
+            set-game-hotkeys => { root.action("automation.scene-hotkeys"); }
             open-stats => { root.action("stats"); }
             open-destinations => { root.live-panel-open = true; }
             recording: root.recording;
@@ -1014,8 +1041,9 @@ export component AppWindow inherits Window {
 
     if root.montage-open: MontageDialog {
         as-page: true;
-        x: root.sidebar-width;
-        width: root.width - root.sidebar-width;
+        // Over the whole window while the Live deck covers the sidebar.
+        x: root.deck-visible ? 0px : root.sidebar-width;
+        width: root.width - self.x;
         form: root.montage-form;
         action(f, i, v) => { root.montage-action(f, i, v); }
         text(f, s) => { root.montage-text(f, s); }
@@ -1029,8 +1057,9 @@ export component AppWindow inherits Window {
 
     // The Chat page (beside the sidebar), for chatting when not live.
     if root.chat-open && !root.deck-visible: Rectangle {
-        x: root.sidebar-width;
-        width: root.width - root.sidebar-width;
+        // Over the whole window while the Live deck covers the sidebar.
+        x: root.deck-visible ? 0px : root.sidebar-width;
+        width: root.width - self.x;
         background: Theme.bg;
         VerticalLayout {
             padding: 20px;
@@ -1065,8 +1094,9 @@ export component AppWindow inherits Window {
 
     if root.clips-open: ClipsDialog {
         as-page: true;
-        x: root.sidebar-width;
-        width: root.width - root.sidebar-width;
+        // Over the whole window while the Live deck covers the sidebar.
+        x: root.deck-visible ? 0px : root.sidebar-width;
+        width: root.width - self.x;
         form: root.clips-form;
         player: root.clip-player;
         scrub: root.clip-scrub;
@@ -1082,8 +1112,9 @@ export component AppWindow inherits Window {
     // The Automation page: macros, and the variables they set.
     if root.automation-open: AutomationDialog {
         as-page: true;
-        x: root.sidebar-width;
-        width: root.width - root.sidebar-width;
+        // Over the whole window while the Live deck covers the sidebar.
+        x: root.deck-visible ? 0px : root.sidebar-width;
+        width: root.width - self.x;
         form: root.automation-form;
         tab <=> root.automation-tab;
         vars: root.var-rows;
