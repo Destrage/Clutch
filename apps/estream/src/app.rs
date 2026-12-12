@@ -1168,6 +1168,23 @@ fn kind_label(kind: &str) -> &str {
     }
 }
 
+/// The preview's notice for the program scene's unavailable sources (item id, name, reason):
+/// the first with its reason, then how many more. Empty when there are none.
+fn preview_notice(missing: &[(String, String, String)]) -> String {
+    let Some((_, name, reason)) = missing.first() else {
+        return String::new();
+    };
+    let mut text = if reason.is_empty() {
+        format!("{name} is unavailable")
+    } else {
+        format!("{name}: {reason}")
+    };
+    if missing.len() > 1 {
+        text.push_str(&format!(" and {} more", missing.len() - 1));
+    }
+    text
+}
+
 fn status_problem(info: Option<&SourceInfo>) -> String {
     match info.map(|i| &i.status) {
         Some(SourceStatus::Unavailable(r)) | Some(SourceStatus::Error(r)) => r.clone(),
@@ -11828,6 +11845,7 @@ impl App {
             format!("{name} unavailable").into()
         });
         w.set_source_problem_more(missing.len().saturating_sub(1) as i32);
+        w.set_preview_notice(preview_notice(&missing).into());
         if w.get_stats_open() {
             self.refresh_stats();
         }
@@ -12039,8 +12057,9 @@ impl App {
                         severity: 1,
                         title: format!("{name} is unavailable").into(),
                         detail: reason.into(),
-                        advice: "Viewers see what's behind it until it's back. Open it with \
-                                 Edit layout to fix it, or hide it."
+                        advice: "Viewers see what's behind it until it's back. Click Edit \
+                                 layout, then select it under Sources to fix it, or hide it \
+                                 with the eye icon."
                             .into(),
                     }),
             )
@@ -17135,6 +17154,28 @@ fn template_card(t: &crate::templates::Template) -> TemplateCard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_notice_names_the_first_unavailable_source() {
+        let row = |name: &str, reason: &str| ("id".to_owned(), name.to_owned(), reason.to_owned());
+        assert_eq!(preview_notice(&[]), "");
+        assert_eq!(
+            preview_notice(&[row("Game", "Waiting for a game")]),
+            "Game: Waiting for a game"
+        );
+        assert_eq!(
+            preview_notice(&[row("Webcam", "")]),
+            "Webcam is unavailable"
+        );
+        assert_eq!(
+            preview_notice(&[
+                row("Game", "Waiting"),
+                row("Webcam", "Gone"),
+                row("Mic", "Gone")
+            ]),
+            "Game: Waiting and 2 more"
+        );
+    }
 
     #[test]
     fn a_scene_shows_the_hotkey_of_a_macro_that_only_switches_to_it() {

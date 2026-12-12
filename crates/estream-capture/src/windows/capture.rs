@@ -183,7 +183,9 @@ impl CaptureSource {
 pub(crate) fn waiting_message(kind: CaptureKind, settings: &CaptureSettings) -> String {
     {
         match (kind, settings.mode.as_str()) {
-            (CaptureKind::Game, "auto") => "Waiting for a fullscreen game or app".into(),
+            (CaptureKind::Game, "auto") => {
+                "Waiting for a game. Start one, or switch it to fullscreen or borderless".into()
+            }
             _ if settings.window.is_empty() => "Choose a window to capture".into(),
             _ => {
                 let (exe, _, title) = enumerate::parse_key(&settings.window);
