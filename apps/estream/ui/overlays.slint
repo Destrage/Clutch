@@ -854,17 +854,29 @@ export component Toast inherits Rectangle {
     }
 }
 
-component SettingRow inherits HorizontalLayout {
+// A setting: its label, then the control, then the hint, each at the page's reading width, so
+// hints don't wrap into a narrow column. A row that only holds a switch (`inline`) shows the
+// switch and its label on one line, with the hint below.
+component SettingRow inherits VerticalLayout {
     in property <string> label;
     in property <string> hint;
-    spacing: 12px;
-    VerticalLayout {
-        width: 170px;
-        alignment: center;
-        Text { width: 170px; text: root.label; color: Theme.text; font-size: Theme.font-m; wrap: word-wrap; }
-        if root.hint != "": Text { width: 170px; text: root.hint; color: Theme.text-faint; font-size: Theme.font-xs; wrap: word-wrap; }
+    in property <bool> inline;
+    spacing: 6px;
+    if !root.inline: Text { text: root.label; color: Theme.text; font-size: Theme.font-m; font-weight: 600; wrap: word-wrap; }
+    HorizontalLayout {
+        spacing: 12px;
+        @children
+        if root.inline: Text {
+            text: root.label;
+            color: Theme.text;
+            font-size: Theme.font-m;
+            font-weight: 600;
+            vertical-alignment: center;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+        }
     }
-    @children
+    if root.hint != "": Text { text: root.hint; color: Theme.text-faint; font-size: Theme.font-xs; wrap: word-wrap; }
 }
 
 // An output's size and frame rate (scaled on the GPU; the canvas and preview keep theirs).
@@ -1097,6 +1109,7 @@ component DestinationEditor inherits VerticalLayout {
     }
     SettingRow {
         label: "Reconnect";
+        inline: true;
         hint: "Retry automatically if the connection drops";
         Toggle { checked: root.form.stream-reconnect; toggled(v) => { root.set("stream-reconnect", v ? 1 : 0); } }
     }
@@ -1190,6 +1203,151 @@ component ProfileCard inherits Rectangle {
 }
 
 // Settings in pages: a list on the left, one page at a time on the right.
+// Settings → Stream: Go Live's options and the destinations, each selectable for its editor.
+component DestinationList inherits VerticalLayout {
+    in property <SettingsForm> form;
+    /// The width wrapped text uses.
+    in property <length> text-width;
+    callback set(string, float);
+    spacing: 12px;
+    SectionTitle { text: "STREAM DESTINATIONS"; }
+    Text {
+        text: "Go Live streams to every enabled destination at once.";
+        color: Theme.text-faint;
+        font-size: Theme.font-s;
+        wrap: word-wrap;
+        width: root.text-width;
+    }
+    SettingRow {
+        label: "Ask before going live";
+        inline: true;
+        hint: "Title, category and the YouTube broadcast on each connected platform. Off: last time's details are used.";
+        Toggle { checked: root.form.ask-details; toggled(v) => { root.set("ask-details", v ? 1 : 0); } }
+    }
+    for d[i] in root.form.destinations: Rectangle {
+        height: 36px * Theme.grow;
+        border-radius: Theme.radius-s;
+        background: i == root.form.dest-selected ? Theme.accent.with-alpha(0.14) : row-ta.has-hover ? Theme.hover : transparent;
+        border-width: i == root.form.dest-selected ? 1px : 0px;
+        border-color: Theme.accent.with-alpha(0.5);
+        accessible-role: list-item;
+        accessible-label: d.name;
+        row-ta := TouchArea {
+            mouse-cursor: MouseCursor.pointer;
+            clicked => { root.set("dest-select", i); }
+        }
+        HorizontalLayout {
+            padding-left: 10px;
+            padding-right: 6px;
+            spacing: 10px;
+            VerticalLayout {
+                alignment: center;
+                Toggle { checked: d.enabled; toggled(v) => { root.set("dest-enable", i); } }
+            }
+            Text { text: d.name; color: d.enabled ? Theme.text : Theme.text-faint; font-size: Theme.font-m; vertical-alignment: center; horizontal-alignment: left; horizontal-stretch: 1; overflow: elide; }
+            if d.protocol != "": VerticalLayout {
+                alignment: center;
+                Badge { text: d.protocol; }
+            }
+            VerticalLayout {
+                alignment: center;
+                IconButton { icon: Icons.trash; tooltip: "Remove " + d.name; clicked => { root.set("dest-remove", i); } }
+            }
+        }
+    }
+    HorizontalLayout {
+        alignment: start;
+        Button { text: "Add destination"; has-icon: true; icon: Icons.plus; kind: "ghost"; clicked => { root.set("dest-add", 0); } }
+    }
+}
+
+// Settings → Stream → Sharing: the message and the Discord channels that get it.
+component SharingSection inherits VerticalLayout {
+    in property <SettingsForm> form;
+    in property <length> text-width;
+    in-out property <string> new-webhook-name;
+    in-out property <string> new-webhook-url;
+    callback set(string, float);
+    callback set-text(string, string);
+    callback add-webhook(string, string);
+    spacing: 12px;
+    SectionTitle { text: "SHARING"; }
+    Text {
+        text: "While live, Share in the Destinations panel gives you your links and this message to send to friends. Discord channels below get it when you go live.";
+        color: Theme.text-faint;
+        font-size: Theme.font-s;
+        wrap: word-wrap;
+        width: root.text-width;
+    }
+    SettingRow {
+        label: "Message";
+        hint: "Fills in " + root.form.share-placeholders + ". Lines with nothing to fill in are left out.";
+        TextArea {
+            label: "Share message";
+            text: root.form.share-template;
+            edited(t) => { root.set-text("share-template", t); }
+        }
+    }
+    Text { text: "Discord"; color: Theme.text; font-size: Theme.font-m; font-weight: 700; }
+    SettingRow {
+        label: "Skip unlisted and private YouTube";
+        inline: true;
+        hint: "Nothing is posted when only those are live; with other platforms, the YouTube link is left out";
+        Toggle { checked: root.form.share-skip-hidden; toggled(v) => { root.set("share-skip-hidden", v ? 1 : 0); } }
+    }
+    if root.form.share-webhooks.length == 0: Text {
+        text: "No Discord channels yet. In Discord: Server settings → Integrations → Webhooks → New webhook, pick the channel, then Copy webhook URL and paste it below.";
+        color: Theme.text-faint;
+        font-size: Theme.font-s;
+        wrap: word-wrap;
+        width: root.text-width;
+    }
+    for w[i] in root.form.share-webhooks: HorizontalLayout {
+        spacing: 12px;
+        Text { text: w.name; color: Theme.text; font-size: Theme.font-m; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+        VerticalLayout {
+            alignment: center;
+            Toggle { label: "Post when I go live"; checked: w.go-live; toggled(v) => { root.set("share-webhook-go-live", i); } }
+        }
+        VerticalLayout {
+            alignment: center;
+            Toggle { label: "@everyone"; checked: w.mention; toggled(v) => { root.set("share-webhook-mention", i); } }
+        }
+        Button { text: "Send test"; kind: "ghost"; tooltip: "Post the message to " + w.name + " now"; clicked => { root.set("share-webhook-test", i); } }
+        VerticalLayout {
+            alignment: center;
+            IconButton { icon: Icons.trash; tooltip: "Remove " + w.name; clicked => { root.set("share-webhook-remove", i); } }
+        }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        TextField {
+            label: "Name";
+            placeholder: "Name (e.g. My server)";
+            horizontal-stretch: 1;
+            text <=> root.new-webhook-name;
+        }
+        TextField {
+            label: "Webhook URL";
+            placeholder: "Webhook URL";
+            input-type: InputType.password;
+            horizontal-stretch: 2;
+            text <=> root.new-webhook-url;
+            accepted => { root.add-webhook(root.new-webhook-name, root.new-webhook-url); }
+        }
+        Button {
+            text: "Add";
+            enabled: root.new-webhook-url != "";
+            clicked => { root.add-webhook(root.new-webhook-name, root.new-webhook-url); }
+        }
+    }
+    Text {
+        text: root.form.share-storage;
+        color: Theme.text-faint;
+        font-size: Theme.font-xs;
+    }
+}
+
 export component SettingsDialog inherits Modal {
     in property <SettingsForm> form;
     in property <string> remote-status;
@@ -1205,7 +1363,7 @@ export component SettingsDialog inherits Modal {
         { name: "Balanced", detail: "Good quality at little cost to your game, with a 120 s clip buffer." },
         { name: "Quality", detail: "Best-looking recordings for strong PCs; the encoder works harder." },
     ];
-    property <bool> profiles-in-one-row: scroller.page-width >= 760px * Theme.grow;
+    property <bool> profiles-in-one-row: root.form-width >= 700px * Theme.grow;
     property <[{icon: image, label: string, id: int}]> pages: [
         { icon: Icons.gauge, label: "Performance", id: 0 },
         { icon: Icons.radio, label: "Stream", id: 1 },
@@ -1225,6 +1383,21 @@ export component SettingsDialog inherits Modal {
     in-out property <string> new-webhook-name;
     in-out property <string> new-webhook-url;
     callback add-webhook(string, string);
+
+    /// While streaming or recording, a strip at the top keeps the state in view (the page
+    /// covers the top bar).
+    in property <int> stream-state;
+    in property <string> stream-time;
+    in property <bool> recording;
+    in property <string> record-time;
+    callback back-to-deck();
+    property <bool> on-air: root.stream-state != 0 || root.recording;
+    property <length> strip-height: root.as-page && root.on-air ? 40px * Theme.grow : 0px;
+    property <length> header-height: root.as-page ? 70px : 52px;
+    /// The Stream page puts the destinations beside their editor when there is room.
+    property <bool> wide: scroller.page-width >= 1100px * Theme.grow;
+    /// Forms keep a reading width on wide windows (the two-pane Stream page uses all of it).
+    property <length> form-width: root.page == 1 && root.wide ? scroller.page-width : min(scroller.page-width, 756px * Theme.grow);
 
     card-width: 820px;
     card-top: 40px;
@@ -1248,15 +1421,80 @@ export component SettingsDialog inherits Modal {
             return EventResult.reject;
         }
     }
-    HorizontalLayout {
-        padding: 18px;
-        padding-bottom: 4px;
-        Text { text: "Settings"; color: Theme.text; font-size: Theme.font-xl; font-weight: 700; horizontal-stretch: 1; }
-        Button { text: "Done"; kind: "primary"; clicked => { root.dismiss(); } }
+    if root.strip-height > 0: Rectangle {
+        height: root.strip-height;
+        background: Theme.surface;
+        HorizontalLayout {
+            padding-left: 20px;
+            padding-right: 12px;
+            spacing: 12px;
+            if root.stream-state != 0: VerticalLayout {
+                alignment: center;
+                live-pill := Rectangle {
+                    property <bool> live: root.stream-state == 2;
+                    height: 24px * Theme.grow;
+                    width: live-row.preferred-width;
+                    border-radius: 6px;
+                    background: self.live ? Theme.live : Theme.warn.with-alpha(0.2);
+                    border-width: self.live ? 0px : 1px;
+                    border-color: Theme.warn;
+                    live-row := HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        spacing: 8px;
+                        Text {
+                            text: root.stream-state == 2 ? "LIVE" : root.stream-state == 1 ? "CONNECTING" : "RECONNECTING";
+                            color: live-pill.live ? Theme.on-accent : Theme.text;
+                            font-size: Theme.font-s;
+                            font-weight: 800;
+                            letter-spacing: 1px;
+                            vertical-alignment: center;
+                        }
+                        Text { text: root.stream-time; color: live-pill.live ? Theme.on-accent : Theme.text-muted; font-size: Theme.font-s; font-weight: 600; vertical-alignment: center; }
+                    }
+                }
+            }
+            if root.recording: VerticalLayout {
+                alignment: center;
+                Text { text: "● REC " + root.record-time; color: Theme.live; font-size: Theme.font-s; font-weight: 700; }
+            }
+            Text {
+                text: "Changes apply while you're live.";
+                color: Theme.text-faint;
+                font-size: Theme.font-s;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
+            if root.stream-state != 0: VerticalLayout {
+                alignment: center;
+                Button { text: "Back to Live deck"; kind: "primary"; has-icon: true; icon: Icons.layout-dashboard; clicked => { root.back-to-deck(); } }
+            }
+        }
     }
     HorizontalLayout {
-        // The same height on every page, so the window doesn't jump when switching.
-        height: 600px;
+        height: root.header-height;
+        padding: 18px;
+        padding-left: root.as-page ? 20px : 18px;
+        padding-bottom: 4px;
+        Text {
+            text: "Settings";
+            color: Theme.text;
+            font-family: root.as-page ? Theme.font-display : Theme.font-family;
+            font-size: root.as-page ? Theme.font-3xl : Theme.font-xl;
+            font-weight: root.as-page ? 600 : 700;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        VerticalLayout {
+            alignment: center;
+            Button { text: "Done"; kind: root.as-page ? "ghost" : "primary"; tooltip: "Close Settings (Esc)"; clicked => { root.dismiss(); } }
+        }
+    }
+    HorizontalLayout {
+        // As a page: the window's height below the header. As a card: the same height on every
+        // page, so the window doesn't jump when switching.
+        height: root.as-page ? root.height - root.header-height - root.strip-height : 600px;
         VerticalLayout {
             width: 190px;
             padding: 12px;
@@ -1282,21 +1520,22 @@ export component SettingsDialog inherits Modal {
             content-width: self.page-width;
             content-height: content.preferred-height;
             content := VerticalLayout {
-                width: scroller.page-width;
+                x: 0px;
+                width: root.form-width;
                 padding: 18px;
                 padding-top: 8px;
                 spacing: 12px;
                 alignment: start;
 
                 if root.page == 0: VerticalLayout {
-                    spacing: 12px;
+                    spacing: 18px;
                     SectionTitle { text: "PERFORMANCE"; }
                     Text {
                         text: "Recording, clips and streaming run next to your game. A profile sets how much of your PC they may use; your scenes, sources and keys stay as they are.";
                         color: Theme.text-faint;
                         font-size: Theme.font-s;
                         wrap: word-wrap;
-                        width: scroller.page-width - 36px;
+                        width: root.form-width - 36px;
                     }
                     // Four in a row when there is room, else two rows of two.
                     if root.profiles-in-one-row: HorizontalLayout {
@@ -1307,7 +1546,7 @@ export component SettingsDialog inherits Modal {
                             current: i == root.form.perf-current;
                             recommended: i == root.form.perf-recommended;
                             pending: i == root.form.perf-pending;
-                            text-width: (scroller.page-width - 36px - 30px) / 4 - 24px;
+                            text-width: (root.form-width - 36px - 30px) / 4 - 24px;
                             clicked => { root.set("perf-pick", i); }
                         }
                     }
@@ -1321,7 +1560,7 @@ export component SettingsDialog inherits Modal {
                                 current: row * 2 + k == root.form.perf-current;
                                 recommended: row * 2 + k == root.form.perf-recommended;
                                 pending: row * 2 + k == root.form.perf-pending;
-                                text-width: (scroller.page-width - 36px - 10px) / 2 - 24px;
+                                text-width: (root.form-width - 36px - 10px) / 2 - 24px;
                                 clicked => { root.set("perf-pick", row * 2 + k); }
                             }
                         }
@@ -1331,7 +1570,7 @@ export component SettingsDialog inherits Modal {
                         color: Theme.text-muted;
                         font-size: Theme.font-s;
                         wrap: word-wrap;
-                        width: scroller.page-width - 36px;
+                        width: root.form-width - 36px;
                     }
                     HorizontalLayout {
                         spacing: 12px;
@@ -1344,7 +1583,7 @@ export component SettingsDialog inherits Modal {
                                 color: Theme.text-faint;
                                 font-size: Theme.font-xs;
                                 wrap: word-wrap;
-                                width: scroller.page-width - 36px - 200px;
+                                width: root.form-width - 36px - 200px;
                             }
                         }
                         VerticalLayout {
@@ -1376,7 +1615,7 @@ export component SettingsDialog inherits Modal {
                         color: Theme.warn;
                         font-size: Theme.font-s;
                         wrap: word-wrap;
-                        width: scroller.page-width - 36px;
+                        width: root.form-width - 36px;
                     }
                     HorizontalLayout {
                         spacing: 12px;
@@ -1389,7 +1628,7 @@ export component SettingsDialog inherits Modal {
                                 color: Theme.text-faint;
                                 font-size: Theme.font-xs;
                                 wrap: word-wrap;
-                                width: scroller.page-width - 36px - 200px;
+                                width: root.form-width - 36px - 200px;
                             }
                         }
                         VerticalLayout {
@@ -1409,14 +1648,14 @@ export component SettingsDialog inherits Modal {
                         color: Theme.warn;
                         font-size: Theme.font-s;
                         wrap: word-wrap;
-                        width: scroller.page-width - 36px;
+                        width: root.form-width - 36px;
                     }
                     if root.form.perf-warning != "": Text {
                         text: root.form.perf-warning;
                         color: Theme.warn;
                         font-size: Theme.font-s;
                         wrap: word-wrap;
-                        width: scroller.page-width - 36px;
+                        width: root.form-width - 36px;
                     }
                     // The chosen profile, waiting for confirmation, with what it would change.
                     if root.form.perf-pending >= 0: Rectangle {
@@ -1447,7 +1686,7 @@ export component SettingsDialog inherits Modal {
                                 color: Theme.text-muted;
                                 font-size: Theme.font-s;
                                 wrap: word-wrap;
-                                width: scroller.page-width - 36px - 24px;
+                                width: root.form-width - 36px - 24px;
                             }
                             // Heavier features in this setup; changed only when ticked.
                             if root.form.perf-suggest.length > 0: Text {
@@ -1487,7 +1726,7 @@ export component SettingsDialog inherits Modal {
                                         font-size: Theme.font-s;
                                         vertical-alignment: center;
                                         wrap: word-wrap;
-                                        width: scroller.page-width - 36px - 24px - 32px * Theme.grow;
+                                        width: root.form-width - 36px - 24px - 32px * Theme.grow;
                                     }
                                 }
                             }
@@ -1519,146 +1758,69 @@ export component SettingsDialog inherits Modal {
                     }
                 }
 
-                if root.page == 1: VerticalLayout {
-                    spacing: 12px;
-                    SectionTitle { text: "STREAM DESTINATIONS"; }
-                    Text {
-                        text: "Go Live streams to every enabled destination at once.";
-                        color: Theme.text-faint;
-                        font-size: Theme.font-s;
-                        wrap: word-wrap;
-                        width: scroller.page-width - 36px;
-                    }
-                    SettingRow {
-                        label: "Ask before going live";
-                        hint: "Title, category and the YouTube broadcast on each connected platform. Off: last time's details are used.";
-                        HorizontalLayout {
-                            alignment: start;
-                            Toggle { checked: root.form.ask-details; toggled(v) => { root.set("ask-details", v ? 1 : 0); } }
-                        }
-                    }
-                    for d[i] in root.form.destinations: Rectangle {
-                        height: 36px * Theme.grow;
-                        border-radius: Theme.radius-s;
-                        background: i == root.form.dest-selected ? Theme.accent.with-alpha(0.14) : row-ta.has-hover ? Theme.hover : transparent;
-                        border-width: i == root.form.dest-selected ? 1px : 0px;
-                        border-color: Theme.accent.with-alpha(0.5);
-                        accessible-role: list-item;
-                        accessible-label: d.name;
-                        row-ta := TouchArea {
-                            mouse-cursor: MouseCursor.pointer;
-                            clicked => { root.set("dest-select", i); }
-                        }
-                        HorizontalLayout {
-                            padding-left: 10px;
-                            padding-right: 6px;
-                            spacing: 10px;
-                            VerticalLayout {
-                                alignment: center;
-                                Toggle { checked: d.enabled; toggled(v) => { root.set("dest-enable", i); } }
-                            }
-                            Text { text: d.name; color: d.enabled ? Theme.text : Theme.text-faint; font-size: Theme.font-m; vertical-alignment: center; horizontal-alignment: left; horizontal-stretch: 1; overflow: elide; }
-                            if d.protocol != "": VerticalLayout {
-                                alignment: center;
-                                Badge { text: d.protocol; }
-                            }
-                            VerticalLayout {
-                                alignment: center;
-                                IconButton { icon: Icons.trash; tooltip: "Remove " + d.name; clicked => { root.set("dest-remove", i); } }
-                            }
-                        }
-                    }
-                    HorizontalLayout {
-                        alignment: start;
-                        Button { text: "Add destination"; has-icon: true; icon: Icons.plus; kind: "ghost"; clicked => { root.set("dest-add", 0); } }
+                // Narrow: the list, then the selected destination, then Sharing.
+                if root.page == 1 && !root.wide: VerticalLayout {
+                    spacing: 18px;
+                    DestinationList {
+                        form: root.form;
+                        text-width: root.form-width - 36px;
+                        set(k, v) => { root.set(k, v); }
                     }
                     if root.form.dest-selected >= 0: DestinationEditor {
                         form: root.form;
                         set(k, v) => { root.set(k, v); }
                         set-text(k, v) => { root.set-text(k, v); }
                     }
-
-                    SectionTitle { text: "SHARING"; }
-                    Text {
-                        text: "While live, Share in the Destinations panel gives you your links and this message to send to friends. Discord channels below get it when you go live.";
-                        color: Theme.text-faint;
-                        font-size: Theme.font-s;
-                        wrap: word-wrap;
-                        width: scroller.page-width - 36px;
+                    SharingSection {
+                        form: root.form;
+                        text-width: root.form-width - 36px;
+                        new-webhook-name <=> root.new-webhook-name;
+                        new-webhook-url <=> root.new-webhook-url;
+                        set(k, v) => { root.set(k, v); }
+                        set-text(k, v) => { root.set-text(k, v); }
+                        add-webhook(n, u) => { root.add-webhook(n, u); }
                     }
-                    SettingRow {
-                        label: "Message";
-                        hint: "Fills in " + root.form.share-placeholders + ". Lines with nothing to fill in are left out.";
-                        TextArea {
-                            label: "Share message";
-                            text: root.form.share-template;
-                            edited(t) => { root.set-text("share-template", t); }
-                        }
-                    }
-                    Text { text: "Discord"; color: Theme.text; font-size: Theme.font-m; font-weight: 700; }
-                    SettingRow {
-                        label: "Skip unlisted and private YouTube";
-                        hint: "Nothing is posted when only those are live; with other platforms, the YouTube link is left out";
-                        HorizontalLayout {
-                            alignment: start;
-                            Toggle { checked: root.form.share-skip-hidden; toggled(v) => { root.set("share-skip-hidden", v ? 1 : 0); } }
-                        }
-                    }
-                    if root.form.share-webhooks.length == 0: Text {
-                        text: "No Discord channels yet. In Discord: Server settings → Integrations → Webhooks → New webhook, pick the channel, then Copy webhook URL and paste it below.";
-                        color: Theme.text-faint;
-                        font-size: Theme.font-s;
-                        wrap: word-wrap;
-                        width: scroller.page-width - 36px;
-                    }
-                    for w[i] in root.form.share-webhooks: HorizontalLayout {
-                        spacing: 12px;
-                        Text { text: w.name; color: Theme.text; font-size: Theme.font-m; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
-                        VerticalLayout {
-                            alignment: center;
-                            Toggle { label: "Post when I go live"; checked: w.go-live; toggled(v) => { root.set("share-webhook-go-live", i); } }
-                        }
-                        VerticalLayout {
-                            alignment: center;
-                            Toggle { label: "@everyone"; checked: w.mention; toggled(v) => { root.set("share-webhook-mention", i); } }
-                        }
-                        Button { text: "Send test"; kind: "ghost"; tooltip: "Post the message to " + w.name + " now"; clicked => { root.set("share-webhook-test", i); } }
-                        VerticalLayout {
-                            alignment: center;
-                            IconButton { icon: Icons.trash; tooltip: "Remove " + w.name; clicked => { root.set("share-webhook-remove", i); } }
+                }
+                // Wide: the destinations on the left, the selected one's settings and Sharing on
+                // the right.
+                if root.page == 1 && root.wide: panes := HorizontalLayout {
+                    property <length> list-width: 340px * Theme.grow;
+                    property <length> editor-width: min(720px * Theme.grow, root.form-width - 36px - self.list-width - 49px);
+                    spacing: 24px;
+                    alignment: start;
+                    VerticalLayout {
+                        width: panes.list-width;
+                        alignment: start;
+                        DestinationList {
+                            form: root.form;
+                            text-width: panes.list-width;
+                            set(k, v) => { root.set(k, v); }
                         }
                     }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        TextField {
-                            label: "Name";
-                            placeholder: "Name (e.g. My server)";
-                            horizontal-stretch: 1;
-                            text <=> root.new-webhook-name;
+                    Rectangle { width: 1px; background: Theme.border; }
+                    VerticalLayout {
+                        width: panes.editor-width;
+                        alignment: start;
+                        spacing: 18px;
+                        if root.form.dest-selected >= 0: DestinationEditor {
+                            form: root.form;
+                            set(k, v) => { root.set(k, v); }
+                            set-text(k, v) => { root.set-text(k, v); }
                         }
-                        TextField {
-                            label: "Webhook URL";
-                            placeholder: "Webhook URL";
-                            input-type: InputType.password;
-                            horizontal-stretch: 2;
-                            text <=> root.new-webhook-url;
-                            accepted => { root.add-webhook(root.new-webhook-name, root.new-webhook-url); }
+                        SharingSection {
+                            form: root.form;
+                            text-width: panes.editor-width;
+                            new-webhook-name <=> root.new-webhook-name;
+                            new-webhook-url <=> root.new-webhook-url;
+                            set(k, v) => { root.set(k, v); }
+                            set-text(k, v) => { root.set-text(k, v); }
+                            add-webhook(n, u) => { root.add-webhook(n, u); }
                         }
-                        Button {
-                            text: "Add";
-                            enabled: root.new-webhook-url != "";
-                            clicked => { root.add-webhook(root.new-webhook-name, root.new-webhook-url); }
-                        }
-                    }
-                    Text {
-                        text: root.form.share-storage;
-                        color: Theme.text-faint;
-                        font-size: Theme.font-xs;
                     }
                 }
 
                 if root.page == 2: VerticalLayout {
-                    spacing: 12px;
+                    spacing: 18px;
                     SectionTitle { text: "RECORDING"; }
                     SettingRow {
                         label: "Folder";
@@ -1691,6 +1853,7 @@ export component SettingsDialog inherits Modal {
                     }
                     SettingRow {
                         label: "Remux to MP4";
+                        inline: true;
                         hint: "After an MKV recording stops";
                         Toggle { checked: root.form.auto-remux; toggled(v) => { root.set("auto-remux", v ? 1 : 0); } }
                     }
@@ -1791,13 +1954,14 @@ export component SettingsDialog inherits Modal {
                     }
                     SettingRow {
                         label: "Separate track for each source";
+                        inline: true;
                         hint: "Recordings and clips also keep the game, mic, Discord… on tracks of their own";
                         Toggle { checked: root.form.source-tracks; toggled(v) => { root.set("source-tracks", v ? 1 : 0); } }
                     }
                 }
 
                 if root.page == 3: VerticalLayout {
-                    spacing: 12px;
+                    spacing: 18px;
                     SectionTitle { text: "REPLAY BUFFER"; }
                     SettingRow {
                         label: "Length";
@@ -1817,7 +1981,7 @@ export component SettingsDialog inherits Modal {
                         color: Theme.text-faint;
                         font-size: Theme.font-s;
                         wrap: word-wrap;
-                        width: scroller.page-width - 36px;
+                        width: root.form-width - 36px;
                     }
                     if root.form.clip-ask != "": Rectangle {
                         height: ask.preferred-height + 16px;
@@ -1860,13 +2024,8 @@ export component SettingsDialog inherits Modal {
                     }
                     SettingRow {
                         label: "Sound when saved";
-                        HorizontalLayout {
-                            alignment: start;
-                            VerticalLayout {
-                                alignment: center;
-                                Toggle { checked: root.form.clip-sound; toggled(v) => { root.set("clip-sound", v ? 1 : 0); } }
-                            }
-                        }
+                        inline: true;
+                        Toggle { checked: root.form.clip-sound; toggled(v) => { root.set("clip-sound", v ? 1 : 0); } }
                     }
                     SettingRow {
                         label: "Clips folder";
@@ -1885,7 +2044,7 @@ export component SettingsDialog inherits Modal {
                         color: Theme.text-faint;
                         font-size: Theme.font-s;
                         wrap: word-wrap;
-                        width: scroller.page-width - 36px;
+                        width: root.form-width - 36px;
                     }
                     for g[i] in root.form.clip-integrations: HorizontalLayout {
                         spacing: 10px;
@@ -1954,14 +2113,14 @@ export component SettingsDialog inherits Modal {
                 }
 
                 if root.page == 4: VerticalLayout {
-                    spacing: 12px;
+                    spacing: 18px;
                     SectionTitle { text: "VIRTUAL CAMERA"; }
                     Text {
                         text: "Shows a canvas as a camera in Zoom, Teams, Discord, Meet and other apps (Windows 10/11, or Linux with v4l2loopback).";
                         color: Theme.text-faint;
                         font-size: Theme.font-s;
                         wrap: word-wrap;
-                        width: scroller.page-width - 36px;
+                        width: root.form-width - 36px;
                     }
                     SettingRow {
                         label: "Canvas";
@@ -1988,14 +2147,14 @@ export component SettingsDialog inherits Modal {
                 }
 
                 if root.page == 5: VerticalLayout {
-                    spacing: 12px;
+                    spacing: 18px;
                     SectionTitle { text: "REMOTE CONTROL"; }
                     Text {
                         text: "Lets Stream Deck, Touch Portal, Streamer.bot and other obs-websocket tools control Clutch.";
                         color: Theme.text-faint;
                         font-size: Theme.font-s;
                         wrap: word-wrap;
-                        width: scroller.page-width - 36px;
+                        width: root.form-width - 36px;
                     }
                     SettingRow {
                         label: "Enable server";
@@ -2050,7 +2209,7 @@ export component SettingsDialog inherits Modal {
                         color: Theme.text-faint;
                         font-size: Theme.font-s;
                         wrap: word-wrap;
-                        width: scroller.page-width - 36px;
+                        width: root.form-width - 36px;
                     }
                     SettingRow {
                         label: "AI assistants";
@@ -2099,7 +2258,7 @@ export component SettingsDialog inherits Modal {
                 }
 
                 if root.page == 6: VerticalLayout {
-                    spacing: 12px;
+                    spacing: 18px;
                     SectionTitle { text: "APPEARANCE"; }
                     SettingRow {
                         label: "Theme";
@@ -2132,11 +2291,9 @@ export component SettingsDialog inherits Modal {
                     SectionTitle { text: "CANVAS"; }
                     SettingRow {
                         label: "Mouse wheel pans preview";
+                        inline: true;
                         hint: "Off: panning uses middle mouse button drag or Space+drag.";
-                        HorizontalLayout {
-                            alignment: start;
-                            Toggle { checked: root.form.scroll-pan; toggled(v) => { root.set("scroll-pan", v ? 1 : 0); } }
-                        }
+                        Toggle { checked: root.form.scroll-pan; toggled(v) => { root.set("scroll-pan", v ? 1 : 0); } }
                     }
                     SectionTitle { text: "SOURCES"; }
                     SettingRow {
@@ -2152,32 +2309,26 @@ export component SettingsDialog inherits Modal {
                     SectionTitle { text: "CHAT"; }
                     SettingRow {
                         label: "Emotes as images";
+                        inline: true;
                         hint: "Off: emotes show as their names.";
-                        HorizontalLayout {
-                            alignment: start;
-                            Toggle { checked: root.form.chat-emotes; toggled(v) => { root.set("chat-emotes", v ? 1 : 0); } }
-                        }
+                        Toggle { checked: root.form.chat-emotes; toggled(v) => { root.set("chat-emotes", v ? 1 : 0); } }
                     }
                     SettingRow {
                         label: "7TV, BetterTTV and FrankerFaceZ emotes";
+                        inline: true;
                         hint: "The extra emotes many channels use. Takes effect when the chat connects again.";
-                        HorizontalLayout {
-                            alignment: start;
-                            Toggle { checked: root.form.chat-third-party; toggled(v) => { root.set("chat-third-party", v ? 1 : 0); } }
-                        }
+                        Toggle { checked: root.form.chat-third-party; toggled(v) => { root.set("chat-third-party", v ? 1 : 0); } }
                     }
                     SettingRow {
                         label: "Animate emotes";
+                        inline: true;
                         hint: "Off: animated emotes show their first frame.";
-                        HorizontalLayout {
-                            alignment: start;
-                            Toggle { checked: root.form.chat-animate; toggled(v) => { root.set("chat-animate", v ? 1 : 0); } }
-                        }
+                        Toggle { checked: root.form.chat-animate; toggled(v) => { root.set("chat-animate", v ? 1 : 0); } }
                     }
                 }
 
                 if root.page == 9: VerticalLayout {
-                    spacing: 12px;
+                    spacing: 18px;
                     SectionTitle { text: "EVENT SOUNDS"; }
                     Text {
                         text: "A sound for each kind of stream event, on your monitoring device (viewers don't hear it). Kinds without your own sound play Clutch's built-in one. The bell in the chat header mutes them all.";
@@ -2230,7 +2381,7 @@ export component SettingsDialog inherits Modal {
                         color: Theme.text-muted;
                         font-size: Theme.font-m;
                         wrap: word-wrap;
-                        width: scroller.page-width - 36px;
+                        width: root.form-width - 36px;
                     }
                     HorizontalLayout {
                         spacing: 8px;
@@ -2252,19 +2403,19 @@ export component SettingsDialog inherits Modal {
                         color: Theme.text-faint;
                         font-size: Theme.font-s;
                         wrap: word-wrap;
-                        width: scroller.page-width - 36px;
+                        width: root.form-width - 36px;
                     }
                     Text { text: root.form.ffmpeg; color: Theme.text-faint; font-size: Theme.font-xs; }
                 }
                 if root.page == 7: VerticalLayout {
-                    spacing: 12px;
+                    spacing: 18px;
                     SectionTitle { text: "UPDATES"; }
                     Text {
                         text: "New versions of Clutch come from its releases on GitHub. Updates never install while you record or stream.";
                         color: Theme.text-faint;
                         font-size: Theme.font-s;
                         wrap: word-wrap;
-                        width: scroller.page-width - 36px;
+                        width: root.form-width - 36px;
                     }
                     SettingRow {
                         label: "Updates";
@@ -2299,7 +2450,7 @@ export component SettingsDialog inherits Modal {
                         color: Theme.text-muted;
                         font-size: Theme.font-s;
                         wrap: word-wrap;
-                        width: scroller.page-width - 36px;
+                        width: root.form-width - 36px;
                     }
                     if root.form.upd-progress >= 0: Rectangle {
                         height: 6px;
