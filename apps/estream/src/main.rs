@@ -7,6 +7,8 @@ mod actions;
 mod app;
 mod chat;
 mod clips;
+mod confirm;
+mod deck_status;
 mod emotes;
 mod encoder_probe;
 mod file_dialog;

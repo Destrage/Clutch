@@ -1343,3 +1343,65 @@ export component ParamEditor inherits VerticalLayout {
         wrap: word-wrap;
     }
 }
+
+/// A stream state's mark, a shape per state so it never relies on colour alone:
+/// 0 off (hollow ring), 1 connecting (pulsing ring), 2 live (filled dot), 3 reconnecting
+/// (turning arrows), 4 failed (triangle).
+export component StateMark inherits Rectangle {
+    in property <int> state;
+    in property <length> size: 10px;
+    property <color> tone: root.state == 2 ? Theme.ok : root.state == 4 ? Theme.live : root.state == 0 ? Theme.text-faint : Theme.warn;
+    width: root.size;
+    height: root.size;
+    if root.state == 2: Rectangle { border-radius: root.size / 2; background: root.tone; }
+    if root.state == 0: Rectangle { border-radius: root.size / 2; border-width: 1.5px; border-color: root.tone; }
+    if root.state == 1: Rectangle {
+        border-radius: root.size / 2;
+        border-width: 2px;
+        border-color: root.tone.with-alpha(0.55 + 0.45 * Math.sin(animation-tick() / 250ms * 1rad));
+    }
+    if root.state == 3: Icon {
+        x: -1px;
+        y: -1px;
+        source: Icons.refresh;
+        size: root.size + 2px;
+        tint: root.tone;
+        transform-rotation: animation-tick() / 6ms * 1deg;
+    }
+    if root.state == 4: Icon { x: -1px; y: -1px; source: Icons.triangle-alert; size: root.size + 2px; tint: root.tone; }
+}
+
+/// The stream's state on the Live deck and in the top bar: CONNECTING, LIVE with the time, or
+/// RECONNECTING with the attempt. Only Live is red.
+export component OnAirBadge inherits Rectangle {
+    /// 1 connecting, 2 live, 3 reconnecting.
+    in property <int> state;
+    in property <string> time;
+    in property <int> attempt;
+    in property <length> tall: 30px;
+    property <bool> live: root.state == 2;
+    property <float> pulse: 0.5 + 0.5 * Math.sin(animation-tick() / 300ms * 1rad);
+    property <string> word: root.live ? "LIVE" : root.state == 1 ? "CONNECTING" : "RECONNECTING";
+    property <string> detail: root.live ? root.time : root.state == 3 && root.attempt > 0 ? "attempt " + root.attempt : "";
+
+    height: root.tall * Theme.grow;
+    width: row.preferred-width;
+    border-radius: 8px;
+    background: root.live ? Theme.live : Theme.warn.with-alpha(0.14 + 0.12 * root.pulse);
+    border-width: root.live ? 0px : 1px;
+    border-color: Theme.warn;
+    accessible-role: text;
+    accessible-label: root.word + (root.detail != "" ? ", " + root.detail : "");
+    row := HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 12px;
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            if root.live: Rectangle { width: 8px; height: 8px; border-radius: 4px; background: Theme.on-accent; }
+            if !root.live: StateMark { state: root.state; }
+        }
+        Text { text: root.word; color: root.live ? Theme.on-accent : Theme.text; font-size: Theme.font-m; font-weight: 800; letter-spacing: 1px; vertical-alignment: center; }
+        if root.detail != "": Text { text: root.detail; color: root.live ? Theme.on-accent : Theme.text-muted; font-size: Theme.font-m; font-weight: 600; vertical-alignment: center; }
+    }
+}

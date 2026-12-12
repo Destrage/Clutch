@@ -4,7 +4,7 @@ import { CanvasTab, SceneRow, LayerRow, MixerStrip } from "types.slint";
 import { TourRect } from "tour.slint";
 import {
     Button, IconButton, Icon, TextField, NumberField, Slider, Select, Panel, PanelHeader, Badge,
-    EmptyState, Hint, Toggle, Segmented,
+    EmptyState, Hint, Toggle, Segmented, StateMark, OnAirBadge,
 } from "widgets.slint";
 
 /// One row of a popup menu.
@@ -234,6 +234,10 @@ export component TopBar inherits Rectangle {
     in property <string> record-time;
     in property <bool> replay-active;
     in property <int> stream-state;
+    /// The highest reconnect attempt, for the state pill.
+    in property <int> stream-attempt;
+    /// End stream was clicked once and waits for the second click.
+    in property <bool> end-armed;
     /// 0 off, 1 starting or installing, 2 on, 3 in use by an app.
     in property <int> vcam-state;
     in property <string> vcam-tooltip;
@@ -518,19 +522,26 @@ export component TopBar inherits Rectangle {
                 clicked => { root.show-deck(); }
             }
         }
+        // While a stream runs: its state, which can't be clicked, so the button beside it only
+        // ever names what it does.
+        if root.stream-state != 0: VerticalLayout {
+            alignment: center;
+            OnAirBadge { state: root.stream-state; time: root.stream-time; attempt: root.stream-attempt; tall: 26px; }
+        }
         VerticalLayout {
             alignment: center;
             // stream-state: 0 off, 1 connecting, 2 live, 3 reconnecting
             golive-button := Button {
                 text: root.stream-state == 0 ? "Go Live"
-                    : root.stream-state == 1 ? "Connecting…"
-                    : root.stream-state == 3 ? "Reconnecting…"
-                    : root.stream-time;
+                    : root.end-armed ? "Click again to end"
+                    : "End stream";
                 has-icon: true;
-                icon: root.stream-state == 2 ? Icons.square : Icons.radio;
-                kind: root.stream-state == 3 ? "danger" : root.stream-state == 1 ? "default" : "live";
-                active: root.stream-state == 2;
-                tooltip: root.stream-state == 0 ? "Go live on all enabled destinations" : "End the stream everywhere";
+                icon: root.stream-state == 0 ? Icons.radio : Icons.square;
+                kind: root.stream-state == 0 || root.end-armed ? "live" : "danger";
+                active: root.end-armed;
+                tooltip: root.stream-state == 0 ? "Go live on all enabled destinations"
+                    : root.end-armed ? "Click again within 4 seconds to end the stream everywhere"
+                    : "End the stream everywhere (asks you to click again)";
                 clicked => { root.toggle-stream(); }
             }
         }
@@ -1027,7 +1038,15 @@ component MixerRow inherits Rectangle {
     height: 52px;
     border-radius: Theme.radius-m;
     background: strip.selected ? Theme.accent-soft : row-ta.has-hover ? Theme.hover : transparent;
-    row-ta := TouchArea { clicked => { root.select(); } }
+    row-ta := TouchArea {
+        clicked => { root.select(); }
+        pointer-event(e) => {
+            if (!root.master && e.kind == PointerEventKind.down && e.button == PointerEventButton.right) {
+                Hint.text = "";
+                menu.show();
+            }
+        }
+    }
 
     VerticalLayout {
         padding-left: 10px;
@@ -1080,9 +1099,10 @@ component MixerRow inherits Rectangle {
                     committed => { root.commit(); }
                 }
             }
+            // Mute stands alone; Remove is in the row's menu (⋯ or right-click), away from it.
             if !root.master: HorizontalLayout {
                 alignment: center;
-                spacing: 2px;
+                spacing: 10px;
                 IconButton {
                     icon: root.strip.muted ? Icons.volume-x : Icons.volume;
                     tooltip: root.strip.muted ? "Unmute" : "Mute";
@@ -1093,11 +1113,43 @@ component MixerRow inherits Rectangle {
                     clicked => { root.toggle-mute(); }
                 }
                 IconButton {
-                    icon: Icons.trash;
-                    tooltip: root.strip.global ? "Remove (Ctrl+Z undoes it)" : "Remove from this scene (Ctrl+Z undoes it)";
+                    icon: Icons.ellipsis;
+                    tooltip: "More: settings, remove";
                     tint: Theme.text-muted;
                     size: 26px;
                     icon-size: 14px;
+                    clicked => {
+                        Hint.text = "";
+                        menu.show();
+                    }
+                }
+            }
+        }
+    }
+
+    menu := PopupWindow {
+        x: root.width - 186px;
+        y: root.height - 4px;
+        width: 180px;
+        Rectangle {
+            background: Theme.surface-3;
+            border-radius: Theme.radius-m;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            drop-shadow-blur: 16px;
+            drop-shadow-color: #00000060;
+            VerticalLayout {
+                padding: 4px;
+                MenuRow { label: "Settings…"; icon: Icons.sliders-horizontal; clicked => { root.select(); } }
+                MenuRow {
+                    label: root.strip.muted ? "Unmute" : "Mute";
+                    icon: root.strip.muted ? Icons.volume : Icons.volume-x;
+                    clicked => { root.toggle-mute(); }
+                }
+                MenuRow {
+                    label: root.strip.global ? "Remove" : "Remove from this scene";
+                    icon: Icons.trash;
+                    danger: true;
                     clicked => { root.remove(); }
                 }
             }
@@ -1161,6 +1213,8 @@ export component StatusBar inherits Rectangle {
     /// Live stream summary; `stream-health` 0 = not streaming, 1 good, 2 congested, 3 failing.
     in property <string> stream-info;
     in property <int> stream-health;
+    /// 1 connecting, 2 live, 3 reconnecting (for the stream's mark).
+    in property <int> stream-state;
     /// Overall health: 0 good, 1 warning, 2 problem; `health-text` is the main alert.
     in property <int> health;
     in property <string> health-text;
@@ -1219,12 +1273,7 @@ export component StatusBar inherits Rectangle {
             spacing: 6px;
             VerticalLayout {
                 alignment: center;
-                Rectangle {
-                    width: 7px;
-                    height: 7px;
-                    border-radius: 3.5px;
-                    background: root.stream-health == 1 ? Theme.ok : root.stream-health == 2 ? Theme.warn : Theme.live;
-                }
+                StateMark { state: root.stream-state; }
             }
             Text {
                 text: root.stream-info;
