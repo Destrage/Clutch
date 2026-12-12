@@ -15,6 +15,8 @@ import { MenuRow } from "panels.slint";
 export component SoundKnob inherits Rectangle {
     in property <MixerStrip> strip;
     in property <length> size: 52px;
+    /// The wheel changes the volume only with Ctrl held (the Live deck).
+    in property <bool> wheel-needs-ctrl;
     callback fader(float);
     callback commit();
     callback toggle-mute();
@@ -151,6 +153,9 @@ export component SoundKnob inherits Rectangle {
                         }
                     }
                     scroll-event(e) => {
+                        if (root.wheel-needs-ctrl && !e.modifiers.control) {
+                            return EventResult.reject;
+                        }
                         root.fader(clamp(root.f + (e.delta-y > 0 ? 0.03 : -0.03), 0, 1));
                         root.scrolled = true;
                         return EventResult.accept;
@@ -158,7 +163,7 @@ export component SoundKnob inherits Rectangle {
                     changed has-hover => {
                         if (self.has-hover && !root.dragging) {
                             Hint.text = root.strip.problem != "" ? root.strip.problem
-                                : root.strip.name + " · " + root.db-text() + " · double-click to " + (root.strip.muted ? "unmute" : "mute") + ", drag for volume";
+                                : root.strip.name + " · " + root.db-text() + " · double-click to " + (root.strip.muted ? "unmute" : "mute") + ", drag" + (root.wheel-needs-ctrl ? " or Ctrl+scroll" : "") + " for volume";
                             Hint.x = root.absolute-position.x + root.width / 2;
                             Hint.y = root.absolute-position.y - 28px;
                         } else {

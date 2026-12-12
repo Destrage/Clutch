@@ -6,7 +6,7 @@ import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { SceneRow, MixerStrip, LiveRow, AudioInspect, InspectorFolds, CanvasTab, PadRow } from "types.slint";
 import { SoundboardPanel } from "soundboard.slint";
-import { Button, Icon, IconButton, Hint } from "widgets.slint";
+import { Button, Icon, IconButton, Hint, StateMark, OnAirBadge } from "widgets.slint";
 import { ProgramView } from "panels.slint";
 import { ChatPanel, ChatTabRow, ChatLive, ChatLine, ChatStateRow } from "chat.slint";
 import { SoundKnob, AudioSettings } from "sound.slint";
@@ -14,7 +14,7 @@ import { SoundKnob, AudioSettings } from "sound.slint";
 // One platform's state in the top bar.
 component PlatformChip inherits Rectangle {
     in property <LiveRow> entry;
-    property <color> dot: entry.state == 2 ? Theme.ok : entry.state == 4 ? Theme.live : Theme.warn;
+    property <string> word: entry.state == 1 ? "connecting" : entry.state == 3 ? "reconnecting" : entry.state == 4 ? "failed" : "";
     height: 30px * Theme.grow;
     width: chip.preferred-width;
     border-radius: 15px;
@@ -29,10 +29,48 @@ component PlatformChip inherits Rectangle {
         spacing: 8px;
         VerticalLayout {
             alignment: center;
-            Rectangle { width: 8px; height: 8px; border-radius: 4px; background: root.dot; }
+            StateMark { state: root.entry.state; }
         }
         Text { text: root.entry.name; color: Theme.text; font-size: Theme.font-m; font-weight: 600; vertical-alignment: center; }
+        if root.word != "": Text { text: root.word; color: root.entry.state == 4 ? Theme.live : Theme.warn; font-size: Theme.font-s; vertical-alignment: center; }
         if root.entry.viewers >= 0: Text { text: root.entry.viewers; color: Theme.text-muted; font-size: Theme.font-m; vertical-alignment: center; }
+    }
+}
+
+// All platforms as one chip, in narrow windows: the count and the worst state's mark.
+component PlatformSummary inherits Rectangle {
+    in property <[LiveRow]> rows;
+    callback clicked;
+    // The worst state: failed, then reconnecting, then connecting, else live.
+    property <int> worst: root.count(4) > 0 ? 4 : root.count(3) > 0 ? 3 : root.count(1) > 0 ? 1 : 2;
+    pure function count(state: int) -> int {
+        return (root.rows.length > 0 && root.rows[0].state == state ? 1 : 0)
+            + (root.rows.length > 1 && root.rows[1].state == state ? 1 : 0)
+            + (root.rows.length > 2 && root.rows[2].state == state ? 1 : 0)
+            + (root.rows.length > 3 && root.rows[3].state == state ? 1 : 0)
+            + (root.rows.length > 4 && root.rows[4].state == state ? 1 : 0)
+            + (root.rows.length > 5 && root.rows[5].state == state ? 1 : 0)
+            + (root.rows.length > 6 && root.rows[6].state == state ? 1 : 0)
+            + (root.rows.length > 7 && root.rows[7].state == state ? 1 : 0);
+    }
+    height: 30px * Theme.grow;
+    width: chip.preferred-width;
+    border-radius: 15px;
+    background: ta.has-hover ? Theme.surface-2 : Theme.surface;
+    border-width: 1px;
+    border-color: Theme.border;
+    accessible-role: text;
+    accessible-label: root.rows.length + " platforms";
+    chip := HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 8px;
+        VerticalLayout { alignment: center; StateMark { state: root.worst; } }
+        Text { text: root.rows.length == 1 ? root.rows[0].name : root.rows.length + " platforms"; color: Theme.text; font-size: Theme.font-m; font-weight: 600; vertical-alignment: center; }
+    }
+    ta := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicked(); }
     }
 }
 
@@ -114,6 +152,21 @@ export component LiveDeck inherits Rectangle {
     /// 1 good, 2 congested or connecting, 3 failing.
     in property <int> stream-health;
     in property <string> stream-info;
+    /// 1 connecting, 2 live, 3 reconnecting, and the highest reconnect attempt.
+    in property <int> stream-state;
+    in property <int> stream-attempt;
+    /// "6.0 Mb/s · 0.2% dropped" over the live destinations.
+    in property <string> stream-totals;
+    /// The worst destination while one is congested or failing ("" when healthy).
+    in property <string> stream-worst;
+    /// End stream was clicked once and waits for the second click.
+    in property <bool> end-armed;
+    /// The microphones: 0 none, 1 on, 2 muted, 3 some muted; and the hotkey that toggles them.
+    in property <int> mic-state;
+    in property <string> mic-hotkey;
+    callback toggle-mics();
+    callback open-stats();
+    callback open-destinations();
     in property <bool> recording;
     in property <string> record-time;
     in property <bool> replay-active;
@@ -183,8 +236,11 @@ export component LiveDeck inherits Rectangle {
         return "F" + (i + 1);
     }
 
-    /// End stream asks for a second click within a few seconds.
-    property <bool> confirm-end;
+    // Narrow windows: the secondary buttons become icons and the platforms one chip
+    // (`compact`); narrower still, the totals and the canvas picker give way (`narrow`). The
+    // on-air badge, the microphones and End stream always keep their size.
+    property <bool> compact: root.width < (1180px + root.live-rows.length * 130px + (root.viewers-total >= 0 ? 140px : 0px)) * Theme.grow;
+    property <bool> narrow: root.width < 1250px * Theme.grow;
 
     background: Theme.bg;
 
@@ -194,30 +250,32 @@ export component LiveDeck inherits Rectangle {
             height: 60px;
             padding-left: 16px;
             padding-right: 16px;
-            spacing: 12px;
+            spacing: root.narrow ? 8px : 12px;
             VerticalLayout {
                 alignment: center;
                 Image { source: Icons.logo; width: 28px; height: 28px; }
             }
             VerticalLayout {
                 alignment: center;
-                Rectangle {
-                    height: 30px * Theme.grow;
-                    width: live.preferred-width;
-                    border-radius: 8px;
-                    background: Theme.live;
-                    accessible-role: text;
-                    accessible-label: "Live for " + root.stream-time;
-                    live := HorizontalLayout {
-                        padding-left: 12px;
-                        padding-right: 12px;
-                        spacing: 8px;
-                        Text { text: "LIVE"; color: Theme.on-accent; font-size: Theme.font-m; font-weight: 800; letter-spacing: 1px; vertical-alignment: center; }
-                        Text { text: root.stream-time; color: Theme.on-accent; font-size: Theme.font-m; font-weight: 600; vertical-alignment: center; }
+                OnAirBadge { state: root.stream-state; time: root.stream-time; attempt: root.stream-attempt; }
+            }
+            // Bitrate and dropped frames over the live destinations; opens Stats.
+            if !root.narrow && root.stream-totals != "": VerticalLayout {
+                alignment: center;
+                Text {
+                    text: root.stream-totals;
+                    color: Theme.text;
+                    font-size: Theme.font-s;
+                    font-weight: 600;
+                    accessible-role: button;
+                    accessible-label: root.stream-totals + ", open Stats";
+                    TouchArea {
+                        mouse-cursor: MouseCursor.pointer;
+                        clicked => { root.open-stats(); }
                     }
                 }
             }
-            if root.viewers-total >= 0: VerticalLayout {
+            if root.viewers-total >= 0 && !root.compact: VerticalLayout {
                 alignment: center;
                 Rectangle {
                     height: 30px * Theme.grow;
@@ -235,31 +293,105 @@ export component LiveDeck inherits Rectangle {
                     }
                 }
             }
-            for row in root.live-rows: VerticalLayout {
-                alignment: center;
-                PlatformChip { entry: row; }
-            }
-            Rectangle { horizontal-stretch: 1; }
-            HorizontalLayout {
-                spacing: 8px;
-                VerticalLayout {
+            if !root.compact: HorizontalLayout {
+                spacing: 12px;
+                for row in root.live-rows: VerticalLayout {
                     alignment: center;
-                    Rectangle {
-                        width: 8px;
-                        height: 8px;
-                        border-radius: 4px;
-                        background: root.stream-health == 3 ? Theme.live : root.stream-health == 2 ? Theme.warn : Theme.ok;
+                    PlatformChip { entry: row; }
+                }
+            }
+            if root.compact && root.live-rows.length > 0: VerticalLayout {
+                alignment: center;
+                PlatformSummary { rows: root.live-rows; clicked => { root.open-destinations(); } }
+            }
+            Rectangle { horizontal-stretch: 1; min-width: 0px; }
+            // Healthy: a quiet line. Congested or failing: a filled warning naming the worst
+            // destination. Both open Stats.
+            if root.stream-health >= 2 && root.stream-worst != "": VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    property <color> tone: root.stream-health == 3 ? Theme.live : Theme.warn;
+                    height: 30px * Theme.grow;
+                    width: min(warning.preferred-width, root.narrow ? 200px : 320px);
+                    border-radius: 8px;
+                    background: warning-ta.has-hover ? self.tone.mix(Theme.text, 0.9) : self.tone;
+                    accessible-role: button;
+                    accessible-label: root.stream-worst + ", open Stats";
+                    warning := HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 12px;
+                        spacing: 8px;
+                        VerticalLayout { alignment: center; Icon { source: Icons.triangle-alert; size: 16px; tint: Theme.on-accent; } }
+                        Text { text: root.stream-worst; color: Theme.on-accent; font-size: Theme.font-m; font-weight: 700; vertical-alignment: center; overflow: elide; }
+                    }
+                    warning-ta := TouchArea {
+                        mouse-cursor: MouseCursor.pointer;
+                        clicked => { root.open-stats(); }
                     }
                 }
+            }
+            if !(root.stream-health >= 2 && root.stream-worst != "") && !root.narrow: HorizontalLayout {
+                spacing: 8px;
+                VerticalLayout { alignment: center; StateMark { state: root.stream-health == 3 ? 4 : root.stream-health == 2 ? 1 : 2; } }
                 Text {
                     text: root.stream-health == 3 ? "Connection trouble" : root.stream-health == 2 ? "Connection busy" : "Connection healthy";
                     color: Theme.text-muted;
                     font-size: Theme.font-m;
                     vertical-alignment: center;
+                    TouchArea {
+                        mouse-cursor: MouseCursor.pointer;
+                        clicked => { root.open-stats(); }
+                    }
+                }
+            }
+            // The microphones: on, muted or partly muted. One click toggles them all.
+            if root.mic-state > 0: VerticalLayout {
+                alignment: center;
+                mic-pill := Rectangle {
+                    property <color> tone: root.mic-state == 2 ? Theme.live : root.mic-state == 3 ? Theme.warn : Theme.surface-2;
+                    property <color> ink: root.mic-state == 1 ? Theme.text : Theme.on-accent;
+                    height: 30px * Theme.grow;
+                    width: mic-row.preferred-width;
+                    border-radius: 8px;
+                    background: mic-ta.has-hover ? self.tone.mix(Theme.text, 0.9) : self.tone;
+                    border-width: root.mic-state == 1 ? 1px : 0px;
+                    border-color: Theme.border-strong;
+                    accessible-role: button;
+                    accessible-label: (root.mic-state == 2 ? "Microphone muted" : root.mic-state == 3 ? "Some microphones muted" : "Microphone on") + ", click to " + (root.mic-state == 2 ? "unmute" : "mute");
+                    accessible-action-default => { root.toggle-mics(); }
+                    mic-row := HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        spacing: 6px;
+                        VerticalLayout { alignment: center; Icon { source: root.mic-state == 1 ? Icons.mic : Icons.mic-off; size: 16px; tint: mic-pill.ink; } }
+                        Text {
+                            text: root.mic-state == 2 ? "MIC MUTED" : root.mic-state == 3 ? "SOME MICS MUTED" : "MIC ON";
+                            color: mic-pill.ink;
+                            font-size: Theme.font-s;
+                            font-weight: 800;
+                            letter-spacing: 0.5px;
+                            vertical-alignment: center;
+                        }
+                        if root.mic-hotkey != "": VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: mic-key.preferred-width + 8px;
+                                height: 18px * Theme.grow;
+                                border-radius: 4px;
+                                border-width: 1px;
+                                border-color: mic-pill.ink.with-alpha(0.5);
+                                mic-key := Text { text: root.mic-hotkey; color: mic-pill.ink; font-size: Theme.font-xs; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                            }
+                        }
+                    }
+                    mic-ta := TouchArea {
+                        mouse-cursor: MouseCursor.pointer;
+                        clicked => { root.toggle-mics(); }
+                    }
                 }
             }
             // Which canvas the deck shows (switching scenes still moves every following canvas).
-            if root.canvas-tabs.length > 1: VerticalLayout {
+            if root.canvas-tabs.length > 1 && !root.narrow: VerticalLayout {
                 alignment: center;
                 Rectangle {
                     height: 32px;
@@ -302,7 +434,9 @@ export component LiveDeck inherits Rectangle {
             VerticalLayout {
                 alignment: center;
                 Button {
-                    text: "Share";
+                    text: root.compact ? "" : "Share";
+                    has-icon: root.compact;
+                    icon: Icons.link;
                     tooltip: "Your watch links and a message for friends, Discord and socials";
                     clicked => { root.share(); }
                 }
@@ -310,7 +444,7 @@ export component LiveDeck inherits Rectangle {
             VerticalLayout {
                 alignment: center;
                 Button {
-                    text: "Studio mode";
+                    text: root.compact ? "" : "Studio mode";
                     has-icon: true;
                     icon: Icons.layout-dashboard;
                     kind: root.studio-mode ? "primary" : "default";
@@ -321,7 +455,7 @@ export component LiveDeck inherits Rectangle {
             VerticalLayout {
                 alignment: center;
                 Button {
-                    text: "Edit layout";
+                    text: root.compact ? "" : "Edit layout";
                     has-icon: true;
                     icon: Icons.pencil;
                     tooltip: "Edit scenes and sources. The stream keeps running.";
@@ -330,24 +464,14 @@ export component LiveDeck inherits Rectangle {
             }
             VerticalLayout {
                 alignment: center;
+                // Rust keeps the two-step confirmation, shared with the top bar and hotkeys.
                 Button {
-                    text: root.confirm-end ? "Click again to end" : "End stream";
-                    kind: "danger";
-                    clicked => {
-                        if (root.confirm-end) {
-                            root.confirm-end = false;
-                            root.end-stream();
-                        } else {
-                            root.confirm-end = true;
-                        }
-                    }
+                    text: root.end-armed ? "Click again to end" : "End stream";
+                    kind: root.end-armed ? "live" : "danger";
+                    tooltip: root.end-armed ? "Click again within 4 seconds to end the stream everywhere" : "End the stream everywhere (asks you to click again)";
+                    clicked => { root.end-stream(); }
                 }
             }
-        }
-        Timer {
-            interval: 4s;
-            running: root.confirm-end;
-            triggered => { root.confirm-end = false; }
         }
 
         HorizontalLayout {
@@ -452,6 +576,8 @@ export component LiveDeck inherits Rectangle {
                             SoundKnob {
                                 strip: strip;
                                 size: 60px;
+                                // Scrolling past a knob mid-stream mustn't change the mix.
+                                wheel-needs-ctrl: true;
                                 fader(v) => { root.fader(strip.id, v); }
                                 commit => { root.commit(); }
                                 toggle-mute => { root.toggle-mute(strip.id); }
@@ -528,12 +654,7 @@ export component LiveDeck inherits Rectangle {
                             spacing: 8px;
                             VerticalLayout {
                                 alignment: center;
-                                Rectangle {
-                                    width: 8px;
-                                    height: 8px;
-                                    border-radius: 4px;
-                                    background: row.state == 2 ? Theme.ok : row.state == 4 ? Theme.live : Theme.warn;
-                                }
+                                StateMark { state: row.state; }
                             }
                             Text { text: row.name; color: Theme.text; font-size: Theme.font-m; font-weight: 600; vertical-alignment: center; }
                             Text {
