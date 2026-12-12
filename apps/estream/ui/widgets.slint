@@ -364,6 +364,8 @@ export component Toggle inherits Rectangle {
 
     height: 24px;
     min-width: layout.min-width;
+    // Only as wide as the switch and its label, so a label beside it stays next to it.
+    horizontal-stretch: 0;
     accessible-role: switch;
     accessible-label: label;
     accessible-checked: checked;
