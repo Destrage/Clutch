@@ -9687,7 +9687,20 @@ impl App {
                     StreamState::Connecting => {
                         any_connecting = true;
                         summary.push(format!("{} connecting", live.name()));
-                        (1, 2, format!("Connecting to {}…", stats.destination))
+                        let attempt = stats.network.attempt.load(Relaxed);
+                        (
+                            1,
+                            2,
+                            if attempt == 0 {
+                                format!("Connecting to {}…", stats.destination)
+                            } else {
+                                format!(
+                                    "Connecting (try {} of {})…",
+                                    attempt + 1,
+                                    estream_media::stream::FIRST_TRIES
+                                )
+                            },
+                        )
                     }
                     StreamState::Reconnecting => {
                         summary.push(format!("{} reconnecting", live.name()));
