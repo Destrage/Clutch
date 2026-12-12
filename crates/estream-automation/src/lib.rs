@@ -30,6 +30,11 @@ pub trait Host: Studio {
     /// Asks for a clip of `before` seconds before now and `after` seconds after (saved once
     /// the after part is buffered), like the clip hotkey.
     fn save_clip(&mut self, before: Duration, after: Duration) -> Result<(), String>;
+    /// A hotkey is about to start a macro that stops `output` while it runs: `true` lets it
+    /// start. The app asks for a second press so a stray key can't end a stream.
+    fn confirm_key_stop(&mut self, _output: Output) -> bool {
+        true
+    }
 }
 
 /// How often the foreground window is checked.
@@ -93,6 +98,8 @@ pub struct Runner {
     /// Pads to play (`None`: stop them all) on the next tick, from hotkeys.
     pads: Vec<Option<PadId>>,
     running: Vec<Run>,
+    /// Macros a hotkey started this tick, checked in `tick` before they start.
+    keyed: Vec<(MacroId, Instant)>,
     starts: HashMap<MacroId, VecDeque<Instant>>,
     errors: HashMap<MacroId, String>,
     focus: Option<focus::Foreground>,
@@ -114,6 +121,7 @@ impl Runner {
             soundboard: Soundboard::default(),
             pads: Vec::new(),
             running: Vec::new(),
+            keyed: Vec::new(),
             starts: HashMap::new(),
             errors: HashMap::new(),
             focus: None,
@@ -215,7 +223,7 @@ impl Runner {
             .collect();
         any |= !ids.is_empty();
         for id in ids {
-            self.start(id, now, false);
+            self.keyed.push((id, now));
         }
         any
     }
@@ -283,6 +291,14 @@ impl Runner {
     pub fn tick(&mut self, host: &mut dyn Host, now: Instant) {
         self.sync(host, now);
         self.collect_triggers(host, now);
+        for (id, at) in std::mem::take(&mut self.keyed) {
+            if let Some(output) = self.stops_running(host, id)
+                && !host.confirm_key_stop(output)
+            {
+                continue;
+            }
+            self.start(id, at, false);
+        }
         self.advance(host, now);
         for pad in std::mem::take(&mut self.pads) {
             match pad {
@@ -386,7 +402,7 @@ impl Runner {
         if let Some(listener) = &self.hotkeys {
             while let Some(id) = listener.try_press() {
                 match self.hotkey_ids.get(&id) {
-                    Some((HotkeyTarget::Macro(m), _)) => fired.push(*m),
+                    Some((HotkeyTarget::Macro(m), _)) => self.keyed.push((*m, now)),
                     Some((HotkeyTarget::Pad(p), _)) => self.pads.push(Some(*p)),
                     Some((HotkeyTarget::StopPads, _)) => self.pads.push(None),
                     None => {}
@@ -489,6 +505,14 @@ impl Runner {
         for id in fired {
             self.start(id, now, false);
         }
+    }
+
+    /// The running output (stream first, then recording) that macro `id` would stop.
+    fn stops_running(&self, host: &dyn Host, id: MacroId) -> Option<Output> {
+        let m = self.automation.find(id)?;
+        [Output::Stream, Output::Record]
+            .into_iter()
+            .find(|o| host.output_status(*o).active && steps_stop(&m.steps, *o))
     }
 
     /// Starts a macro unless it's disabled (for triggers), already running or looping.
@@ -830,4 +854,24 @@ pub fn trigger_summary(m: &Macro, project: &Project) -> String {
     } else {
         parts.join(" · ")
     }
+}
+
+/// Whether any of `steps` (into If branches) can stop `output`: an Output step that turns it off
+/// or toggles it, or the palette action that toggles it.
+fn steps_stop(steps: &[Step], output: Output) -> bool {
+    let action = match output {
+        Output::Stream => "stream.toggle",
+        Output::Record => "record.toggle",
+        _ => return false,
+    };
+    steps.iter().any(|s| match s {
+        Step::Output { output: o, mode } => {
+            output_of(*o) == output && *mode != estream_project::automation::Toggle::On
+        }
+        Step::Action { id } => id == action,
+        Step::If {
+            then, otherwise, ..
+        } => steps_stop(then, output) || steps_stop(otherwise, output),
+        _ => false,
+    })
 }

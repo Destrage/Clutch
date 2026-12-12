@@ -140,6 +140,12 @@ pub struct App {
     /// Per live destination (same order as `MultiStream::destinations`): its settings index,
     /// last bitrate sample (time, bytes, kbps) and whether its error was already shown.
     stream_dests: Vec<LiveDest>,
+    /// The first step of ending the stream from inside the app.
+    end_arm: crate::confirm::StopArm,
+    /// The microphones in the edited canvas's mix (for the deck's microphone pill).
+    mics: Vec<SourceId>,
+    /// Where the action being run came from (decides how a stop is confirmed).
+    origin: crate::confirm::Origin,
     /// Destination being edited in Settings.
     dest_selected: Option<usize>,
     /// Studio mode: edit the Preview scene off-air, program shown beside it.
@@ -1228,6 +1234,9 @@ impl App {
             replay: None,
             stream: None,
             stream_dests: Vec::new(),
+            end_arm: Default::default(),
+            mics: Vec::new(),
+            origin: crate::confirm::Origin::Now,
             dest_selected: None,
             studio: false,
             preview_scene: None,
@@ -7065,6 +7074,7 @@ impl App {
         if let Some(stream) = self.stream.take() {
             stream.stop_in_background(engine);
             self.stream_dests.clear();
+            self.end_arm.clear();
             self.drop_unused_broadcast();
             self.toast("Stream ended".into(), false);
             self.update_outputs();
@@ -7073,11 +7083,37 @@ impl App {
         self.go_live(false);
     }
 
+    /// Ends the stream from inside the app: a button needs a second click, a key or the
+    /// palette a second press; macros, the remote API and MCP end it at once.
+    fn request_end_stream(&mut self, origin: crate::confirm::Origin) {
+        if self.stream.is_none() {
+            return;
+        }
+        if self.end_arm.press(origin, Instant::now()) {
+            self.toggle_stream();
+        } else if origin == crate::confirm::Origin::Key {
+            self.toast("Press again to end the stream".into(), false);
+        }
+        self.sync_end_armed();
+    }
+
+    /// The "Click again to end" labels.
+    fn sync_end_armed(&mut self) {
+        let now = Instant::now();
+        self.end_arm.expire(now);
+        let armed = self.stream.is_some() && self.end_arm.button_armed(now);
+        if let Some(w) = self.window()
+            && w.get_end_armed() != armed
+        {
+            w.set_end_armed(armed);
+        }
+    }
+
     /// The Go Live button: ends the stream, or opens the Go live window (unless the user chose
     /// to go live without asking).
     pub fn go_live_clicked(&mut self) {
         if self.stream.is_some() {
-            self.toggle_stream();
+            self.request_end_stream(crate::confirm::Origin::Button);
         } else {
             self.go_live(self.settings.ask_details);
         }
@@ -8010,6 +8046,21 @@ impl App {
             // Start and Stop share the button: a second click right after Start is a
             // double-click, not a request to end the stream.
             if live.is_some_and(|k| self.stream_dests[k].started.elapsed() < STOP_GRACE) {
+                return;
+            }
+            // Stopping the last running destination ends the stream for viewers: confirm it.
+            let others = self.stream.as_ref().is_some_and(|s| {
+                s.destinations()
+                    .iter()
+                    .enumerate()
+                    .any(|(k, d)| Some(k) != live && d.is_active())
+            });
+            if !others
+                && !self
+                    .end_arm
+                    .press(crate::confirm::Origin::Button, Instant::now())
+            {
+                self.toast("Click Stop again to end the stream".into(), false);
                 return;
             }
             self.stop_destination(config);
@@ -9446,6 +9497,7 @@ impl App {
     fn update_stream(&mut self) {
         use estream_media::StreamState;
         use std::sync::atomic::Ordering::Relaxed;
+        self.sync_end_armed();
         let Some(w) = self.window() else { return };
         if let (Some(engine), Some(stream)) = (&self.engine, &mut self.stream) {
             stream.poll(engine);
@@ -9494,6 +9546,7 @@ impl App {
             .collect();
         let mut summary = Vec::new();
         let (mut any_live, mut any_connecting, mut worst) = (false, false, 0);
+        let mut readings = Vec::new();
         if let Some(stream) = &self.stream {
             for (k, live) in stream.destinations().iter().enumerate() {
                 let Some(tracked) = self.stream_dests.get_mut(k) else {
@@ -9548,6 +9601,15 @@ impl App {
                 if state != 0 && state != 4 {
                     worst = worst.max(health);
                 }
+                readings.push(crate::deck_status::DestReading {
+                    name: live.name().to_string(),
+                    state,
+                    health,
+                    kbps,
+                    dropped,
+                    frames,
+                    attempt: stats.network.attempt.load(Relaxed),
+                });
                 if let Some(row) = rows.get_mut(tracked.config) {
                     *row = LiveRow {
                         name: live.name().into(),
@@ -9593,6 +9655,10 @@ impl App {
         w.set_live_start_count(start_count as i32);
         sync_model(&self.live_model, rows);
 
+        let readout = crate::deck_status::readout(&readings);
+        w.set_stream_totals(readout.totals.into());
+        w.set_stream_worst(readout.worst.into());
+        w.set_stream_attempt(readout.attempt);
         let Some(stream) = &self.stream else {
             w.set_stream_state(0);
             w.set_stream_health(0);
@@ -13455,6 +13521,36 @@ impl App {
         self.update_audio(source, |a| a.volume_db = fader_to_db(position));
     }
 
+    /// The deck's microphone pill and `audio.mics.toggle`: mutes every microphone in the mix if
+    /// any is on, otherwise unmutes them all, as one undo step.
+    fn toggle_mics(&mut self) {
+        let Some(engine) = &self.engine else { return };
+        let snapshot = engine.snapshot();
+        let mics: Vec<_> = self
+            .mics
+            .iter()
+            .filter_map(|id| snapshot.source(*id))
+            .collect();
+        let muted: Vec<bool> = mics.iter().map(|s| s.audio.muted).collect();
+        if mics.is_empty() {
+            self.toast("There's no microphone in the mix".into(), false);
+            return;
+        }
+        let mute = crate::deck_status::mics_mute_to(&muted);
+        let commands = mics
+            .iter()
+            .filter(|s| s.audio.muted != mute)
+            .map(|s| Command::UpdateSourceAudio {
+                source: s.id,
+                audio: AudioConfig {
+                    muted: mute,
+                    ..s.audio.clone()
+                },
+            })
+            .collect();
+        self.exec(Command::Batch { commands });
+    }
+
     pub fn mixer_mute(&mut self, id: &str) {
         let Some(source) = parse_id(id).map(SourceId) else {
             return;
@@ -13576,6 +13672,35 @@ impl App {
                 Some(s)
             })
             .collect();
+        // The deck's microphone pill, and the hotkey of a macro that only toggles them.
+        let mics: Vec<(SourceId, bool)> = meters
+            .sources
+            .iter()
+            .filter(|(id, _)| heard(*id))
+            .filter_map(|(id, _)| snapshot.source(*id))
+            .filter(|d| d.kind == "audio_input")
+            .map(|d| (d.id, d.audio.muted))
+            .collect();
+        let muted: Vec<bool> = mics.iter().map(|(_, m)| *m).collect();
+        w.set_mic_state(crate::deck_status::mic_state(&muted));
+        let mic_key = snapshot
+            .automation
+            .macros
+            .iter()
+            .filter(|m| m.enabled)
+            .filter(|m| {
+                matches!(m.steps.as_slice(), [estream_project::automation::Step::Action { id }] if id == "audio.mics.toggle")
+            })
+            .flat_map(|m| m.triggers.iter())
+            .find_map(|t| match t {
+                estream_project::automation::Trigger::Hotkey { chord } if !chord.is_empty() => {
+                    Some(chord.to_string())
+                }
+                _ => None,
+            })
+            .unwrap_or_default();
+        w.set_mic_hotkey(mic_key.into());
+        self.mics = mics.into_iter().map(|(id, _)| id).collect();
         let master_meter = canvas.map_or(&meters.master, |c| meters.master_of(c));
         let mut master = strip(SourceId(uuid::Uuid::nil()), master_meter.read());
         master.name = "Master (track 1)".into();
@@ -14696,11 +14821,21 @@ impl App {
         }
         match actions::for_key(key, ctrl, shift, alt) {
             Some(action) => {
+                let before = std::mem::replace(&mut self.origin, crate::confirm::Origin::Key);
                 self.run(action);
+                self.origin = before;
                 true
             }
             None => false,
         }
+    }
+
+    /// Runs an action for a button (`Button`) or the palette (`Key`), so stopping an output
+    /// asks for the second step.
+    pub fn run_from(&mut self, id: &str, origin: crate::confirm::Origin) {
+        let before = std::mem::replace(&mut self.origin, origin);
+        self.run_id(id);
+        self.origin = before;
     }
 
     pub fn run_id(&mut self, id: &str) {
@@ -14887,6 +15022,7 @@ impl App {
             }
             Action::ToggleRecording => self.toggle_recording(),
             Action::ToggleReplay => self.toggle_replay(),
+            Action::ToggleStream if self.stream.is_some() => self.request_end_stream(self.origin),
             Action::ToggleStream => self.toggle_stream(),
             Action::ToggleStudio => self.toggle_studio(),
             Action::ToggleVirtualCamera => self.toggle_vcam(),
@@ -14909,6 +15045,7 @@ impl App {
             }
             Action::EditSoundboard => self.open_board_editor(),
             Action::StopSounds => self.stop_all_pads(),
+            Action::ToggleMics => self.toggle_mics(),
             Action::OpenStats => self.open_stats(),
             Action::OpenClips => self.open_clips(),
             Action::OpenMontages => self.open_montages(false),
@@ -15294,6 +15431,19 @@ impl estream_automation::Host for App {
 
     fn save_clip(&mut self, before: Duration, after: Duration) -> Result<(), String> {
         self.request_clip(before, after)
+    }
+
+    fn confirm_key_stop(&mut self, output: estream_api::Output) -> bool {
+        if output != estream_api::Output::Stream {
+            return true;
+        }
+        let go = self
+            .end_arm
+            .press(crate::confirm::Origin::Key, Instant::now());
+        if !go {
+            self.toast("Press again to end the stream".into(), false);
+        }
+        go
     }
 
     fn built_in_variable(&self, key: &str) -> Option<String> {
@@ -16502,7 +16652,8 @@ pub fn install(app: &Shared, w: &AppWindow) -> Vec<slint::Timer> {
     on!(on_layer_select, |a, id| a.layer_select(&id));
     on!(on_layer_toggle_visible, |a, id| a.layer_toggle(&id, false));
     on!(on_layer_toggle_lock, |a, id| a.layer_toggle(&id, true));
-    on!(on_action, |a, id| a.run_id(&id));
+    on!(on_action, |a, id| a
+        .run_from(&id, crate::confirm::Origin::Button));
     on!(on_inspect_edit, |a, field, v| a.inspect_edit(&field, v));
     on!(on_inspect_text, |a, field, v| a.inspect_text(&field, &v));
     on!(on_inspect_color, |a, c| a.inspect_color(c));
@@ -16514,7 +16665,8 @@ pub fn install(app: &Shared, w: &AppWindow) -> Vec<slint::Timer> {
     on!(on_inspect_toggle, |a, field, v| a.inspect_toggle(&field, v));
     on!(on_inspect_commit, |a| a.commit());
     on!(on_palette_query_changed, |a, q| a.palette_filter(&q));
-    on!(on_palette_run, |a, id| a.run_id(&id));
+    on!(on_palette_run, |a, id| a
+        .run_from(&id, crate::confirm::Origin::Key));
     on!(on_add_source_pick, |a, kind| a.add_source(&kind));
     on!(on_chat_text_width, |a, width| a
         .chat_emotes
