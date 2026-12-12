@@ -110,6 +110,8 @@ pub struct App {
     /// Sound analysis for pages that ask for it: (source or canvas mix, canvas, bands).
     page_audio: HashMap<SourceId, (PageAudioKey, crate::overlay::audio::Analysis)>,
     meter_holds: HashMap<SourceId, [(f32, Instant); 2]>,
+    /// Sources whose peak reached 0 dB since their CLIP marker was cleared.
+    clipped: std::collections::HashSet<SourceId>,
     mixer_at: Instant,
     /// Programs Desktop Audio carries twice (left out, also carried), checked once a second.
     audio_doubles: Option<(String, Vec<String>)>,
@@ -142,6 +144,7 @@ pub struct App {
     stream_dests: Vec<LiveDest>,
     /// The first step of ending the stream from inside the app.
     end_arm: crate::confirm::StopArm,
+    record_arm: crate::confirm::StopArm,
     /// The microphones in the edited canvas's mix (for the deck's microphone pill).
     mics: Vec<SourceId>,
     /// Where the action being run came from (decides how a stop is confirmed).
@@ -1055,6 +1058,68 @@ fn sync_filter_model<T: Clone + PartialEq + 'static>(
     sync_model(model, rows);
 }
 
+/// Visible items (into visible groups) whose source has a problem: (item id, source name,
+/// reason). Hidden items don't count: viewers don't see them.
+fn unavailable_items(
+    items: &[SceneItem],
+    project: &Project,
+    problem: &dyn Fn(SourceId) -> String,
+    out: &mut Vec<(String, String, String)>,
+) {
+    for item in items.iter().filter(|i| i.visible) {
+        if let ItemContent::Group { items } = &item.content {
+            unavailable_items(items, project, problem, out);
+            continue;
+        }
+        let Some(source) = item.source_id() else {
+            continue;
+        };
+        let reason = problem(source);
+        if !reason.is_empty() {
+            let name = project
+                .source(source)
+                .map_or_else(String::new, |s| s.name.clone());
+            out.push((id_str(item.id).to_string(), name, reason));
+        }
+    }
+}
+
+/// The scene a macro switches to when that's all it does and a hotkey can start it.
+fn switch_macro_scene(m: &estream_project::Macro) -> Option<SceneId> {
+    use estream_project::{Step, Trigger};
+    match m.steps.as_slice() {
+        [Step::SwitchScene { scene, .. }]
+            if m.triggers
+                .iter()
+                .any(|t| matches!(t, Trigger::Hotkey { .. })) =>
+        {
+            Some(*scene)
+        }
+        _ => None,
+    }
+}
+
+/// Each scene's global hotkey, from an enabled macro that only switches to it.
+fn scene_hotkeys(
+    automation: &estream_project::Automation,
+) -> std::collections::HashMap<SceneId, String> {
+    use estream_project::Trigger;
+    let mut keys = std::collections::HashMap::new();
+    for m in automation.macros.iter().filter(|m| m.enabled) {
+        let Some(scene) = switch_macro_scene(m) else {
+            continue;
+        };
+        let chord = m.triggers.iter().find_map(|t| match t {
+            Trigger::Hotkey { chord } if !chord.is_empty() => Some(chord.to_string()),
+            _ => None,
+        });
+        if let Some(chord) = chord {
+            keys.entry(scene).or_insert(chord);
+        }
+    }
+    keys
+}
+
 fn unique_name<'a>(base: &str, existing: impl Iterator<Item = &'a str>) -> String {
     let existing: Vec<&str> = existing.collect();
     if !existing.contains(&base) {
@@ -1211,6 +1276,7 @@ impl App {
             page_audio: HashMap::new(),
             live_active_model: Rc::new(VecModel::default()),
             meter_holds: HashMap::new(),
+            clipped: Default::default(),
             mixer_at: Instant::now(),
             audio_doubles: None,
             audio_doubles_at: Instant::now(),
@@ -1235,6 +1301,7 @@ impl App {
             stream: None,
             stream_dests: Vec::new(),
             end_arm: Default::default(),
+            record_arm: Default::default(),
             mics: Vec::new(),
             origin: crate::confirm::Origin::Now,
             dest_selected: None,
@@ -4749,6 +4816,7 @@ impl App {
         // Thumbnails of deleted scenes.
         self.scene_thumbs
             .retain(|id, _| snapshot.scene(*id).is_some());
+        let hotkeys = scene_hotkeys(&snapshot.automation);
         sync_model(
             &self.scenes_model,
             snapshot
@@ -4767,6 +4835,7 @@ impl App {
                         active: Some(s.id) == editing,
                         live: Some(s.id) == canvas.active_scene,
                         items,
+                        hotkey: hotkeys.get(&s.id).cloned().unwrap_or_default().into(),
                     }
                 })
                 .collect(),
@@ -7097,16 +7166,34 @@ impl App {
         self.sync_end_armed();
     }
 
-    /// The "Click again to end" labels.
+    /// The "Click again to end" and "Click again to stop" labels.
     fn sync_end_armed(&mut self) {
         let now = Instant::now();
         self.end_arm.expire(now);
+        self.record_arm.expire(now);
         let armed = self.stream.is_some() && self.end_arm.button_armed(now);
-        if let Some(w) = self.window()
-            && w.get_end_armed() != armed
-        {
-            w.set_end_armed(armed);
+        let record_armed = self.recording.is_some() && self.record_arm.button_armed(now);
+        if let Some(w) = self.window() {
+            if w.get_end_armed() != armed {
+                w.set_end_armed(armed);
+            }
+            if w.get_record_armed() != record_armed {
+                w.set_record_armed(record_armed);
+            }
         }
+    }
+
+    /// Stops the recording from inside the app, with the same two steps as ending a stream.
+    fn request_stop_recording(&mut self, origin: crate::confirm::Origin) {
+        if self.recording.is_none() {
+            return;
+        }
+        if self.record_arm.press(origin, Instant::now()) {
+            self.toggle_recording();
+        } else if origin == crate::confirm::Origin::Key {
+            self.toast("Press again to stop recording".into(), false);
+        }
+        self.sync_end_armed();
     }
 
     /// The Go Live button: ends the stream, or opens the Go live window (unless the user chose
@@ -8224,6 +8311,7 @@ impl App {
     fn toggle_recording(&mut self) {
         let Some(engine) = &self.engine else { return };
         if let Some(rec) = self.recording.take() {
+            self.record_arm.clear();
             match rec.stop_all(engine) {
                 Ok(paths) => {
                     let message = match paths.as_slice() {
@@ -9451,6 +9539,8 @@ impl App {
         self.update_stream();
         w.set_recording(self.recording.is_some());
         w.set_replay_active(self.replay.is_some());
+        // Clip mode buffers too, so "Clip that" works with either.
+        w.set_clip_ready(self.replay.is_some() || self.clipper.buffering());
         let Some(rec) = &self.recording else {
             let clips = match self.clipper.session_clips {
                 0 => String::new(),
@@ -11704,20 +11794,68 @@ impl App {
             }
         }
         let Some(w) = self.window() else { return };
-        let alerts = self.monitor.alerts();
-        w.set_health(match self.monitor.health() {
+        let mut titles: Vec<String> = self.monitor.alerts().into_iter().map(|a| a.title).collect();
+        // A source viewers should see that has gone missing is a warning too.
+        let missing = self.program_problems();
+        titles.extend(
+            missing
+                .iter()
+                .map(|(_, name, _)| format!("{name} is unavailable")),
+        );
+        let health = match self.monitor.health() {
             estream_health::Severity::Ok => 0,
             estream_health::Severity::Warning => 1,
             estream_health::Severity::Problem => 2,
+        };
+        w.set_health(if missing.is_empty() {
+            health
+        } else {
+            health.max(1)
         });
-        w.set_health_text(match alerts.as_slice() {
+        w.set_health_text(match titles.as_slice() {
             [] => "Healthy".into(),
-            [one] => one.title.clone().into(),
-            [first, rest @ ..] => format!("{} (+{} more)", first.title, rest.len()).into(),
+            [one] => one.clone().into(),
+            [first, rest @ ..] => format!("{first} (+{} more)", rest.len()).into(),
         });
+        let (id, name) = missing
+            .first()
+            .map(|(id, name, _)| (id.clone(), name.clone()))
+            .unwrap_or_default();
+        w.set_source_problem_id(id.into());
+        w.set_source_problem(if name.is_empty() {
+            SharedString::new()
+        } else {
+            format!("{name} unavailable").into()
+        });
+        w.set_source_problem_more(missing.len().saturating_sub(1) as i32);
         if w.get_stats_open() {
             self.refresh_stats();
         }
+    }
+
+    /// Visible items of the edited canvas's program scene whose source is unavailable:
+    /// (item id, source name, reason).
+    fn program_problems(&self) -> Vec<(String, String, String)> {
+        let Some(engine) = &self.engine else {
+            return Vec::new();
+        };
+        let snapshot = engine.snapshot();
+        let Some(scene) = self
+            .canvas_of(&snapshot)
+            .and_then(|c| c.active_scene)
+            .and_then(|id| snapshot.scene(id))
+        else {
+            return Vec::new();
+        };
+        let infos = engine.source_infos();
+        let mut out = Vec::new();
+        unavailable_items(
+            &scene.items,
+            &snapshot,
+            &|id| status_problem(infos.get(&id)),
+            &mut out,
+        );
+        out
     }
 
     fn open_stats(&mut self) {
@@ -11894,6 +12032,18 @@ impl App {
                 detail: a.detail.into(),
                 advice: a.advice.into(),
             })
+            .chain(
+                self.program_problems()
+                    .into_iter()
+                    .map(|(_, name, reason)| AlertRow {
+                        severity: 1,
+                        title: format!("{name} is unavailable").into(),
+                        detail: reason.into(),
+                        advice: "Viewers see what's behind it until it's back. Open it with \
+                                 Edit layout to fix it, or hide it."
+                            .into(),
+                    }),
+            )
             .collect();
         // CPU time per video-thread stage; share of the whole frame in c3.
         let stages: Vec<StatRow> = self
@@ -11942,6 +12092,55 @@ impl App {
     }
 
     /// Opens the Automation page in place of whichever page is open.
+    /// The Live deck's "Set game hotkeys…": a switch macro for each scene of the edited canvas
+    /// that has none, each with a hotkey to fill in, then Automation on the first of them.
+    fn scene_hotkey_macros(&mut self) {
+        use estream_project::{Chord, Macro, Step, Trigger};
+        let Some(engine) = &self.engine else { return };
+        let snapshot = engine.snapshot();
+        let Some(canvas) = self.canvas_of(&snapshot).map(|c| c.id) else {
+            return;
+        };
+        let scenes: Vec<(SceneId, String)> = snapshot
+            .scenes_of(canvas)
+            .map(|s| (s.id, s.name.clone()))
+            .collect();
+        let mut first = None;
+        self.change_automation(|auto, _| {
+            for (scene, name) in &scenes {
+                if let Some(m) = auto
+                    .macros
+                    .iter()
+                    .find(|m| switch_macro_scene(m) == Some(*scene))
+                {
+                    first.get_or_insert(m.id);
+                    continue;
+                }
+                let mut m = Macro::new(unique_name(
+                    &format!("Switch to {name}"),
+                    auto.macros.iter().map(|m| m.name.as_str()),
+                ));
+                // Scenes belong to this setup.
+                m.setup_only = true;
+                m.triggers.push(Trigger::Hotkey {
+                    chord: Chord::default(),
+                });
+                m.steps.push(Step::SwitchScene {
+                    scene: *scene,
+                    cut: false,
+                });
+                first.get_or_insert(m.id);
+                auto.macros.push(m);
+            }
+        });
+        self.open_automation();
+        if let Some(w) = self.window() {
+            w.set_automation_tab(0);
+        }
+        self.auto_selected = first;
+        self.refresh_automation();
+    }
+
     fn open_automation(&mut self) {
         self.auto_recording = None;
         self.refresh_automation();
@@ -13551,6 +13750,13 @@ impl App {
         self.exec(Command::Batch { commands });
     }
 
+    /// Clicking a lit CLIP marker clears it.
+    pub fn mixer_clear_clip(&mut self, id: &str) {
+        if let Some(source) = parse_id(id).map(SourceId) {
+            self.clipped.remove(&source);
+        }
+    }
+
     pub fn mixer_mute(&mut self, id: &str) {
         let Some(source) = parse_id(id).map(SourceId) else {
             return;
@@ -13575,6 +13781,7 @@ impl App {
         }
         let now = Instant::now();
         let holds = &mut self.meter_holds;
+        let clips = &mut self.clipped;
         let mut strip = |id: SourceId, reading: estream_engine::audio_engine::MeterReading| {
             let peak = [
                 meter_position(reading.peak[0]),
@@ -13588,6 +13795,10 @@ impl App {
                     hold[ch] = (peak[ch], now);
                 }
             }
+            // A 0 dB peak lights the CLIP marker until it's clicked.
+            if peak[0] >= 1.0 || peak[1] >= 1.0 {
+                clips.insert(id);
+            }
             MixerStrip {
                 id: id_str(id),
                 level_l: peak[0],
@@ -13596,6 +13807,7 @@ impl App {
                 rms_r: meter_position(reading.rms[1]),
                 hold_l: hold[0].0,
                 hold_r: hold[1].0,
+                clipped: clips.contains(&id),
                 ..Default::default()
             }
         };
@@ -15020,6 +15232,9 @@ impl App {
                 self.selected_source = None;
                 self.refresh();
             }
+            Action::ToggleRecording if self.recording.is_some() => {
+                self.request_stop_recording(self.origin)
+            }
             Action::ToggleRecording => self.toggle_recording(),
             Action::ToggleReplay => self.toggle_replay(),
             Action::ToggleStream if self.stream.is_some() => self.request_end_stream(self.origin),
@@ -15046,6 +15261,7 @@ impl App {
             Action::EditSoundboard => self.open_board_editor(),
             Action::StopSounds => self.stop_all_pads(),
             Action::ToggleMics => self.toggle_mics(),
+            Action::SceneHotkeys => self.scene_hotkey_macros(),
             Action::OpenStats => self.open_stats(),
             Action::OpenClips => self.open_clips(),
             Action::OpenMontages => self.open_montages(false),
@@ -15434,14 +15650,14 @@ impl estream_automation::Host for App {
     }
 
     fn confirm_key_stop(&mut self, output: estream_api::Output) -> bool {
-        if output != estream_api::Output::Stream {
-            return true;
-        }
-        let go = self
-            .end_arm
-            .press(crate::confirm::Origin::Key, Instant::now());
+        let (arm, ask) = match output {
+            estream_api::Output::Stream => (&mut self.end_arm, "Press again to end the stream"),
+            estream_api::Output::Record => (&mut self.record_arm, "Press again to stop recording"),
+            _ => return true,
+        };
+        let go = arm.press(crate::confirm::Origin::Key, Instant::now());
         if !go {
-            self.toast("Press again to end the stream".into(), false);
+            self.toast(ask.into(), false);
         }
         go
     }
@@ -16771,6 +16987,7 @@ pub fn install(app: &Shared, w: &AppWindow) -> Vec<slint::Timer> {
     on!(on_mixer_select, |a, id| a.mixer_select(&id));
     on!(on_mixer_fader, |a, id, v| a.mixer_fader(&id, v));
     on!(on_mixer_mute, |a, id| a.mixer_mute(&id));
+    on!(on_mixer_clear_clip, |a, id| a.mixer_clear_clip(&id));
     on!(on_mixer_remove, |a, id| a.mixer_remove(&id));
     on!(on_audio_remove, |a| a.audio_remove());
     on!(on_canvas_size_changed, |a| a.canvas_size_changed());
@@ -16918,6 +17135,78 @@ fn template_card(t: &crate::templates::Template) -> TemplateCard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scene_shows_the_hotkey_of_a_macro_that_only_switches_to_it() {
+        use estream_project::{Automation, Chord, Macro, Step, Trigger};
+        let (live, brb) = (SceneId::new(), SceneId::new());
+        let mut switch = Macro::new("Switch to Live");
+        switch.triggers.push(Trigger::Hotkey {
+            chord: Chord::parse("Ctrl+Alt+1").unwrap(),
+        });
+        switch.steps.push(Step::SwitchScene {
+            scene: live,
+            cut: false,
+        });
+        // Doing more than switching, or having no key yet, doesn't label the scene.
+        let mut busy = switch.clone();
+        busy.steps.push(Step::SaveReplay);
+        busy.steps[0] = Step::SwitchScene {
+            scene: brb,
+            cut: false,
+        };
+        let mut unset = Macro::new("Switch to BRB");
+        unset.triggers.push(Trigger::Hotkey {
+            chord: Chord::default(),
+        });
+        unset.steps.push(Step::SwitchScene {
+            scene: brb,
+            cut: false,
+        });
+        let keys = scene_hotkeys(&Automation {
+            macros: vec![switch, busy, unset],
+        });
+        assert_eq!(keys.get(&live).map(String::as_str), Some("Ctrl+Alt+1"));
+        assert!(!keys.contains_key(&brb));
+        assert!(
+            switch_macro_scene(&{
+                let mut m = Macro::new("x");
+                m.steps.push(Step::SwitchScene {
+                    scene: brb,
+                    cut: false,
+                });
+                m
+            })
+            .is_none(),
+            "no hotkey trigger, no label"
+        );
+    }
+
+    #[test]
+    fn only_visible_unavailable_items_are_reported() {
+        let mut p = Project::new_default(1920, 1080, Rational::fps(60));
+        let cam = estream_project::SourceDef::new("Webcam", "video_capture", serde_json::json!({}));
+        let game = estream_project::SourceDef::new("Game", "game_capture", serde_json::json!({}));
+        let (cam_id, game_id) = (cam.id, game.id);
+        p.sources.push(cam);
+        p.sources.push(game);
+        let mut hidden = SceneItem::source(game_id);
+        hidden.visible = false;
+        let nested = SceneItem::group("G", vec![SceneItem::source(cam_id)]);
+        p.scenes[0].items = vec![hidden, nested];
+        let problem = |id: SourceId| {
+            if id == cam_id || id == game_id {
+                "not found".to_string()
+            } else {
+                String::new()
+            }
+        };
+        let mut out = Vec::new();
+        unavailable_items(&p.scenes[0].items, &p, &problem, &mut out);
+        assert_eq!(out.len(), 1, "the hidden game capture doesn't count");
+        assert_eq!(out[0].1, "Webcam");
+        assert_eq!(out[0].2, "not found");
+    }
 
     #[test]
     fn resizing_a_canvas_scales_its_items_and_one_undo_restores_all() {

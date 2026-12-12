@@ -27,6 +27,8 @@ export struct SceneRow {
     /// On program (shown separately in studio mode).
     live: bool,
     items: int,
+    /// The global hotkey of a macro that switches to it ("" none).
+    hotkey: string,
 }
 
 export struct LayerRow {
@@ -286,6 +288,8 @@ export struct MixerStrip {
     global: bool,
     selected: bool,
     problem: string,
+    /// A peak reached 0 dB since the CLIP marker was last cleared.
+    clipped: bool,
 }
 
 export struct FilterParamRow {

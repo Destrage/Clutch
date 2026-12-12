@@ -66,6 +66,7 @@ pub enum Action {
     ToggleVariables,
     StopSounds,
     ToggleMics,
+    SceneHotkeys,
     OpenStats,
     OpenClips,
     ToggleClipMode,
@@ -226,6 +227,7 @@ actions! {
     ToggleVariables, "variables.toggle", "Variables", "General", None, true;
     StopSounds, "soundboard.stop", "Stop all reactions", "Output", None, true;
     ToggleMics, "audio.mics.toggle", "Mute / unmute microphones", "Output", None, true;
+    SceneHotkeys, "automation.scene-hotkeys", "Set game hotkeys for scenes…", "Scenes", None, true;
     OpenStats, "stats", "Stats and health…", "General", None, true;
     OpenClips, "clips.open", "Clips…", "General", None, true;
     ToggleClipMode, "clips.mode", "Clip mode on / off", "Output", None, true;
