@@ -26,5 +26,5 @@
       item hidden; with the game unticked, Desktop Audio is unmuted and the Screen visible; other
       purposes unchanged; notice text for one and several problems
 - [x] 4.2 `cargo test`, `cargo clippy`, scoped `cargo fmt -p`; clean build output
-- [ ] 4.3 In-app check: a new Streaming games setup shows the notice before a game starts, the game
+- [x] 4.3 In-app check: a new Streaming games setup shows the notice before a game starts, the game
       is heard once a fullscreen game runs, and a Discord call is not
