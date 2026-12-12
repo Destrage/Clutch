@@ -243,10 +243,11 @@ export component AppWindow inherits Window {
     out property <bool> chat-visible: root.deck-visible || root.chat-open;
     in-out property <bool> deck-edit;
     /// The section shown beside the sidebar.
-    property <string> page: root.chat-open ? "chat" : root.clips-open ? "clips" : root.montage-open ? "montages" : root.automation-open ? "automation" : "studio";
+    property <string> page: root.settings-open ? "settings" : root.chat-open ? "chat" : root.clips-open ? "clips" : root.montage-open ? "montages" : root.automation-open ? "automation" : "studio";
     property <length> sidebar-width: 76px * Theme.grow;
     /// Leaves Clips or Montages (whichever is open) for the studio.
     public function close-pages() {
+        root.settings-open = false;
         root.chat-open = false;
         if (root.clips-open) {
             root.clips-action("close", 0, 0);
@@ -263,6 +264,29 @@ export component AppWindow inherits Window {
         main-keys.focus();
     }
     property <bool> deck-visible: root.stream-state != 0 && !root.deck-edit && root.startup == "ready";
+    // Settings is a page like the others: opening it leaves the page that was open, and opening
+    // another page leaves Settings.
+    changed settings-open => {
+        if (root.settings-open) {
+            root.chat-open = false;
+            if (root.clips-open) {
+                root.clips-action("close", 0, 0);
+                root.clips-open = false;
+            }
+            if (root.montage-open) {
+                root.montage-action("close", 0, 0);
+                root.montage-open = false;
+            }
+            if (root.automation-open) {
+                root.automation-edit("close", 0, 0);
+                root.automation-open = false;
+            }
+        }
+    }
+    changed chat-open => { if (root.chat-open) { root.settings-open = false; } }
+    changed clips-open => { if (root.clips-open) { root.settings-open = false; } }
+    changed montage-open => { if (root.montage-open) { root.settings-open = false; } }
+    changed automation-open => { if (root.automation-open) { root.settings-open = false; } }
     changed stream-state => { if (root.stream-state == 0) { root.deck-edit = false; } }
     /// The clip hotkey (e.g. "F8"), shown on the deck's clip button.
     in property <string> clip-hotkey;
@@ -1130,6 +1154,19 @@ export component AppWindow inherits Window {
     }
 
     if root.settings-open: SettingsDialog {
+        as-page: true;
+        // Beside the sidebar; over the whole window while the Live deck covers the sidebar.
+        x: root.deck-visible ? 0px : root.sidebar-width;
+        width: root.width - self.x;
+        stream-state: root.stream-state;
+        stream-time: root.stream-time;
+        recording: root.recording;
+        record-time: root.record-time;
+        back-to-deck => {
+            root.settings-open = false;
+            root.deck-edit = false;
+            main-keys.focus();
+        }
         form: root.settings-form;
         remote-status: root.remote-status;
         mcp-status: root.mcp-status;

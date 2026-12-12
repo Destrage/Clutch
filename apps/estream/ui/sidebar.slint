@@ -54,7 +54,7 @@ component NavItem inherits Rectangle {
 }
 
 export component Sidebar inherits Rectangle {
-    /// "studio" | "clips" | "montages" | "chat"
+    /// "studio" | "clips" | "montages" | "chat" | "automation" | "settings"
     in property <string> page;
     /// New clips since the Clips page was last opened.
     in property <int> new-clips;
@@ -102,6 +102,6 @@ export component Sidebar inherits Rectangle {
         y: parent.height - self.height - 10px;
         height: 58px * Theme.grow;
         alignment: center;
-        NavItem { icon: Icons.settings; label: "Settings"; clicked => { root.open-settings(); } }
+        NavItem { icon: Icons.settings; label: "Settings"; current: root.page == "settings"; clicked => { root.open-settings(); } }
     }
 }
