@@ -221,6 +221,13 @@ impl Choices {
     }
 }
 
+/// Whether the setup's Game capture carries the game's sound. Desktop audio then starts muted
+/// (it would also send voice chat: Windows lets it leave out one program only) and the screen
+/// capture starts hidden, so neither puts private things on stream.
+fn game_carries_sound(purpose: Purpose, choices: &Choices) -> bool {
+    cfg!(windows) && purpose == Purpose::Gaming && choices.includes(Part::Game, purpose)
+}
+
 /// One line of the wizard's "We'll set up" list.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Line {
@@ -283,7 +290,7 @@ pub fn summary(purpose: Purpose, d: &Detected, choices: &Choices) -> Vec<Line> {
         if purpose == Purpose::Gaming && cfg!(windows) {
             lines.push(opt(
                 Part::Game,
-                "Your game and its sound, whenever one is fullscreen".into(),
+                "Your game and its sound, whenever one is fullscreen or borderless".into(),
             ));
         }
         if let Some((_, name)) = &d.camera {
@@ -297,7 +304,14 @@ pub fn summary(purpose: Purpose, d: &Detected, choices: &Choices) -> Vec<Line> {
             None => "Microphone with noise suppression (none found yet)".into(),
         },
     ));
-    lines.push(opt(Part::DesktopAudio, "Desktop audio".into()));
+    lines.push(opt(
+        Part::DesktopAudio,
+        if game_carries_sound(purpose, choices) {
+            "Desktop audio, muted (it would also send Discord and other apps)".into()
+        } else {
+            "Desktop audio".into()
+        },
+    ));
     lines.push(opt(
         Part::Chat,
         "Chat on screen from Twitch, Kick and YouTube".into(),
@@ -381,13 +395,12 @@ pub fn build_project(
             project.scenes[0].name = "Gameplay".into();
             screen(&mut project, &mut add);
             // Elsewhere the screen capture shows the game.
-            if cfg!(windows) && has(Part::Game) {
+            if game_carries_sound(purpose, choices) {
                 add(
                     &mut project,
                     "Game",
                     "game_capture",
-                    // Desktop audio carries the game.
-                    serde_json::json!({ "mode": "auto", "cursor": false, "audio": false }),
+                    serde_json::json!({ "mode": "auto", "cursor": false, "audio": true }),
                     fit(BoundsMode::Fit),
                 );
             }
@@ -425,6 +438,21 @@ pub fn build_project(
         }
     }
     project.scenes[0].items = items;
+    if game_carries_sound(purpose, choices) {
+        // Hidden until wanted: it would show the desktop whenever no game is captured. It
+        // stays as the fallback for games the Game capture can't latch onto.
+        let screens: Vec<_> = project
+            .sources
+            .iter()
+            .filter(|s| s.kind == "display_capture")
+            .map(|s| s.id)
+            .collect();
+        for item in &mut project.scenes[0].items {
+            if item.source_id().is_some_and(|id| screens.contains(&id)) {
+                item.visible = false;
+            }
+        }
+    }
 
     if has(Part::BreakScenes) {
         let canvas = project.canvases[0].id;
@@ -543,6 +571,8 @@ pub fn build_project(
         let mut source = SourceDef::new(name, kind, serde_json::json!({ "device": "" }));
         source.audio.global = true;
         source.audio.filters = filters;
+        // The game's sound comes from its capture; Desktop audio would add voice chat.
+        source.audio.muted = part == Part::DesktopAudio && game_carries_sound(purpose, choices);
         project.sources.push(source);
     }
     project
@@ -645,6 +675,66 @@ mod tests {
 
         let r = build(Purpose::Recording, &d, &all);
         assert_eq!(kinds(&r), ["display_capture", "camera"]);
+    }
+
+    #[test]
+    fn gaming_setup_keeps_private_things_off_stream() {
+        let d = detected(true);
+        let of = |p: &Project, kind: &str| p.sources.iter().find(|s| s.kind == kind).cloned();
+        let visible = |p: &Project, kind: &str| {
+            let id = of(p, kind).unwrap().id;
+            p.scenes[0]
+                .items
+                .iter()
+                .find(|i| i.source_id() == Some(id))
+                .unwrap()
+                .visible
+        };
+        let desktop_line = |c: &Choices| {
+            summary(Purpose::Gaming, &d, c)
+                .into_iter()
+                .find(|l| l.part == Some(Part::DesktopAudio))
+                .unwrap()
+                .text
+        };
+
+        let all = Choices::default();
+        let g = build(Purpose::Gaming, &d, &all);
+        let desktop = of(&g, "audio_output").unwrap();
+        if cfg!(windows) {
+            let game = of(&g, "game_capture").unwrap();
+            assert_eq!(
+                game.settings["audio"], true,
+                "the game's sound comes from its capture"
+            );
+            assert!(desktop.audio.muted, "Desktop audio would send voice chat");
+            assert!(!visible(&g, "display_capture"), "the desktop isn't shown");
+            assert!(visible(&g, "game_capture"));
+            assert!(desktop_line(&all).contains("muted"));
+        } else {
+            assert!(!desktop.audio.muted);
+            assert!(
+                visible(&g, "display_capture"),
+                "the screen is the game here"
+            );
+            assert_eq!(desktop_line(&all), "Desktop audio");
+        }
+
+        // Without the game capture, Desktop audio carries the sound and the screen shows.
+        let mut no_game = Choices::default();
+        no_game.set(Part::Game, false);
+        let n = build(Purpose::Gaming, &d, &no_game);
+        assert!(of(&n, "game_capture").is_none());
+        assert!(!of(&n, "audio_output").unwrap().audio.muted);
+        assert!(visible(&n, "display_capture"));
+        assert_eq!(desktop_line(&no_game), "Desktop audio");
+
+        // Other purposes are unchanged.
+        for purpose in [Purpose::Basic, Purpose::Recording] {
+            let p = build(purpose, &d, &all);
+            assert!(!of(&p, "audio_output").unwrap().audio.muted, "{purpose:?}");
+            assert!(visible(&p, "display_capture"), "{purpose:?}");
+        }
     }
 
     #[test]

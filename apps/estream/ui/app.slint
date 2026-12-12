@@ -6,7 +6,7 @@ import "fonts/Jost.ttf";
 import { Theme, Platform } from "theme.slint";
 import { Icons } from "icons.slint";
 import { CanvasTab, SceneRow, LayerRow, CanvasBox, Guide, Inspect, PaletteEntry, Preset, SetupLine, SourceType, PropRow, MixerStrip, AudioInspect, SettingsForm, LiveRow, DestinationRow, VideoFilterRow, MediaInspect, AutomationForm, MacroRow, TriggerRow, StepRow, ClipsForm, ClipRow, ClipPlayerState, ClipScrub, MontageForm, StatsForm, StatTile, StatRow, AlertRow, InspectorFolds, CanvasForm, CanvasSize, ShareForm, MaskEditView, MaskInspect, ObsImportForm, PadRow, BoardForm, VarRow, TemplateForm } from "types.slint";
-import { VSplitter, HSplitter, TooltipLayer, Hint, Matching } from "widgets.slint";
+import { VSplitter, HSplitter, TooltipLayer, Hint, Matching, Icon } from "widgets.slint";
 import { Preview } from "preview.slint";
 import { InspectorPanel } from "inspector.slint";
 import { TopBar, ScenesPanel, SourcesPanel, MixerPanel, StatusBar, TransitionColumn, ProgramView, CanvasTabs } from "panels.slint";
@@ -216,6 +216,8 @@ export component AppWindow inherits Window {
     in property <string> source-problem;
     in property <string> source-problem-id;
     in property <int> source-problem-more;
+    /// The same, said on the preview: "Game: Waiting for a game… and 1 more" ("" = none).
+    in property <string> preview-notice;
     /// The microphones in the mix: 0 none, 1 on, 2 muted, 3 some muted; the toggle's hotkey.
     in property <int> mic-state;
     in property <string> mic-hotkey;
@@ -734,6 +736,41 @@ export component AppWindow inherits Window {
                         border-radius: 10px;
                         background: Theme.ok;
                         preview-label := Text { text: "PREVIEW"; color: Theme.on-accent; font-size: Theme.font-xs; font-weight: 700; }
+                    }
+                    // A source viewers should see is unavailable: say so where the user looks.
+                    // No TouchArea, so clicks still reach the preview.
+                    if root.preview-notice != "": Rectangle {
+                        // Centred on the canvas: beside the panels that float over the preview.
+                        property <length> inset-left: root.layers-open ? 324px : 0px;
+                        property <length> inset-right: root.studio-mode ? 0px : root.inspector-width + 24px;
+                        property <length> left: preview.x + self.inset-left;
+                        property <length> room: preview.width - self.inset-left - self.inset-right;
+                        width: min(notice-row.preferred-width, max(120px, self.room - 32px));
+                        height: notice-row.preferred-height;
+                        x: self.left + (self.room - self.width) / 2;
+                        y: parent.height - self.height - 16px;
+                        border-radius: 8px;
+                        background: Theme.warn;
+                        drop-shadow-blur: 12px;
+                        drop-shadow-color: #00000050;
+                        accessible-role: text;
+                        accessible-label: root.preview-notice;
+                        notice-row := HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 12px;
+                            padding-top: 6px;
+                            padding-bottom: 6px;
+                            spacing: 8px;
+                            VerticalLayout { alignment: center; Icon { source: Icons.triangle-alert; size: 16px; tint: Theme.on-accent; } }
+                            Text {
+                                text: root.preview-notice;
+                                color: Theme.on-accent;
+                                font-size: Theme.font-m;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                                wrap: word-wrap;
+                            }
+                        }
                     }
                     // What is in the scene (top left).
                     if root.layers-open: Rectangle {
