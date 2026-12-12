@@ -23,6 +23,8 @@ struct FakeHost {
     clips: Vec<(Duration, Duration)>,
     /// Pads played ("stop" for Stop all).
     pads: Vec<String>,
+    /// Times a hotkey asked to stop a running output; every second ask is allowed.
+    stop_asks: u32,
 }
 
 fn index(o: Output) -> usize {
@@ -110,6 +112,10 @@ impl Host for FakeHost {
         self.clips.push((before, after));
         Ok(())
     }
+    fn confirm_key_stop(&mut self, _output: Output) -> bool {
+        self.stop_asks += 1;
+        self.stop_asks.is_multiple_of(2)
+    }
 }
 
 struct Setup {
@@ -152,6 +158,7 @@ fn setup() -> Setup {
             actions: Vec::new(),
             clips: Vec::new(),
             pads: Vec::new(),
+            stop_asks: 0,
         },
         runner: Runner::new(false),
         a,
@@ -838,4 +845,54 @@ fn a_hotkey_cycles_a_choice_and_carries_on_past_what_cant_cycle() {
     s.runner.press(&back, s.t0);
     s.tick(4);
     assert_eq!(game(&s), VarValue::Choice("Valorant".into()));
+}
+
+#[test]
+fn hotkey_that_ends_the_stream_needs_a_second_press() {
+    let mut s = setup();
+    let chord = Chord::parse("Ctrl+F12").unwrap();
+    s.set(vec![mac(
+        "End",
+        vec![Trigger::Hotkey {
+            chord: chord.clone(),
+        }],
+        vec![Step::Output {
+            output: OutputKind::Stream,
+            mode: Toggle::Toggle,
+        }],
+    )]);
+    s.tick(0);
+    s.host.active[0] = true;
+    s.runner.press(&chord, s.t0);
+    s.tick(1);
+    assert!(s.host.active[0], "the first press only asks");
+    s.runner.press(&chord, s.t0 + Duration::from_millis(500));
+    s.tick(501);
+    assert!(!s.host.active[0], "the second press ends the stream");
+    // Starting the stream doesn't ask.
+    s.runner.press(&chord, s.t0 + Duration::from_secs(2));
+    s.tick(2001);
+    assert!(s.host.active[0]);
+    assert_eq!(s.host.stop_asks, 2);
+}
+
+#[test]
+fn steps_that_cannot_stop_the_stream_do_not_ask() {
+    let mut s = setup();
+    let chord = Chord::parse("Ctrl+F11").unwrap();
+    s.set(vec![mac(
+        "Start",
+        vec![Trigger::Hotkey {
+            chord: chord.clone(),
+        }],
+        vec![Step::Output {
+            output: OutputKind::Stream,
+            mode: Toggle::On,
+        }],
+    )]);
+    s.tick(0);
+    s.host.active[0] = true;
+    s.runner.press(&chord, s.t0);
+    s.tick(1);
+    assert_eq!(s.host.stop_asks, 0);
 }

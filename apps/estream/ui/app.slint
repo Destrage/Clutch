@@ -201,6 +201,15 @@ export component AppWindow inherits Window {
     in property <string> stream-time;
     in property <string> stream-info;
     in property <int> stream-health;
+    /// The highest reconnect attempt; totals and the worst destination for the Live deck.
+    in property <int> stream-attempt;
+    in property <string> stream-totals;
+    in property <string> stream-worst;
+    /// End stream was clicked once (Rust keeps the confirmation for every path).
+    in property <bool> end-armed;
+    /// The microphones in the mix: 0 none, 1 on, 2 muted, 3 some muted; the toggle's hotkey.
+    in property <int> mic-state;
+    in property <string> mic-hotkey;
     in property <[LiveRow]> live-rows;
     // The destinations streaming or trying to (not off), for the live view.
     in property <[LiveRow]> live-active-rows;
@@ -601,6 +610,8 @@ export component AppWindow inherits Window {
                 stream-state: root.stream-state;
                 stream-time: root.stream-time;
                 toggle-stream => { root.go-live-clicked(); }
+                stream-attempt: root.stream-attempt;
+                end-armed: root.end-armed;
                 show-deck => { root.deck-edit = false; main-keys.focus(); }
                 live-panel-open: root.live-panel-open;
                 open-destinations => { root.live-panel-open = !root.live-panel-open; }
@@ -614,7 +625,7 @@ export component AppWindow inherits Window {
                 toggle-studio => { root.action("studio.toggle"); }
                 // Full labels need about 1380px, more while the replay buffer or a stream
                 // adds buttons. `window-width` comes from the app, so there is no layout loop.
-                compact: root.window-width > 0px && root.window-width < (1380px + (root.replay-active ? 110px : 0px) + (root.stream-state != 0 ? 120px : 0px)) * max(1.0, Theme.text-scale);
+                compact: root.window-width > 0px && root.window-width < (1380px + (root.replay-active ? 110px : 0px) + (root.stream-state != 0 ? 300px : 0px)) * max(1.0, Theme.text-scale);
             }
             // The Stage: the preview fills the page; layers and settings float over it.
             VerticalLayout {
@@ -894,6 +905,7 @@ export component AppWindow inherits Window {
                 stream-info: root.stream-info;
                 stream-health: root.stream-health;
                 health: root.health;
+                stream-state: root.stream-state;
                 health-text: root.health-text;
                 version: root.app-version;
                 open-stats => { root.action("stats"); }
@@ -922,6 +934,16 @@ export component AppWindow inherits Window {
             viewers-total: root.viewers-total;
             stream-health: root.stream-health;
             stream-info: root.stream-info;
+            stream-state: root.stream-state;
+            stream-attempt: root.stream-attempt;
+            stream-totals: root.stream-totals;
+            stream-worst: root.stream-worst;
+            end-armed: root.end-armed;
+            mic-state: root.mic-state;
+            mic-hotkey: root.mic-hotkey;
+            toggle-mics => { root.action("audio.mics.toggle"); main-keys.focus(); }
+            open-stats => { root.action("stats"); }
+            open-destinations => { root.live-panel-open = true; }
             recording: root.recording;
             record-time: root.record-time;
             replay-active: root.replay-active;
