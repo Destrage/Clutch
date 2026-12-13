@@ -964,7 +964,7 @@ component DestinationEditor inherits VerticalLayout {
     }
     SettingRow {
         label: "Server";
-        hint: root.form.stream-protocol != "" ? "Detected: " + root.form.stream-protocol : "rtmp(s)://, srt://, rist:// or https:// (WHIP)";
+        hint: root.form.stream-protocol != "" ? "Detected: " + root.form.stream-protocol + ". Filled in for Twitch, YouTube and Kick; for other services, paste the address they give you." : "Filled in for Twitch, YouTube and Kick. For other services, paste the address they give you (rtmp://, rtmps://, srt://, rist:// or https:// for WHIP).";
         server-field := TextField {
             text: root.form.stream-server;
             label: "Stream server";
@@ -1084,7 +1084,7 @@ component DestinationEditor inherits VerticalLayout {
     }
     SettingRow {
         label: "Encoder";
-        hint: "Destinations with identical video and audio settings share one encoder";
+        hint: "What turns the picture into video. Your graphics card's encoder (NVENC, AMF, Quick Sync) keeps games smooth. Destinations with the same settings share one.";
         Select {
             label: "Stream encoder";
             options: root.form.stream-encoders;
@@ -1094,11 +1094,12 @@ component DestinationEditor inherits VerticalLayout {
     }
     SettingRow {
         label: "Bitrate";
-        hint: "Constant bitrate; keep the total below ~75% of your upload speed";
+        hint: "How much video is sent each second. Higher looks sharper but needs a faster upload; keep all streams together under about 75% of it. Settings → Performance → Optimize for this PC tests your upload and picks one.";
         NumberField { label: ""; value: root.form.stream-bitrate; minimum: 500; maximum: 50000; step: 500; suffix: "kbps"; changed(v) => { root.set("stream-bitrate", v); } }
     }
     SettingRow {
         label: "Audio";
+        hint: "Sound quality (160 kbps is plenty), and which audio track viewers hear. Track 1 has every sound unless you changed it.";
         NumberField { label: ""; value: root.form.stream-audio-bitrate; minimum: 64; maximum: 320; step: 32; suffix: "kbps"; changed(v) => { root.set("stream-audio-bitrate", v); } }
         Select {
             label: "Audio track to stream";
@@ -1880,6 +1881,7 @@ export component SettingsDialog inherits Modal {
                     }
                     SettingRow {
                         label: "Rate control";
+                        hint: "Constant quality looks the same from start to end and suits recordings; the file size varies. Constant bitrate keeps the size steady.";
                         Select {
                             label: "Rate control";
                             options: ["Constant bitrate (CBR)", "Variable bitrate (VBR)", "Constant quality"];
@@ -1893,7 +1895,7 @@ export component SettingsDialog inherits Modal {
                     }
                     if root.form.rate-control == 2: SettingRow {
                         label: "Quality";
-                        hint: "Lower is better; 18–24 is visually lossless";
+                        hint: "Lower numbers look better and make bigger files; 18 to 24 looks the same as the original.";
                         NumberField { label: ""; value: root.form.quality; minimum: 1; maximum: 51; changed(v) => { root.set("quality", v); } }
                     }
                     SettingRow {
@@ -1907,6 +1909,7 @@ export component SettingsDialog inherits Modal {
                     }
                     SettingRow {
                         label: "Keyframe interval";
+                        hint: "How often a full picture is saved. 2 seconds suits most uses; shorter makes editing and seeking easier, longer makes smaller files.";
                         NumberField { label: ""; value: root.form.keyframe; minimum: 1; maximum: 10; suffix: "s"; changed(v) => { root.set("keyframe", v); } }
                     }
                     OutputSizeRow {

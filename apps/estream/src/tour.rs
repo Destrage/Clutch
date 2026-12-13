@@ -35,10 +35,11 @@ fn step(target: &'static str, title: &str, text: String) -> Step {
     }
 }
 
-/// The steps to show, in order. A step whose part isn't on screen is left out, so the step
-/// count matches what the user sees.
+/// The steps to show, in order: what a new streamer uses first (scenes, sources, sound), then
+/// setups and canvases for when they want more, then Go Live. A step whose part isn't on
+/// screen is left out, so the step count matches what the user sees.
 pub fn steps(ctx: &Context) -> Vec<Step> {
-    let mut steps = vec![step(
+    let setups = step(
         "setups",
         "Setups",
         format!(
@@ -47,7 +48,7 @@ pub fn steps(ctx: &Context) -> Vec<Step> {
              overlays, and switch between them here.",
             ctx.setup
         ),
-    )];
+    );
     let canvases = match ctx.canvases.as_slice() {
         [] => "A canvas is one output picture: 16:9 for Twitch or YouTube, 9:16 for TikTok and \
                Shorts. Each canvas has its own scenes."
@@ -66,14 +67,14 @@ pub fn steps(ctx: &Context) -> Vec<Step> {
             list(several)
         ),
     };
-    steps.push(step("canvases", "Canvases", canvases));
-    steps.push(step(
+    let canvases = step("canvases", "Canvases", canvases);
+    let mut steps = vec![step(
         "scenes",
         "Scenes",
         "Scenes are layouts you switch between: Gameplay, Starting soon, Be right back. Click \
          one to put it on the canvas."
             .into(),
-    ));
+    )];
     if ctx.sources_shown {
         steps.push(step(
             "sources",
@@ -123,6 +124,9 @@ pub fn steps(ctx: &Context) -> Vec<Step> {
              clip with {clip_key}. Your clips are in Clips on the left."
         ),
     ));
+    // For when they want more: one setup per game, a vertical canvas.
+    steps.push(setups);
+    steps.push(canvases);
     steps.push(step(
         "golive",
         "Go Live",
@@ -194,43 +198,45 @@ mod tests {
     }
 
     #[test]
-    fn top_level_first_with_the_setup_name() {
+    fn scenes_first_setups_later_with_the_setup_name() {
         let s = steps(&ctx());
-        assert_eq!(s[0].target, "setups");
-        assert!(s[0].text.contains("\u{201c}Apex\u{201d}"));
-        assert!(s[0].text.contains("one per game"));
+        assert_eq!(s[0].target, "scenes");
         let order: Vec<_> = s.iter().map(|s| s.target).collect();
         assert_eq!(
             order,
             [
-                "setups",
-                "canvases",
                 "scenes",
                 "sources",
                 "preview",
                 "inspector",
                 "sound",
                 "record",
+                "setups",
+                "canvases",
                 "golive"
             ]
         );
+        let setups = s.iter().find(|s| s.target == "setups").unwrap();
+        assert!(setups.text.contains("\u{201c}Apex\u{201d}"));
+        assert!(setups.text.contains("one per game"));
     }
 
     #[test]
     fn canvas_text_follows_the_canvases() {
-        let one = steps(&ctx());
-        assert!(
-            one[1]
+        let canvas = |s: &[Step]| {
+            s.iter()
+                .find(|s| s.target == "canvases")
+                .unwrap()
                 .text
-                .contains("one canvas, \u{201c}Main\u{201d} (1920 × 1080")
-        );
+                .clone()
+        };
+        let one = steps(&ctx());
+        assert!(canvas(&one).contains("one canvas, \u{201c}Main\u{201d} (1920 × 1080"));
         let mut two = ctx();
         two.canvases = vec!["Main".into(), "Vertical".into()];
         let two = steps(&two);
         assert!(
-            two[1]
-                .text
-                .contains("2 canvases: \u{201c}Main\u{201d} and \u{201c}Vertical\u{201d}")
+            canvas(&two).contains("2 canvases: \u{201c}Main\u{201d} and \u{201c}Vertical\u{201d}")
         );
         assert_eq!(
             list(&["A".into(), "B".into(), "C".into()]),
@@ -252,7 +258,8 @@ mod tests {
         let mut c = ctx();
         c.clip_hotkey = "F9".into();
         let s = steps(&c);
-        assert!(s[7].text.contains("F9 or Ctrl+Shift+R"));
+        let record = s.iter().find(|s| s.target == "record").unwrap();
+        assert!(record.text.contains("F9 or Ctrl+Shift+R"));
     }
 
     #[test]

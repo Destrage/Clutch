@@ -368,12 +368,24 @@ export component StreamDetailsDialog inherits Modal {
                                 }
                                 Rectangle { horizontal-stretch: 1; }
                             }
+                            if s.kind == "youtube": Text {
+                                text: "Lower latency means less delay before viewers see you, so chat feels live. Normal latency gives the smoothest picture on a slow connection.";
+                                color: Theme.text-faint;
+                                font-size: Theme.font-xs;
+                                wrap: word-wrap;
+                            }
                             if s.kind == "youtube": HorizontalLayout {
                                 spacing: 18px;
                                 alignment: start;
                                 Toggle { label: "Made for kids"; checked: s.kids; toggled(v) => { root.flag(i, "kids", v); } }
                                 Toggle { label: "Auto-start"; enabled: !s.locked; checked: s.auto-start; toggled(v) => { root.flag(i, "auto-start", v); } }
                                 Toggle { label: "Auto-stop"; enabled: !s.locked; checked: s.auto-stop; toggled(v) => { root.flag(i, "auto-stop", v); } }
+                            }
+                            if s.kind == "youtube": Text {
+                                text: "Made for kids: turn on only for videos aimed at children; YouTube then turns off chat and comments. Auto-start goes live as soon as YouTube gets your video; auto-stop ends the broadcast when you stop.";
+                                color: Theme.text-faint;
+                                font-size: Theme.font-xs;
+                                wrap: word-wrap;
                             }
                             if s.kind == "youtube" && !s.auto-start: Text {
                                 text: "With auto-start off, Clutch asks you to start the broadcast once YouTube gets your video.";
@@ -641,7 +653,7 @@ export component GoLiveDialog inherits Modal {
             }
         }
         if !Platform.key-remembered: Text {
-            text: "This key won't be remembered after Clutch closes: no system keyring is running.";
+            text: "This key won't be saved after Clutch closes, because no password store (keyring) is running on this computer.";
             color: Theme.text-faint;
             font-size: Theme.font-xs;
             wrap: word-wrap;
