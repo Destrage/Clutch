@@ -20,4 +20,4 @@
 ## 4. Checks
 - [x] 4.1 Real unlisted stream: image thumbnail shows on the watch page (accepted on an unlisted stream, 2026-12-13; the card itself not yet seen on screen)
 - [x] 4.2 Canvas snapshot from a 9:16 canvas
-- [ ] 4.3 Docs (streaming.md) and TESTING.md
+- [x] 4.3 Docs (streaming.md) and TESTING.md
