@@ -162,6 +162,10 @@ struct State {
     /// Frame rate caps by page (pages that aren't on air).
     caps: HashMap<String, u32>,
     pages: HashMap<String, PageState>,
+    /// Who last asked for each page. Two sources can share an id for a moment (a setup
+    /// switch starts the new setup, with the same source ids, before the old one stops); the
+    /// page belongs to the newer one, and the older one closing must not close it.
+    owners: HashMap<String, u64>,
     helper: HelperState,
     /// Bumped whenever the helper (re)starts.
     generation: u64,
@@ -172,6 +176,12 @@ pub struct BrowserHost {
     state: Mutex<State>,
     wake: Condvar,
     commands: Sender<String>,
+}
+
+/// A new page owner token: each page source or panel asks for its pages with its own.
+pub fn new_owner() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// The process-wide host (started on first use).
@@ -204,6 +214,7 @@ impl BrowserHost {
                 asked: HashMap::new(),
                 caps: HashMap::new(),
                 pages: HashMap::new(),
+                owners: HashMap::new(),
                 helper: HelperState::Starting,
                 generation: 0,
                 stdin: None,
@@ -250,9 +261,10 @@ impl BrowserHost {
         }
     }
 
-    /// Shows `config` in page `id` (creating it if needed).
-    pub fn set_page(&self, id: &str, config: PageConfig) {
+    /// Shows `config` in page `id` (creating it if needed), for `owner` (from [`new_owner`]).
+    pub fn set_page(&self, id: &str, owner: u64, config: PageConfig) {
         let mut state = self.lock();
+        state.owners.insert(id.to_owned(), owner);
         state.asked.insert(id.to_owned(), config.clone());
         let config = capped(config, state.caps.get(id).copied());
         let existing = state.wanted.insert(id.to_owned(), config.clone());
@@ -266,8 +278,13 @@ impl BrowserHost {
         }
     }
 
-    pub fn remove_page(&self, id: &str) {
+    /// Closes page `id`, unless another owner has asked for it since `owner` did.
+    pub fn remove_page(&self, id: &str, owner: u64) {
         let mut state = self.lock();
+        if state.owners.get(id).is_some_and(|o| *o != owner) {
+            return;
+        }
+        state.owners.remove(id);
         state.asked.remove(id);
         if state.wanted.remove(id).is_some() {
             state.pages.remove(id);
@@ -766,6 +783,7 @@ pub fn reload(id: &str) {
 /// frames as RGBA and sends it pointer and keyboard input.
 pub struct PanelPage {
     id: String,
+    owner: u64,
     reader: Option<(String, FrameReader)>,
     buffer: Vec<u8>,
 }
@@ -775,6 +793,7 @@ impl PanelPage {
     pub fn new(id: impl Into<String>) -> Self {
         Self {
             id: id.into(),
+            owner: new_owner(),
             reader: None,
             buffer: Vec::new(),
         }
@@ -788,6 +807,7 @@ impl PanelPage {
     pub fn show(&self, url: &str, width: u32, height: u32) {
         host().set_page(
             &self.id,
+            self.owner,
             PageConfig {
                 url: url.to_owned(),
                 width: width.max(64),
@@ -799,7 +819,7 @@ impl PanelPage {
     }
 
     pub fn close(&mut self) {
-        host().remove_page(&self.id);
+        host().remove_page(&self.id, self.owner);
         self.reader = None;
     }
 
@@ -846,7 +866,7 @@ impl PanelPage {
 
 impl Drop for PanelPage {
     fn drop(&mut self) {
-        host().remove_page(&self.id);
+        host().remove_page(&self.id, self.owner);
     }
 }
 
@@ -854,6 +874,7 @@ impl Drop for PanelPage {
 
 pub struct BrowserVideo {
     id: String,
+    owner: u64,
     host: Arc<BrowserHost>,
     reader: Option<(String, FrameReader)>,
     generation: u64,
@@ -867,6 +888,7 @@ impl BrowserVideo {
     fn new(settings: &Value) -> Self {
         let mut video = Self {
             id: String::new(),
+            owner: new_owner(),
             host: host(),
             reader: None,
             generation: 0,
@@ -893,11 +915,11 @@ impl BrowserVideo {
         }
         match s.page() {
             Some(page) => {
-                self.host.set_page(&self.id, page);
+                self.host.set_page(&self.id, self.owner, page);
                 self.has_page = true;
             }
             None => {
-                self.host.remove_page(&self.id);
+                self.host.remove_page(&self.id, self.owner);
                 self.has_page = false;
                 self.texture.clear();
                 self.status = SourceStatus::Unavailable("Enter a URL or choose a file".into());
@@ -908,7 +930,7 @@ impl BrowserVideo {
 
 impl Drop for BrowserVideo {
     fn drop(&mut self) {
-        self.host.remove_page(&self.id);
+        self.host.remove_page(&self.id, self.owner);
     }
 }
 
@@ -1069,5 +1091,29 @@ mod tests {
         )
         .unwrap_or(Event::Ready);
         assert!(matches!(ev, Event::FrameBuffer { width: 1, .. }));
+    }
+
+    #[test]
+    fn an_older_source_closing_keeps_the_page_a_newer_one_asked_for() {
+        // A setup switch: the new setup's source (same id) asks for the page before the old
+        // one stops.
+        let host = BrowserHost::start();
+        let page = PageConfig {
+            url: "about:blank".into(),
+            width: 64,
+            height: 64,
+            fps: 30,
+            css: String::new(),
+        };
+        let (old, new) = (new_owner(), new_owner());
+        host.set_page("p", old, page.clone());
+        host.set_page("p", new, page);
+        host.remove_page("p", old);
+        assert!(
+            host.lock().wanted.contains_key("p"),
+            "the newer source's page stays"
+        );
+        host.remove_page("p", new);
+        assert!(!host.lock().wanted.contains_key("p"));
     }
 }

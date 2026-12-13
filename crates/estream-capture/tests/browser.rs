@@ -1,7 +1,7 @@
 //! End-to-end test of the CEF browser helper (`cargo build -p estream-browser` first).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use estream_capture::media::browser::{PageConfig, PageState, host};
+use estream_capture::media::browser::{PageConfig, PageState, host, new_owner};
 use estream_shm::FrameReader;
 use std::time::{Duration, Instant};
 
@@ -54,7 +54,8 @@ fn renders_pages_and_recovers_from_crashes() {
         fps: 30,
         css: "body { margin: 0 }".into(),
     };
-    host().set_page("t1", page);
+    let owner = new_owner();
+    host().set_page("t1", owner, page);
 
     let (state, generation) = wait_frame("t1", 0);
     let (name, w, h) = state.video.unwrap();
@@ -71,5 +72,5 @@ fn renders_pages_and_recovers_from_crashes() {
     let [r, _, _, a] = read_centre(&name, w, h);
     assert!(r >= 250 && (126..=129).contains(&a));
 
-    host().remove_page("t1");
+    host().remove_page("t1", owner);
 }
