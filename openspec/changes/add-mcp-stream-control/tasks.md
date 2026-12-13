@@ -25,6 +25,8 @@
       tests for filling the form by name
 - [x] 5.3a Test copy (fake SRT destinations): list/set outputs, canvas pictures of 16:9 and 9:16,
       start/stop/restart one destination while the others keep streaming
-- [ ] 5.3b Real check with an unlisted YouTube stream: details round trip, YouTube read-back
+- [x] 5.3b Real check with an unlisted YouTube stream: details round trip, YouTube read-back
+  (found and fixed: live edits failed without contentDetails; start_streaming called YouTube
+  prep a failure)
 - [x] 5.4a Docs: remote-control.md (clutch-site branch `mcp-stream-control`, pushed at release)
 - [ ] 5.4b TESTING.md steps (with the release)

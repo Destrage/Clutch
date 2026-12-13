@@ -1303,6 +1303,11 @@ pub fn call(studio: &mut dyn Studio, name: &str, args: &Value, allow_outputs: bo
         "start_streaming" | "stop_streaming" if !allow_outputs => Err(ALLOW_OUTPUTS_HINT.into()),
         "start_streaming" => {
             let mut v = set_output(studio, Output::Stream, true, "The stream")?;
+            if !studio.output_status(Output::Stream).active
+                && let Some(note) = studio.going_live()
+            {
+                v["message"] = json!(note);
+            }
             let outputs = outputs_json(studio);
             if !outputs.is_empty() {
                 v["outputs"] = json!(outputs);

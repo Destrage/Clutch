@@ -185,6 +185,12 @@ pub trait Studio {
         Err("templates aren't available here".into())
     }
 
+    /// While Go live is getting ready (a broadcast being prepared, or the Go live window open
+    /// for the user), what is happening; `None` otherwise.
+    fn going_live(&self) -> Option<String> {
+        None
+    }
+
     /// The streaming destinations.
     fn outputs(&self) -> Vec<OutputInfo> {
         Vec::new()

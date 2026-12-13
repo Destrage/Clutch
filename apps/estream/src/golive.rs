@@ -805,6 +805,12 @@ impl Window {
             .position(|s| !s.skipped && platform_name(&s.form).eq_ignore_ascii_case(platform))
     }
 
+    /// Whether this is going live (with the window open, or preparing without it): `Some(true)`
+    /// when the user has to confirm in the window.
+    pub fn going_live(&self) -> Option<bool> {
+        (!self.live && !self.saving).then_some(!self.auto)
+    }
+
     /// Whether section `i` has loaded (and can be filled in and applied).
     pub fn is_ready(&self, i: usize) -> bool {
         matches!(

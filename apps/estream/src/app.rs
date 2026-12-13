@@ -16059,6 +16059,18 @@ impl estream_api::Studio for App {
         self.engine.as_ref()
     }
 
+    fn going_live(&self) -> Option<String> {
+        let asks = self.details.as_ref()?.going_live()?;
+        Some(if asks {
+            "Waiting for the user: Clutch's Go live window is open for them to check the \
+             details and click Go live"
+        } else {
+            "Getting ready: Clutch is preparing the platforms' broadcasts, and the destinations \
+             start in a few seconds"
+        }
+        .into())
+    }
+
     fn outputs(&self) -> Vec<estream_api::studio::OutputInfo> {
         self.mcp_outputs()
     }
@@ -16233,7 +16245,9 @@ impl estream_api::Studio for App {
                 self.toggle_vcam();
             }
         }
-        if active && !running(self) {
+        let getting_ready =
+            output == Output::Stream && estream_api::Studio::going_live(self).is_some();
+        if active && !running(self) && !getting_ready {
             return Err(match output {
                 Output::Stream => "couldn't go live (check the stream destinations in Clutch)",
                 Output::Record => "couldn't start recording (see Clutch for details)",
