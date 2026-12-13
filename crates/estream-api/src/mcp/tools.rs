@@ -5,7 +5,7 @@
 //! Results are short JSON with names (not only ids), shaped for a model to read. Nothing here
 //! returns source settings, stream keys, account tokens or passwords.
 
-use crate::studio::{Output, Studio};
+use crate::studio::{Later, Output, OutputAction, Studio};
 use estream_engine::{Command, Engine, ItemPatch};
 use estream_project::{ItemContent, Project, Scene, SceneItem, SourceDef};
 use serde_json::{Value, json};
@@ -486,7 +486,138 @@ const TOOLS: &[Tool] = &[
         read_only: false,
         destructive: false,
     },
+    Tool {
+        name: "get_stream_details",
+        title: "Stream details",
+        description: "What a platform's stream says about itself, for the open setup: title, \
+            category and more. YouTube: description, privacy, made_for_kids, latency and the \
+            broadcast; Twitch: tags and language. While live, what the platform has now. \
+            YouTube's Vertical canvas (Off / Auto / Encoder) can only be set in YouTube Studio; \
+            the result gives the Studio link.",
+        params: || {
+            (
+                json!({ "platform": { "type": "string", "enum": ["youtube", "twitch", "kick"] } }),
+                &["platform"],
+            )
+        },
+        read_only: true,
+        destructive: false,
+    },
+    Tool {
+        name: "set_stream_details",
+        title: "Set stream details",
+        description: "Changes a platform's stream details; parts left out stay. Saved in the open \
+            setup for the next Go live; while live, also sent to the platform (needs the user's \
+            permission in Clutch's settings). The category is found by name. Refused values say \
+            why (for example a YouTube title over 100 characters).",
+        params: || {
+            (
+                json!({
+                    "platform": { "type": "string", "enum": ["youtube", "twitch", "kick"] },
+                    "title": { "type": "string" },
+                    "category": { "type": "string", "description": "Game or category name, e.g. Apex Legends (YouTube: Gaming, Entertainment…)." },
+                    "description": { "type": "string", "description": "YouTube only." },
+                    "privacy": { "type": "string", "enum": ["public", "unlisted", "private"], "description": "YouTube only." },
+                    "made_for_kids": { "type": "boolean", "description": "YouTube only." },
+                    "latency": { "type": "string", "enum": ["normal", "low", "ultra_low"], "description": "YouTube only; can't change once the broadcast has started." },
+                    "tags": { "type": "array", "items": { "type": "string" }, "description": "Twitch only." },
+                    "language": { "type": "string", "description": "Twitch only: a language code such as en." },
+                }),
+                &["platform"],
+            )
+        },
+        read_only: false,
+        destructive: false,
+    },
+    Tool {
+        name: "list_outputs",
+        title: "List outputs",
+        description: "The streaming destinations: platform, whether each is on for the next Go \
+            live, YouTube feed (horizontal or vertical), the canvas it sends and its size, and \
+            its state (offline, connecting, live, reconnecting).",
+        params: none,
+        read_only: true,
+        destructive: false,
+    },
+    Tool {
+        name: "set_output",
+        title: "Set output",
+        description: "Turns a destination on or off for the next Go live and/or changes the \
+            canvas it sends. A destination that is live keeps its canvas until it restarts.",
+        params: || {
+            (
+                json!({
+                    "name": { "type": "string", "description": "The destination's name, e.g. YouTube." },
+                    "enabled": { "type": "boolean" },
+                    "canvas": { "type": "string", "description": "A canvas name, e.g. Vertical." },
+                }),
+                &["name"],
+            )
+        },
+        read_only: false,
+        destructive: false,
+    },
+    Tool {
+        name: "get_live_outputs",
+        title: "What went live",
+        description: "Each running destination: state, canvas and size sent, and for YouTube the \
+            broadcast id, watch link, title, privacy and latency as YouTube reports them.",
+        params: none,
+        read_only: true,
+        destructive: false,
+    },
+    Tool {
+        name: "start_output",
+        title: "Start one output",
+        description: "Goes live on one destination next to any already live, with the setup's \
+            stream details. Needs the user's permission in Clutch's settings.",
+        params: name_param,
+        read_only: false,
+        destructive: true,
+    },
+    Tool {
+        name: "stop_output",
+        title: "Stop one output",
+        description: "Ends the stream on one destination; the others keep streaming. Needs the \
+            user's permission in Clutch's settings.",
+        params: name_param,
+        read_only: false,
+        destructive: true,
+    },
+    Tool {
+        name: "restart_output",
+        title: "Restart one output",
+        description: "Reconnects one destination; the others keep streaming. Needs the user's \
+            permission in Clutch's settings.",
+        params: name_param,
+        read_only: false,
+        destructive: true,
+    },
+    Tool {
+        name: "get_canvas_image",
+        title: "Canvas picture",
+        description: "A still JPEG of what a canvas shows now (the program), without touching \
+            the screen. Without a canvas name, the main canvas.",
+        params: || {
+            (
+                json!({
+                    "canvas": { "type": "string" },
+                    "max_size": { "type": "integer", "description": "Long side in pixels, 160 to 1280 (default 1280)." },
+                }),
+                &[],
+            )
+        },
+        read_only: true,
+        destructive: false,
+    },
 ];
+
+fn name_param() -> (Value, &'static [&'static str]) {
+    (
+        json!({ "name": { "type": "string", "description": "The destination's name, e.g. YouTube." } }),
+        &["name"],
+    )
+}
 
 /// The `tools/list` entries.
 pub fn definitions() -> Vec<Value> {
@@ -741,6 +872,98 @@ fn set_output(studio: &mut dyn Studio, output: Output, active: bool, what: &str)
         v["file"] = json!(f.to_string_lossy());
     }
     Ok(v)
+}
+
+fn outputs_json(studio: &dyn Studio) -> Vec<Value> {
+    studio
+        .outputs()
+        .into_iter()
+        .map(|o| {
+            let mut v = json!({
+                "name": o.name,
+                "platform": o.platform,
+                "enabled": o.enabled,
+                "canvas": o.canvas,
+                "size": o.size,
+                "state": o.state,
+            });
+            if let Some(feed) = o.feed {
+                v["youtube_feed"] = json!(feed);
+            }
+            if let Some(e) = o.error {
+                v["error"] = json!(e);
+            }
+            v
+        })
+        .collect()
+}
+
+/// The destination called `name` (letter case ignored), by its exact name.
+fn find_output(studio: &dyn Studio, name: &str) -> Result<String, String> {
+    let outputs = studio.outputs();
+    outputs
+        .iter()
+        .find(|o| o.name == name)
+        .or_else(|| outputs.iter().find(|o| o.name.eq_ignore_ascii_case(name)))
+        .map(|o| o.name.clone())
+        .ok_or_else(|| {
+            format!(
+                "There's no destination named “{name}”. Destinations: {}.",
+                names(outputs.iter().map(|o| o.name.as_str()))
+            )
+        })
+}
+
+fn platform_arg(args: &Value) -> Result<&str, String> {
+    match arg_str(args, "platform")? {
+        p @ ("youtube" | "twitch" | "kick") => Ok(p),
+        other => Err(format!(
+            "“{other}” isn't a platform Clutch has details for: use youtube, twitch or kick"
+        )),
+    }
+}
+
+/// A tool's result: ready now, or later from the network or the GPU.
+pub enum Answer {
+    Now(R),
+    Later(Later),
+}
+
+/// Runs a tool whose answer may come later. `allow_outputs` is the user's "Allow going live
+/// and stopping outputs".
+pub fn answer(studio: &mut dyn Studio, name: &str, args: &Value, allow_outputs: bool) -> Answer {
+    let empty = json!({});
+    let args = if args.is_object() { args } else { &empty };
+    let later = match name {
+        "get_stream_details" => platform_arg(args).and_then(|p| studio.stream_details(p)),
+        "set_stream_details" => (|| {
+            let platform = platform_arg(args)?;
+            if studio.output_status(Output::Stream).active && !allow_outputs {
+                return Err(format!(
+                    "Clutch is live, so this would change the stream itself. {ALLOW_OUTPUTS_HINT}"
+                ));
+            }
+            let mut values = args.as_object().cloned().unwrap_or_default();
+            values.remove("platform");
+            if values.is_empty() {
+                return Err("Give at least one detail to change, such as `title`".into());
+            }
+            studio.set_stream_details(platform, &values)
+        })(),
+        "get_live_outputs" => studio.live_outputs(),
+        "get_canvas_image" => {
+            let size = args
+                .get("max_size")
+                .and_then(Value::as_u64)
+                .map_or(1280, |s| s.clamp(160, 1280) as u32);
+            studio.canvas_image(opt_str(args, "canvas"), size)
+        }
+        _ => return Answer::Now(call(studio, name, args, allow_outputs)),
+    };
+    match later {
+        Ok(rx) => Answer::Later(rx),
+        Err(e) => Answer::Now(Err(e)),
+    }
 }
 
 /// Runs a tool. `allow_outputs` is the user's "Allow going live and stopping outputs".
@@ -1078,7 +1301,42 @@ pub fn call(studio: &mut dyn Studio, name: &str, args: &Value, allow_outputs: bo
         "stop_recording" if !allow_outputs => Err(ALLOW_OUTPUTS_HINT.into()),
         "stop_recording" => set_output(studio, Output::Record, false, "Recording"),
         "start_streaming" | "stop_streaming" if !allow_outputs => Err(ALLOW_OUTPUTS_HINT.into()),
-        "start_streaming" => set_output(studio, Output::Stream, true, "The stream"),
+        "start_streaming" => {
+            let mut v = set_output(studio, Output::Stream, true, "The stream")?;
+            let outputs = outputs_json(studio);
+            if !outputs.is_empty() {
+                v["outputs"] = json!(outputs);
+                v["note"] = json!(
+                    "Destinations connect over a few seconds; get_live_outputs has what each \
+                     platform reports once they're live."
+                );
+            }
+            Ok(v)
+        }
+        "list_outputs" => Ok(json!({ "outputs": outputs_json(studio) })),
+        "set_output" => {
+            let enabled = args.get("enabled").and_then(Value::as_bool);
+            let canvas = opt_str(args, "canvas");
+            if enabled.is_none() && canvas.is_none() {
+                return Err(
+                    "Give `enabled` (true or false), `canvas` (a canvas name), or both".into(),
+                );
+            }
+            let name = find_output(studio, arg_str(args, "name")?)?;
+            studio.set_output(&name, enabled, canvas).and_then(ok)
+        }
+        "start_output" | "stop_output" | "restart_output" if !allow_outputs => {
+            Err(ALLOW_OUTPUTS_HINT.into())
+        }
+        "start_output" | "stop_output" | "restart_output" => {
+            let action = match name {
+                "start_output" => OutputAction::Start,
+                "stop_output" => OutputAction::Stop,
+                _ => OutputAction::Restart,
+            };
+            let output = find_output(studio, arg_str(args, "name")?)?;
+            studio.output_action(&output, action).and_then(ok)
+        }
         "stop_streaming" => set_output(studio, Output::Stream, false, "The stream"),
         "list_variables" => Ok(crate::variables::list(&engine(studio)?.snapshot())),
         "set_variable" => crate::variables::set(

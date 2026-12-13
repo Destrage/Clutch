@@ -16,6 +16,8 @@ pub const DEFAULT_PORT: u16 = 4477;
 
 pub struct Mcp {
     server: http::Server,
+    /// Calls whose answer comes later: the call, and where the answer arrives.
+    waiting: Vec<(http::Call, crate::studio::Later)>,
 }
 
 impl Mcp {
@@ -23,6 +25,7 @@ impl Mcp {
     pub fn start(port: u16, token: String) -> std::io::Result<Self> {
         Ok(Self {
             server: http::Server::start(port, token)?,
+            waiting: Vec::new(),
         })
     }
 
@@ -35,23 +38,45 @@ impl Mcp {
         self.server.clients()
     }
 
-    /// Answers queued tool calls. `allow_outputs` is the user's "Allow going live and
-    /// stopping outputs". Call often (every UI tick).
+    /// Answers queued tool calls, and passes on answers that came in since. `allow_outputs`
+    /// is the user's "Allow going live and stopping outputs". Call often (every UI tick).
     pub fn tick(&mut self, studio: &mut dyn Studio, allow_outputs: bool) {
         let calls: Vec<_> = self.server.pending().collect();
         for call in calls {
-            let result = tools::call(studio, &call.tool, &call.arguments, allow_outputs);
-            if tools::changes_state(&call.tool) {
-                match &result {
-                    Ok(_) => {
-                        tracing::info!(client = %call.client, tool = %call.tool, "AI assistant action")
-                    }
-                    Err(e) => {
-                        tracing::info!(client = %call.client, tool = %call.tool, error = %e, "AI assistant action refused")
-                    }
-                }
+            match tools::answer(studio, &call.tool, &call.arguments, allow_outputs) {
+                tools::Answer::Now(result) => finish(call, result),
+                tools::Answer::Later(rx) => self.waiting.push((call, rx)),
             }
-            let _ = call.reply.send(result);
+        }
+        let mut i = 0;
+        while i < self.waiting.len() {
+            let result = match self.waiting[i].1.try_recv() {
+                Ok(result) => result,
+                Err(crossbeam_channel::TryRecvError::Empty) => {
+                    i += 1;
+                    continue;
+                }
+                Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                    Err("Clutch stopped working on this before it had an answer".to_owned())
+                }
+            };
+            let (call, _) = self.waiting.swap_remove(i);
+            finish(call, result);
         }
     }
+}
+
+/// Logs an action and sends its answer.
+fn finish(call: http::Call, result: Result<serde_json::Value, String>) {
+    if tools::changes_state(&call.tool) {
+        match &result {
+            Ok(_) => {
+                tracing::info!(client = %call.client, tool = %call.tool, "AI assistant action")
+            }
+            Err(e) => {
+                tracing::info!(client = %call.client, tool = %call.tool, error = %e, "AI assistant action refused")
+            }
+        }
+    }
+    let _ = call.reply.send(result);
 }

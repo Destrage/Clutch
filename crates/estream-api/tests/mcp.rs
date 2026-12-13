@@ -23,6 +23,10 @@ struct FakeStudio {
     reloaded: Vec<SourceId>,
     ran: Vec<String>,
     applied: Vec<(String, estream_api::TemplateTarget, Value)>,
+    /// Output changes and actions, as "set YouTube …" or "Stop YouTube".
+    output_calls: Vec<String>,
+    /// Stream details set: (platform, values).
+    details_set: Vec<(String, Value)>,
 }
 
 fn index(o: Output) -> usize {
@@ -164,6 +168,92 @@ impl Studio for FakeStudio {
             .push((template.into(), target, Value::Object(values.clone())));
         Ok(format!("Added {template}"))
     }
+    fn outputs(&self) -> Vec<estream_api::studio::OutputInfo> {
+        use estream_api::studio::OutputInfo;
+        vec![
+            OutputInfo {
+                name: "YouTube".into(),
+                platform: "YouTube".into(),
+                enabled: true,
+                feed: Some("horizontal".into()),
+                canvas: "Vertical".into(),
+                size: "1080 × 1920".into(),
+                state: if self.active[0] { "live" } else { "offline" }.into(),
+                error: None,
+            },
+            OutputInfo {
+                name: "Twitch".into(),
+                platform: "Twitch".into(),
+                enabled: false,
+                feed: None,
+                canvas: "Main".into(),
+                size: "1920 × 1080".into(),
+                state: "offline".into(),
+                error: None,
+            },
+        ]
+    }
+    fn set_output(
+        &mut self,
+        name: &str,
+        enabled: Option<bool>,
+        canvas: Option<&str>,
+    ) -> Result<String, String> {
+        self.output_calls
+            .push(format!("set {name} {enabled:?} {canvas:?}"));
+        Ok(format!("{name} changed"))
+    }
+    fn output_action(
+        &mut self,
+        name: &str,
+        action: estream_api::studio::OutputAction,
+    ) -> Result<String, String> {
+        self.output_calls.push(format!("{action:?} {name}"));
+        Ok(format!("{action:?} {name}"))
+    }
+    fn live_outputs(&mut self) -> Result<estream_api::studio::Later, String> {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        tx.send(Ok(
+            json!({ "outputs": [{ "name": "YouTube", "youtube": { "latency": "ultra_low" } }] }),
+        ))
+        .unwrap();
+        Ok(rx)
+    }
+    fn stream_details(&mut self, platform: &str) -> Result<estream_api::studio::Later, String> {
+        // Answers from another thread a little later, as the network would.
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let platform = platform.to_owned();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            let _ = tx.send(Ok(json!({ "platform": platform, "title": "Ranked grind" })));
+        });
+        Ok(rx)
+    }
+    fn set_stream_details(
+        &mut self,
+        platform: &str,
+        values: &serde_json::Map<String, Value>,
+    ) -> Result<estream_api::studio::Later, String> {
+        self.details_set
+            .push((platform.into(), Value::Object(values.clone())));
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        tx.send(Ok(json!({ "message": "Saved" }))).unwrap();
+        Ok(rx)
+    }
+    fn canvas_image(
+        &mut self,
+        canvas: Option<&str>,
+        long_side: u32,
+    ) -> Result<estream_api::studio::Later, String> {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        tx.send(Ok(json!({
+            "_image": "/9j/AAAA",
+            "canvas": canvas.unwrap_or("Main"),
+            "size": format!("{long_side}"),
+        })))
+        .unwrap();
+        Ok(rx)
+    }
 }
 
 /// Scenes "Gameplay" (on air: "Box", "Mic", "Overlay") and "BRB"; a source with a secret in
@@ -202,6 +292,8 @@ fn studio() -> FakeStudio {
         reloaded: Vec::new(),
         ran: Vec::new(),
         applied: Vec::new(),
+        output_calls: Vec::new(),
+        details_set: Vec::new(),
     }
 }
 
@@ -315,7 +407,13 @@ fn tool(
     let result = &v["result"];
     (
         result["isError"].as_bool().unwrap(),
-        result["content"][0]["text"].as_str().unwrap().to_owned(),
+        result["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find_map(|c| c["text"].as_str())
+            .unwrap()
+            .to_owned(),
     )
 }
 
@@ -448,6 +546,15 @@ fn lists_tools_with_safety_annotations() {
         "run_macro",
         "get_transition",
         "set_transition",
+        "get_stream_details",
+        "set_stream_details",
+        "list_outputs",
+        "set_output",
+        "get_live_outputs",
+        "start_output",
+        "stop_output",
+        "restart_output",
+        "get_canvas_image",
     ] {
         assert!(names.contains(&expected), "{expected} missing");
     }
@@ -463,6 +570,9 @@ fn lists_tools_with_safety_annotations() {
     assert!(!destructive("switch_scene"));
     assert!(destructive("delete_macro"));
     assert!(!destructive("apply_template"));
+    assert!(destructive("stop_output"));
+    assert!(destructive("restart_output"));
+    assert!(!destructive("set_stream_details"));
     // A notification is accepted without a body.
     let port = mcp.port();
     let host = format!("127.0.0.1:{port}");
@@ -966,4 +1076,160 @@ fn templates_macros_and_the_transition() {
     assert_eq!(v["transition"]["duration_ms"], 600);
     let (err, text) = call(&mut s, "set_transition", json!({ "ease": "bouncy" }));
     assert!(err && text.contains("bouncy"), "{text}");
+}
+
+#[test]
+fn outputs_details_and_canvas_pictures() {
+    let mut s = studio();
+    let mut mcp = Mcp::start(0, TOKEN.into()).unwrap();
+    let session = connect(&mut mcp, &mut s);
+
+    // Outputs: listed, changed by name (any letter case), unknown names say what there is.
+    let (err, text) = tool(&mut mcp, &mut s, false, &session, "list_outputs", json!({}));
+    assert!(!err, "{text}");
+    assert!(text.contains("\"youtube_feed\": \"horizontal\""), "{text}");
+    assert!(text.contains("1080 × 1920"));
+    let (err, _) = tool(
+        &mut mcp,
+        &mut s,
+        false,
+        &session,
+        "set_output",
+        json!({ "name": "twitch", "enabled": true }),
+    );
+    assert!(!err);
+    assert_eq!(s.output_calls, ["set Twitch Some(true) None"]);
+    let (err, text) = tool(
+        &mut mcp,
+        &mut s,
+        false,
+        &session,
+        "set_output",
+        json!({ "name": "Kick", "enabled": true }),
+    );
+    assert!(err);
+    assert!(text.contains("“YouTube” and “Twitch”"), "{text}");
+    let (err, text) = tool(
+        &mut mcp,
+        &mut s,
+        false,
+        &session,
+        "set_output",
+        json!({ "name": "YouTube" }),
+    );
+    assert!(err, "{text}");
+
+    // One output at a time needs the permission.
+    let (err, text) = tool(
+        &mut mcp,
+        &mut s,
+        false,
+        &session,
+        "restart_output",
+        json!({ "name": "YouTube" }),
+    );
+    assert!(err);
+    assert!(text.contains("Allow going live"), "{text}");
+    let (err, _) = tool(
+        &mut mcp,
+        &mut s,
+        true,
+        &session,
+        "restart_output",
+        json!({ "name": "YouTube" }),
+    );
+    assert!(!err);
+    assert_eq!(s.output_calls.last().unwrap(), "Restart YouTube");
+
+    // Stream details: read later from another thread; set offline freely, live with permission.
+    let (err, text) = tool(
+        &mut mcp,
+        &mut s,
+        false,
+        &session,
+        "get_stream_details",
+        json!({ "platform": "twitch" }),
+    );
+    assert!(!err, "{text}");
+    assert!(text.contains("Ranked grind"));
+    let (err, text) = tool(
+        &mut mcp,
+        &mut s,
+        false,
+        &session,
+        "get_stream_details",
+        json!({ "platform": "facebook" }),
+    );
+    assert!(err && text.contains("youtube, twitch or kick"), "{text}");
+    let (err, _) = tool(
+        &mut mcp,
+        &mut s,
+        false,
+        &session,
+        "set_stream_details",
+        json!({ "platform": "youtube", "title": "Ranked", "latency": "ultra_low" }),
+    );
+    assert!(!err);
+    assert_eq!(
+        s.details_set,
+        [(
+            "youtube".to_owned(),
+            json!({ "title": "Ranked", "latency": "ultra_low" })
+        )]
+    );
+    let (err, text) = tool(
+        &mut mcp,
+        &mut s,
+        false,
+        &session,
+        "set_stream_details",
+        json!({ "platform": "youtube" }),
+    );
+    assert!(err && text.contains("at least one"), "{text}");
+    s.active[0] = true;
+    let (err, text) = tool(
+        &mut mcp,
+        &mut s,
+        false,
+        &session,
+        "set_stream_details",
+        json!({ "platform": "kick", "title": "Live now" }),
+    );
+    assert!(err && text.contains("Clutch is live"), "{text}");
+    assert_eq!(s.details_set.len(), 1);
+    let (err, _) = tool(
+        &mut mcp,
+        &mut s,
+        true,
+        &session,
+        "set_stream_details",
+        json!({ "platform": "kick", "title": "Live now" }),
+    );
+    assert!(!err);
+    let (err, text) = tool(
+        &mut mcp,
+        &mut s,
+        false,
+        &session,
+        "get_live_outputs",
+        json!({}),
+    );
+    assert!(!err && text.contains("ultra_low"), "{text}");
+
+    // A canvas picture comes back as an image, with its size clamped.
+    let r = rpc(
+        &mut mcp,
+        &mut s,
+        false,
+        Some(&session),
+        "tools/call",
+        json!({ "name": "get_canvas_image", "arguments": { "canvas": "Vertical", "max_size": 5000 } }),
+    );
+    let v = r.json();
+    let content = &v["result"]["content"];
+    assert_eq!(content[0]["type"], "image");
+    assert_eq!(content[0]["mimeType"], "image/jpeg");
+    let text = content[1]["text"].as_str().unwrap();
+    assert!(text.contains("\"size\": \"1280\""), "{text}");
+    assert!(!text.contains("/9j/"), "the picture isn't repeated as text");
 }
