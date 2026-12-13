@@ -85,7 +85,13 @@ pub fn find(dir: &Path, name: &str) -> Result<Backup, String> {
 /// is refused, so a backup is never replaced by accident.
 pub fn save(dir: &Path, settings: &Path, name: &str) -> Result<Backup, String> {
     let path = dir.join(file_name(name)?);
-    if path.exists() {
+    // Names are found ignoring case, so a name differing only in case is taken too (also on
+    // case-sensitive file systems).
+    let wanted = path.file_stem().map(|s| s.to_string_lossy().to_lowercase());
+    let taken = list(dir)
+        .iter()
+        .any(|b| Some(b.name.to_lowercase()) == wanted);
+    if taken || path.exists() {
         return Err(format!(
             "A backup named “{}” already exists: pick another name",
             name.trim()
@@ -132,7 +138,7 @@ mod tests {
         let b = save(&backups, &settings, "before golive prep").unwrap();
         assert_eq!(b.name, "before golive prep");
         assert_eq!(std::fs::read(&b.path).unwrap(), br#"{"accent":"x"}"#);
-        assert!(save(&backups, &settings, "Before Golive Prep").is_err() || cfg!(unix));
+        assert!(save(&backups, &settings, "Before Golive Prep").is_err());
         assert_eq!(list(&backups).len(), 1);
         assert_eq!(find(&backups, "BEFORE GOLIVE PREP").unwrap().path, b.path);
         assert!(
