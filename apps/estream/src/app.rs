@@ -293,6 +293,12 @@ pub struct App {
     kick_connect: Option<crate::kick::Connecting>,
     /// Filling a destination's stream key from its account: the destination and the result.
     stream_fill: Vec<(usize, std::sync::mpsc::Receiver<StreamFill>)>,
+    /// The destination whose key the Go Live box is waiting for after "Sign in".
+    golive_signin: Option<usize>,
+    /// "Go live anyway?" is open: the start it holds back.
+    pending_start: Option<PendingStart>,
+    /// The Alerts inspector's "Open Settings → Stream" was pressed.
+    open_accounts: bool,
     /// What YouTube does with the stream, while streaming to YouTube with it connected.
     yt_watch: Option<YouTubeWatch>,
     /// The YouTube broadcast Clutch created for this stream while it isn't live yet: its id and
@@ -1185,6 +1191,48 @@ fn preview_notice(missing: &[(String, String, String)]) -> String {
     text
 }
 
+/// A stream start held back by "Go live anyway?".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PendingStart {
+    /// The Go Live button or the Live panel: the Go live window (`ask`) or remembered details.
+    GoLive { ask: bool },
+    /// A hotkey, the palette, or the Go Live box once its destination is saved.
+    Toggle,
+}
+
+/// What "Go live anyway?" lists: the program scene's unavailable sources (item id, name,
+/// reason) and the microphones' state (as `deck_status::mic_state`: 0 none, 2 all muted).
+fn prelive_problems(missing: &[(String, String, String)], mic_state: i32) -> Vec<String> {
+    let mut out: Vec<String> = missing
+        .iter()
+        .map(|(_, name, reason)| {
+            if reason.is_empty() {
+                format!("{name} is unavailable")
+            } else {
+                format!("{name}: {reason}")
+            }
+        })
+        .collect();
+    match mic_state {
+        0 => out.push("No microphone in this setup, so viewers won't hear you".into()),
+        2 => out.push("Your microphone is muted".into()),
+        _ => {}
+    }
+    out
+}
+
+/// The Go Live box's sign-in button: "Use my <platform> account (name)" when connected,
+/// "Sign in with <platform>" when it can sign in, "" when it can't.
+fn golive_signin_label(service: Service, connected: Option<&str>) -> String {
+    if !matches!(service, Service::Twitch | Service::YouTube | Service::Kick) {
+        return String::new();
+    }
+    match connected {
+        Some(name) => format!("Use my {} account ({name})", service.label()),
+        None => format!("Sign in with {}", service.label()),
+    }
+}
+
 fn status_problem(info: Option<&SourceInfo>) -> String {
     match info.map(|i| &i.status) {
         Some(SourceStatus::Unavailable(r)) | Some(SourceStatus::Error(r)) => r.clone(),
@@ -1396,6 +1444,9 @@ impl App {
             kick,
             kick_connect: None,
             stream_fill: Vec::new(),
+            golive_signin: None,
+            pending_start: None,
+            open_accounts: false,
             yt_watch: None,
             yt_created: None,
             details: None,
@@ -1827,6 +1878,15 @@ impl App {
     /// Keeps each Alerts and Chat overlay source's page settings current and plays Test presses
     /// (a few times a second).
     fn tick_overlays(&mut self) {
+        if std::mem::take(&mut self.open_accounts) {
+            self.open_stream_settings();
+        }
+        // The Alerts inspector's note follows the connected accounts.
+        crate::overlay::alerts::set_account_connected(
+            self.settings.twitch.is_some()
+                || self.settings.youtube.is_some()
+                || self.settings.kick.is_some(),
+        );
         self.handle_page_requests();
         if self.overlay_synced.elapsed() < Duration::from_millis(250) {
             return;
@@ -1851,7 +1911,9 @@ impl App {
             let settings = resolved(def);
             server.set_config(&id, alerts::config(&settings, server));
             let presses = alerts::test_presses(&def.settings);
-            let counts: Vec<i64> = presses.iter().map(|(_, n)| *n).collect();
+            let mut counts: Vec<i64> = presses.iter().map(|(_, n)| *n).collect();
+            // Last: the "Open Settings → Stream" button shown without an account.
+            counts.push(alerts::accounts_presses(&def.settings));
             if let Some(seen) = self.alert_tests.get(&def.id) {
                 for ((kind, n), before) in presses.iter().zip(seen) {
                     if n != before {
@@ -1860,6 +1922,9 @@ impl App {
                             alerts::alert_message(&event, crate::livechat::Platform::Twitch, true);
                         server.send(Some(&id), &msg);
                     }
+                }
+                if seen.len() == counts.len() && seen.last() != counts.last() {
+                    self.open_accounts = true;
                 }
             }
             self.alert_tests.insert(def.id, counts);
@@ -2501,8 +2566,12 @@ impl App {
 
     /// After connecting an account: fills the key of that platform's destinations that have none.
     fn fill_empty_keys(&mut self, service: Service) {
+        let waiting = self.golive_signin;
         let empty: Vec<usize> = (self.settings.destinations.iter().enumerate())
-            .filter(|(_, d)| d.stream.service == service && d.stream.key.trim().is_empty())
+            .filter(|(i, d)| {
+                d.stream.service == service
+                    && (d.stream.key.trim().is_empty() || waiting == Some(*i))
+            })
             .map(|(i, _)| i)
             .collect();
         for index in empty {
@@ -2611,6 +2680,30 @@ impl App {
     }
 
     fn apply_stream_fill(&mut self, index: usize, result: StreamFill) {
+        // The Go Live box asked for this key: show it there, ready to go live.
+        if self.golive_signin == Some(index)
+            && let Some(w) = self.window()
+            && w.get_golive_open()
+        {
+            self.golive_signin = None;
+            match &result {
+                Ok((_, key)) => {
+                    w.set_golive_key(key.trim().into());
+                    w.set_golive_message_error(false);
+                    w.set_golive_message(
+                        "Signed in. Your stream key is filled in: click Go Live.".into(),
+                    );
+                }
+                Err(e) => {
+                    w.set_golive_message(e.as_str().into());
+                    w.set_golive_message_error(true);
+                }
+            }
+            if let Some(service) = Self::golive_service(&w) {
+                let name = self.account_name(service);
+                w.set_golive_signin_label(golive_signin_label(service, name.as_deref()).into());
+            }
+        }
         match result {
             Ok((server, key)) => {
                 let Some(d) = self.settings.destinations.get_mut(index) else {
@@ -5919,6 +6012,8 @@ impl App {
                 .collect::<Vec<_>>(),
         )));
         w.set_golive_platform(-1);
+        w.set_golive_signin_label(SharedString::new());
+        self.golive_signin = None;
         w.set_golive_key(SharedString::new());
         w.set_golive_message(SharedString::new());
         w.set_golive_message_error(false);
@@ -6006,6 +6101,8 @@ impl App {
         w.set_golive_platform(index);
         if let Some(service) = Self::golive_service(&w) {
             w.set_golive_auto(self.golive_auto_line(service).into());
+            let name = self.account_name(service);
+            w.set_golive_signin_label(golive_signin_label(service, name.as_deref()).into());
         }
         if !w.get_golive_message_error() {
             w.set_golive_message(SharedString::new());
@@ -6068,6 +6165,36 @@ impl App {
         if key.is_empty() {
             return fail("Paste your stream key to go live.");
         }
+        let index = self.golive_destination(service);
+        let dest = &mut self.settings.destinations[index];
+        dest.enabled = true;
+        dest.set_key(&key);
+        self.settings.save(&self.paths.settings());
+        self.golive_signin = None;
+        w.set_golive_open(false);
+        w.set_golive_key(SharedString::new());
+        let already_live = self.stream_dests.iter().any(|d| d.config == index);
+        if self.stream.is_some() {
+            if !already_live {
+                self.start_destination(index, Vec::new());
+            }
+            self.update_outputs();
+        } else {
+            self.start_checked(PendingStart::Toggle, crate::confirm::Origin::Button);
+        }
+    }
+
+    /// The destination the Go Live box uses for `service`: the one already pointing at it
+    /// (rather than adding a twin), or a new one, off until the box goes live on it.
+    fn golive_destination(&mut self, service: Service) -> usize {
+        if let Some(i) = self
+            .settings
+            .destinations
+            .iter()
+            .position(|d| d.stream.service == service && !d.is_vertical_feed())
+        {
+            return i;
+        }
         let (width, height, fps) = self
             .engine
             .as_ref()
@@ -6078,44 +6205,55 @@ impl App {
                     .map(|c| (c.width, c.height, c.fps))
             })
             .map_or((1920, 1080, 60.0), |(w, h, f)| (w, h, f.as_f64()));
-        // Reuse a destination already pointing at this platform rather than adding a twin.
-        let index = match self
-            .settings
+        self.settings
             .destinations
-            .iter()
-            .position(|d| d.stream.service == service && !d.is_vertical_feed())
-        {
-            Some(i) => i,
-            None => {
-                self.settings
-                    .destinations
-                    .push(crate::settings::DestinationConfig {
-                        name: service.label().into(),
-                        stream: estream_media::StreamSettings {
-                            service,
-                            server: service.default_server().into(),
-                            bitrate_kbps: self.golive_kbps(service, width, height, fps),
-                            ..Default::default()
-                        },
-                        ..Default::default()
-                    });
-                self.settings.destinations.len() - 1
-            }
-        };
-        let dest = &mut self.settings.destinations[index];
-        dest.enabled = true;
-        dest.set_key(&key);
+            .push(crate::settings::DestinationConfig {
+                name: service.label().into(),
+                enabled: false,
+                stream: estream_media::StreamSettings {
+                    service,
+                    server: service.default_server().into(),
+                    bitrate_kbps: self.golive_kbps(service, width, height, fps),
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
         self.settings.save(&self.paths.settings());
-        w.set_golive_open(false);
-        w.set_golive_key(SharedString::new());
-        let already_live = self.stream_dests.iter().any(|d| d.config == index);
-        if self.stream.is_some() {
-            if !already_live {
-                self.start_destination(index, Vec::new());
-            }
-            self.update_outputs();
-        } else {
-            self.toggle_stream();
+        self.settings.destinations.len() - 1
+    }
+
+    /// The connected account's name for `service`, if any.
+    fn account_name(&self, service: Service) -> Option<String> {
+        match service {
+            Service::Twitch => self.settings.twitch.as_ref().map(|a| a.login.clone()),
+            Service::YouTube => self.settings.youtube.as_ref().map(|a| a.channel.clone()),
+            Service::Kick => self.settings.kick.as_ref().map(|a| a.name.clone()),
+            _ => None,
+        }
+    }
+
+    /// The box's "Sign in with <platform>": fills the key from the account, signing in first
+    /// when needed ([`Self::fill_empty_keys`] then fills it, and the box picks it up in
+    /// [`Self::apply_stream_fill`]).
+    pub fn golive_signin(&mut self) {
+        let Some(w) = self.window() else { return };
+        let Some(service) = Self::golive_service(&w) else {
+            return;
+        };
+        let index = self.golive_destination(service);
+        self.golive_signin = Some(index);
+        w.set_golive_message_error(false);
+        if self.account_name(service).is_some() {
+            w.set_golive_message("Getting your stream key from your account…".into());
+            self.fill_from_account(index);
+            return;
+        }
+        w.set_golive_message(format!("Finish signing in to {}…", service.label()).into());
+        match service {
+            Service::Twitch => self.twitch_connect(),
+            Service::YouTube => self.youtube_connect(false),
+            Service::Kick => self.kick_connect(false),
+            _ => {}
         }
     }
 
@@ -7219,7 +7357,55 @@ impl App {
         if self.stream.is_some() {
             self.request_end_stream(crate::confirm::Origin::Button);
         } else {
-            self.go_live(self.settings.ask_details);
+            self.start_checked(
+                PendingStart::GoLive {
+                    ask: self.settings.ask_details,
+                },
+                crate::confirm::Origin::Button,
+            );
+        }
+    }
+
+    /// Starts the stream, first asking "Go live anyway?" when something viewers would miss is
+    /// wrong. Macros, the remote API and MCP (`Origin::Now`) start without asking, and so does
+    /// a start with no destination yet: the Go Live box checks once one is chosen.
+    fn start_checked(&mut self, start: PendingStart, origin: crate::confirm::Origin) {
+        let check = origin != crate::confirm::Origin::Now
+            && !self.settings.enabled_destinations().is_empty();
+        if check && let Some(w) = self.window() {
+            let problems = prelive_problems(&self.program_problems(), w.get_mic_state());
+            if !problems.is_empty() {
+                w.set_prelive_problems(ModelRc::new(VecModel::from(
+                    problems
+                        .into_iter()
+                        .map(SharedString::from)
+                        .collect::<Vec<_>>(),
+                )));
+                w.set_prelive_open(true);
+                self.pending_start = Some(start);
+                return;
+            }
+        }
+        self.run_start(start);
+    }
+
+    fn run_start(&mut self, start: PendingStart) {
+        match start {
+            PendingStart::GoLive { ask } => self.go_live(ask),
+            PendingStart::Toggle => self.toggle_stream(),
+        }
+    }
+
+    /// "Go live anyway?": `go` starts the held-back stream, otherwise it's dropped.
+    pub fn prelive_answer(&mut self, go: bool) {
+        if let Some(w) = self.window() {
+            w.set_prelive_open(false);
+        }
+        if let Some(start) = self.pending_start.take()
+            && go
+            && self.stream.is_none()
+        {
+            self.run_start(start);
         }
     }
 
@@ -8181,7 +8367,12 @@ impl App {
     /// live it starts the ticked destinations that are off, together, next to the live ones.
     pub fn live_start_selected(&mut self) {
         if self.stream.is_none() {
-            self.go_live(self.settings.ask_details);
+            self.start_checked(
+                PendingStart::GoLive {
+                    ask: self.settings.ask_details,
+                },
+                crate::confirm::Origin::Button,
+            );
             return;
         }
         if self.details.is_some() {
@@ -15257,7 +15448,7 @@ impl App {
             Action::ToggleRecording => self.toggle_recording(),
             Action::ToggleReplay => self.toggle_replay(),
             Action::ToggleStream if self.stream.is_some() => self.request_end_stream(self.origin),
-            Action::ToggleStream => self.toggle_stream(),
+            Action::ToggleStream => self.start_checked(PendingStart::Toggle, self.origin),
             Action::ToggleStudio => self.toggle_studio(),
             Action::ToggleVirtualCamera => self.toggle_vcam(),
             Action::TransitionGo => self.studio_go("go"),
@@ -16957,6 +17148,8 @@ pub fn install(app: &Shared, w: &AppWindow) -> Vec<slint::Timer> {
     on!(on_golive_key_edited, |a, t| a.golive_key_edited(&t));
     on!(on_golive_open_key_page, |a| a.golive_open_key_page());
     on!(on_golive_go, |a| a.golive_go());
+    on!(on_golive_signin, |a| a.golive_signin());
+    on!(on_prelive_answer, |a, go| a.prelive_answer(go));
     on!(on_golive_more, |a| a.golive_more());
     on!(on_go_live_clicked, |a| a.go_live_clicked());
     on!(on_details_text, |a, i, field, value| a
@@ -17154,6 +17347,40 @@ fn template_card(t: &crate::templates::Template) -> TemplateCard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn go_live_check_lists_what_viewers_would_miss() {
+        let row = |name: &str, reason: &str| ("id".to_owned(), name.to_owned(), reason.to_owned());
+        // Nothing wrong: a microphone on (1) or partly muted (3), every source there.
+        assert!(prelive_problems(&[], 1).is_empty());
+        assert!(prelive_problems(&[], 3).is_empty(), "some mics on is fine");
+        assert_eq!(prelive_problems(&[], 2), ["Your microphone is muted"]);
+        assert_eq!(
+            prelive_problems(&[], 0),
+            ["No microphone in this setup, so viewers won't hear you"]
+        );
+        assert_eq!(
+            prelive_problems(&[row("Game", "Waiting for a game"), row("Webcam", "")], 1),
+            ["Game: Waiting for a game", "Webcam is unavailable"]
+        );
+    }
+
+    #[test]
+    fn go_live_box_offers_the_account() {
+        assert_eq!(
+            golive_signin_label(Service::Twitch, None),
+            "Sign in with Twitch"
+        );
+        assert_eq!(
+            golive_signin_label(Service::Kick, Some("someone")),
+            "Use my Kick account (someone)"
+        );
+        assert_eq!(
+            golive_signin_label(Service::Facebook, None),
+            "",
+            "no sign-in"
+        );
+    }
 
     #[test]
     fn preview_notice_names_the_first_unavailable_source() {

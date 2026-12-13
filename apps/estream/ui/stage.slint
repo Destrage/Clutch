@@ -188,6 +188,7 @@ export component SceneStrip inherits Rectangle {
     /// Show a sound's settings (its name was clicked).
     callback open-settings(string);
     callback remove-sound(string);
+    callback clear-clip(string);
     callback toggle-mixer();
     callback transition-set(string, float);
     callback edit-shader();
@@ -328,6 +329,7 @@ export component SceneStrip inherits Rectangle {
                 commit => { root.commit(); }
                 open-settings => { root.open-settings(strip.id); }
                 remove => { root.remove-sound(strip.id); }
+                clear-clip => { root.clear-clip(strip.id); }
             }
             VerticalLayout {
                 alignment: start;

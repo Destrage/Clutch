@@ -13,6 +13,7 @@ use crate::livechat::event::{StreamEvent, StreamEventKind};
 use estream_engine::{PropKind, Property, PropertySchema, SelectOption, SourceType};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub const KIND: &str = "alerts";
 
@@ -139,7 +140,33 @@ fn color(r: u8, g: u8, b: u8) -> Value {
     json!({ "r": r, "g": g, "b": b, "a": 255 })
 }
 
+/// Whether a Twitch, YouTube or Kick account is connected: alerts need one for the platform's
+/// events. The app keeps it current; without one the inspector says so.
+static ACCOUNT_CONNECTED: AtomicBool = AtomicBool::new(true);
+
+/// The "Open Settings → Stream" button shown while no account is connected.
+const ACCOUNTS_KEY: &str = "open_accounts";
+
+pub fn set_account_connected(on: bool) {
+    ACCOUNT_CONNECTED.store(on, Ordering::Relaxed);
+}
+
+fn accounts_button() -> Property {
+    Property::button(ACCOUNTS_KEY, "", "Open Settings → Stream").hint(
+        "Alerts need a connected account. Connect Twitch, YouTube or Kick in Settings → Stream.",
+    )
+}
+
+/// Presses of the "Open Settings → Stream" button (a counter, like the Test buttons).
+pub fn accounts_presses(settings: &Value) -> i64 {
+    settings
+        .get(ACCOUNTS_KEY)
+        .and_then(Value::as_i64)
+        .unwrap_or(0)
+}
+
 /// The inspector: canvas size, pack, text style, then the settings of the kind being edited.
+/// First, while no account is connected, a note saying alerts need one.
 fn schema(settings: &Value) -> PropertySchema {
     let editing = settings
         .get("edit")
@@ -176,6 +203,9 @@ fn schema(settings: &Value) -> PropertySchema {
         ),
     ];
     props.extend(kind_props(editing));
+    if !ACCOUNT_CONNECTED.load(Ordering::Relaxed) {
+        props.insert(0, accounts_button());
+    }
     PropertySchema::new(props)
 }
 
@@ -211,6 +241,9 @@ fn kind_props(kind: StreamEventKind) -> Vec<Property> {
 /// Every key of every kind, for validating commands.
 fn validation_schema(_: &Value) -> PropertySchema {
     let mut props = schema(&Value::Null).properties;
+    if !props.iter().any(|p| p.key == ACCOUNTS_KEY) {
+        props.push(accounts_button());
+    }
     for kind in StreamEventKind::ALL {
         if kind != StreamEventKind::Follow {
             props.extend(kind_props(kind));

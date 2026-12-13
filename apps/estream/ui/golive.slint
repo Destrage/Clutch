@@ -522,8 +522,11 @@ export component GoLiveDialog inherits Modal {
     in property <bool> message-error;
     /// What Clutch picked: server, encoder, bitrate.
     in property <string> auto-settings;
+    /// "Sign in with Twitch", "Use my Twitch account (name)", or "" (no sign-in for it).
+    in property <string> signin-label;
     property <bool> reveal: false;
     callback pick(int);
+    callback signin();
     callback key-edited(string);
     callback open-key-page();
     callback go();
@@ -593,13 +596,33 @@ export component GoLiveDialog inherits Modal {
         }
 
         HorizontalLayout {
-            Text { text: "2. Paste your stream key"; color: Theme.text; font-size: Theme.font-m; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; }
+            Text {
+                text: root.platform >= 0 && root.signin-label != "" ? "2. Sign in, or paste your stream key" : "2. Paste your stream key";
+                color: Theme.text;
+                font-size: Theme.font-m;
+                font-weight: 700;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
             if root.platform >= 0: Button {
                 text: "Where do I find it?";
                 kind: "ghost";
                 tooltip: "Opens the page with your stream key";
                 clicked => { root.open-key-page(); }
             }
+        }
+        // Signing in fills the key from the account: easier than copying it.
+        if root.platform >= 0 && root.signin-label != "": Button {
+            text: root.signin-label;
+            kind: "primary";
+            tooltip: "Sign in once; Clutch fills in your stream key from your account";
+            clicked => { root.signin(); }
+        }
+        if root.platform >= 0 && root.signin-label != "": Text {
+            text: "or paste your stream key";
+            color: Theme.text-faint;
+            font-size: Theme.font-xs;
+            horizontal-alignment: center;
         }
         HorizontalLayout {
             spacing: 6px;
@@ -654,4 +677,62 @@ export component GoLiveDialog inherits Modal {
     }
 
     init => { key-field.focus(); }
+}
+
+/// Asked before going live when something viewers would miss is wrong.
+export component GoLiveCheckDialog inherits Modal {
+    in property <[string]> problems;
+    /// `true`: Go live anyway; `false`: Fix it.
+    callback answer(bool);
+
+    card-width: 480px;
+
+    FocusScope {
+        height: 0px;
+        init => { self.focus(); }
+        key-pressed(e) => {
+            if (e.text == Key.Escape) {
+                root.answer(false);
+                return EventResult.accept;
+            }
+            return EventResult.reject;
+        }
+    }
+    VerticalLayout {
+        padding: 24px;
+        spacing: 14px;
+        HorizontalLayout {
+            spacing: 12px;
+            Rectangle {
+                width: 40px;
+                height: 40px;
+                border-radius: 11px;
+                background: Theme.warn;
+                Icon { source: Icons.triangle-alert; size: 20px; tint: Theme.on-accent; }
+            }
+            VerticalLayout {
+                alignment: center;
+                spacing: 2px;
+                Text { text: "Go live anyway?"; color: Theme.text; font-size: Theme.font-xl; font-weight: 700; }
+                Text { text: "Viewers would notice:"; color: Theme.text-muted; font-size: Theme.font-s; }
+            }
+        }
+        for p in root.problems: HorizontalLayout {
+            spacing: 8px;
+            Text { text: "•"; color: Theme.warn; font-size: Theme.font-m; }
+            Text { text: p; color: Theme.text; font-size: Theme.font-m; wrap: word-wrap; horizontal-stretch: 1; }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Rectangle { horizontal-stretch: 1; }
+            Button { text: "Fix it"; kind: "primary"; clicked => { root.answer(false); } }
+            Button {
+                text: "Go live anyway";
+                kind: "live";
+                has-icon: true;
+                icon: Icons.radio;
+                clicked => { root.answer(true); }
+            }
+        }
+    }
 }

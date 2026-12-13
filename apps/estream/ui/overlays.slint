@@ -997,7 +997,7 @@ component DestinationEditor inherits VerticalLayout {
         /// Signing in happens in the default browser (not with a code).
         property <bool> browser: root.form.account-kind == "youtube" || root.form.account-kind == "kick";
         label: "Account";
-        hint: root.form.account-kind == "twitch" ? "Connect to reply from Clutch's chat, and see your viewer count and who's in chat" : root.form.account-kind == "kick" ? "Connect to reply to your Kick chat from Clutch" : "Connect to see your live chat in Clutch, reply there, and see your viewer count";
+        hint: "Connecting fills in your stream key and turns on alerts. " + (root.form.account-kind == "twitch" ? "You can also reply from Clutch's chat and see your viewer count and who's in chat." : root.form.account-kind == "kick" ? "You can also reply to your Kick chat from Clutch." : "You can also see your live chat in Clutch, reply there, and see your viewer count.");
         HorizontalLayout {
             spacing: 8px;
             if root.form.account-name != "": Text {
