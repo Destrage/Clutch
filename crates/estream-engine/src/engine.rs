@@ -5,7 +5,7 @@ use crate::audio::{self, AudioHost};
 use crate::command::{Change, Command, CommandError};
 use crate::feed::{FrameFormat, VideoConsumer, VideoFrame};
 use crate::gpu_export::GpuExport;
-use crate::graph::{ActiveTransition, RenderGraph, ViewState, scene_switch_targets};
+use crate::graph::{ActiveTransition, RenderGraph, SoundRun, ViewState, scene_switch_targets};
 use crate::history::History;
 use crate::source::{SourceRegistry, SourceStatus};
 use crate::video::{self, CanvasOutput, SourceInfo, VideoCore, VideoSink};
@@ -766,6 +766,7 @@ impl Control {
             .values()
             .map(|t| t.end())
             .chain(self.view.item_animations.values().map(|r| r.end()))
+            .chain(self.view.sound.values().map(|r| r.end()))
             .map(|end| Instant::now() + Duration::from_nanos(end.0.saturating_sub(now.0)))
             .min()
     }
@@ -916,7 +917,20 @@ impl Control {
         let mut commands = Vec::with_capacity(targets.len());
         for &(c, s) in &targets {
             let from = self.project.canvas(c).and_then(|c| c.active_scene);
-            previous.push((c, self.view.transitions.remove(&c)));
+            let sound = self.view.sound.remove(&c);
+            let run = SoundRun::new(
+                &self.project,
+                c,
+                from,
+                Some(s),
+                &transition,
+                start,
+                sound.as_ref().filter(|r| r.end() > start),
+            );
+            if let Some(run) = run {
+                self.view.sound.insert(c, run);
+            }
+            previous.push((c, self.view.transitions.remove(&c), sound));
             if !transition.is_instant() {
                 self.view.transitions.insert(
                     c,
@@ -942,10 +956,14 @@ impl Control {
         self.starting.clear();
         if result.is_err() {
             // Nothing changed: restore the previous view state.
-            for (c, p) in previous {
+            for (c, p, sound) in previous {
                 self.view.transitions.remove(&c);
+                self.view.sound.remove(&c);
                 if let Some(p) = p {
                     self.view.transitions.insert(c, p);
+                }
+                if let Some(sound) = sound {
+                    self.view.sound.insert(c, sound);
                 }
             }
         }
@@ -957,9 +975,14 @@ impl Control {
         let now = self.clock.now();
         let before = self.view.transitions.len();
         self.view.transitions.retain(|_, t| t.end() > now);
+        let sounds = self.view.sound.len();
+        self.view.sound.retain(|_, r| r.end() > now);
         let animations = self.view.item_animations.len();
         self.view.item_animations.retain(|_, r| r.end() > now);
-        if self.view.transitions.len() != before || self.view.item_animations.len() != animations {
+        if self.view.transitions.len() != before
+            || self.view.item_animations.len() != animations
+            || self.view.sound.len() != sounds
+        {
             self.publish_graph();
         }
     }
@@ -1039,6 +1062,7 @@ impl Control {
                 && !self.starting.contains(canvas)
             {
                 self.view.transitions.remove(canvas);
+                self.view.sound.remove(canvas);
             }
         }
         // Previews of scenes that no longer exist are dropped.

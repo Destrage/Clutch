@@ -29,5 +29,5 @@ pub use persist::{CURRENT_SCHEMA, LoadWarning, Loaded, PersistError};
 pub use soundboard::{
     Again, Hear, Pad, PadAnimation, PadPage, PadSound, PadVisual, Place, Soundboard,
 };
-pub use transition::{Direction, Transition, TransitionKind};
+pub use transition::{Direction, SoundFade, SoundWindows, Transition, TransitionKind};
 pub use variables::{Countdown, FileFilter, VarKind, VarValue, Variable};

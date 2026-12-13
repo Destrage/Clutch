@@ -34,6 +34,16 @@ impl Block {
         }
     }
 
+    /// `self += other`, with `other`'s gain moving from `g0` to `g1` across the block.
+    pub fn add_ramped(&mut self, other: &Block, g0: f32, g1: f32) {
+        let step = (g1 - g0) / BLOCK as f32;
+        for i in 0..BLOCK {
+            let g = g0 + step * (i + 1) as f32;
+            self.l[i] += other.l[i] * g;
+            self.r[i] += other.r[i] * g;
+        }
+    }
+
     pub fn scale(&mut self, gain_l: f32, gain_r: f32) {
         self.l.iter_mut().for_each(|s| *s *= gain_l);
         self.r.iter_mut().for_each(|s| *s *= gain_r);

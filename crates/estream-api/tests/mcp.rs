@@ -1085,6 +1085,34 @@ fn templates_macros_and_the_transition() {
     assert_eq!(v["transition"]["duration_ms"], 600);
     let (err, text) = call(&mut s, "set_transition", json!({ "ease": "bouncy" }));
     assert!(err && text.contains("bouncy"), "{text}");
+
+    // Fading the sound: a length needs the option on; 0 follows the transition again.
+    let (err, text) = call(&mut s, "set_transition", json!({ "sound_ms": 800 }));
+    assert!(err && text.contains("fade_sound"), "{text}");
+    let (err, text) = call(
+        &mut s,
+        "set_transition",
+        json!({ "fade_sound": true, "sound_ms": 800 }),
+    );
+    assert!(
+        !err && text.contains("fading the sound over 800 ms"),
+        "{text}"
+    );
+    assert_eq!(
+        s.engine.snapshot().transition.sound,
+        Some(estream_project::SoundFade {
+            length_ms: Some(800)
+        })
+    );
+    let (err, _) = call(&mut s, "set_transition", json!({ "sound_ms": 0 }));
+    assert!(!err);
+    assert_eq!(
+        s.engine.snapshot().transition.sound,
+        Some(estream_project::SoundFade::default())
+    );
+    let (err, _) = call(&mut s, "set_transition", json!({ "fade_sound": false }));
+    assert!(!err);
+    assert_eq!(s.engine.snapshot().transition.sound, None);
 }
 
 #[test]

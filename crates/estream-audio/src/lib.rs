@@ -21,7 +21,7 @@ pub mod voice;
 
 pub use block::Block;
 pub use meter::{Meter, MeterReading};
-pub use mixer::{AudioCore, AudioGraph, AudioNode, SourceFactory, TrackSink};
+pub use mixer::{AudioCore, AudioGraph, AudioNode, Fade, SourceFactory, TrackSink, equal_power};
 pub use source::AudioSource;
 
 /// Internal sample rate.

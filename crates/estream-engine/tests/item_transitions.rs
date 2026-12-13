@@ -93,6 +93,7 @@ impl Switch {
                         ease: Ease::Linear,
                         curved: false,
                     }),
+                    sound: None,
                 },
                 start: START,
             },

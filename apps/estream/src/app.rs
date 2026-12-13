@@ -7154,11 +7154,15 @@ impl App {
             return;
         };
         let transition = match mode {
-            "cut" => Some(estream_project::Transition::CUT),
+            "cut" => Some(estream_project::Transition {
+                sound: snapshot.transition.sound,
+                ..estream_project::Transition::CUT
+            }),
             "fade" => Some(estream_project::Transition {
                 kind: estream_project::TransitionKind::Fade,
                 duration_ms: snapshot.transition.duration_ms.max(100),
                 moves: snapshot.transition.moves,
+                sound: snapshot.transition.sound,
             }),
             _ => None,
         };
@@ -7210,6 +7214,12 @@ impl App {
                 .unwrap_or(0) as i32,
         );
         w.set_transition_move_curved(moves.curved);
+        w.set_transition_sound(t.sound.is_some());
+        w.set_transition_sound_ms(
+            t.sound
+                .and_then(|s| s.length_ms)
+                .map_or(0.0, |ms| ms as f32),
+        );
         w.set_transition_label(
             if t.is_instant() {
                 "Cut".to_owned()
@@ -7270,6 +7280,7 @@ impl App {
                         current.duration_ms
                     },
                     moves: current.moves,
+                    sound: current.sound,
                 }
             }
             "duration" => Transition {
@@ -7289,6 +7300,26 @@ impl App {
             "stinger-file" => {
                 self.choose_stinger();
                 return;
+            }
+            "sound" => Transition {
+                sound: (value > 0.5).then(|| current.sound.unwrap_or_default()),
+                ..current.clone()
+            },
+            "sound-own" | "sound-ms" => {
+                let own = match field {
+                    "sound-own" if value > 0.5 => Some(
+                        current
+                            .sound
+                            .and_then(|s| s.length_ms)
+                            .unwrap_or(current.duration_ms.max(500)),
+                    ),
+                    "sound-own" => None,
+                    _ => Some(value.clamp(50.0, 10_000.0) as u32),
+                };
+                Transition {
+                    sound: Some(estream_project::SoundFade { length_ms: own }),
+                    ..current.clone()
+                }
             }
             "moves" => Transition {
                 moves: (value > 0.5).then(|| current.moves.unwrap_or_default()),
@@ -7360,6 +7391,7 @@ impl App {
                 },
                 duration_ms,
                 moves: current.moves,
+                sound: current.sound,
             },
         });
     }
@@ -7405,12 +7437,14 @@ impl App {
                     d => d,
                 };
                 let moves = engine.snapshot().transition.moves;
+                let sound = engine.snapshot().transition.sound;
                 let transition = estream_project::Transition {
                     kind: estream_project::TransitionKind::Shader {
                         code: code.to_owned(),
                     },
                     duration_ms,
                     moves,
+                    sound,
                 };
                 (
                     Command::SetTransition { transition },

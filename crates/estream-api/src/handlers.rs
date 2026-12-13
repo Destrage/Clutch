@@ -1263,6 +1263,7 @@ pub fn handle(
                         kind,
                         duration_ms: p.transition.duration_ms,
                         moves,
+                        sound: p.transition.sound,
                     },
                 },
             )
@@ -1296,6 +1297,7 @@ pub fn handle(
                         kind,
                         duration_ms: p.transition.duration_ms,
                         moves: p.transition.moves,
+                        sound: p.transition.sound,
                     },
                 },
             )
@@ -1311,6 +1313,7 @@ pub fn handle(
                         kind: p.transition.kind.clone(),
                         duration_ms: ms,
                         moves: p.transition.moves,
+                        sound: p.transition.sound,
                     },
                 },
             )

@@ -173,6 +173,8 @@ export component SceneStrip inherits Rectangle {
     in property <bool> transition-moves;
     in property <int> transition-move-ease;
     in property <bool> transition-move-curved;
+    in property <bool> transition-sound;
+    in property <float> transition-sound-ms;
     callback activate(string);
     callback add();
     callback add-template();
@@ -307,6 +309,8 @@ export component SceneStrip inherits Rectangle {
                                     moves: root.transition-moves;
                                     move-ease: root.transition-move-ease;
                                     move-curved: root.transition-move-curved;
+                                    sound: root.transition-sound;
+                                    sound-ms: root.transition-sound-ms;
                                     set(k, v) => { root.transition-set(k, v); }
                                     edit-shader => { root.edit-shader(); }
                                 }

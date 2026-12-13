@@ -932,6 +932,7 @@ impl<'a> Importer<'a> {
             },
             kind,
             moves: None,
+            sound: None,
         }
     }
 
