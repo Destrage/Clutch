@@ -22,7 +22,7 @@ file); MCP just can't reach them.
   named copy of Clutch's settings (destinations, stream details, hotkeys; stream keys stay
   encrypted as they are on disk) in a `backups/` folder, a list of them, and restoring one. Restoring
   is refused while live or recording, needs the user's permission to change outputs, and makes a
-  backup of the current settings first. The same three actions are offered in Settings → General.
+  backup of the current settings first. The same three actions are offered in Settings → Updates.
 - **Privacy:** chat text and author names leave Clutch only to the local MCP client the user
   connected; nothing is stored beyond what the chat panel keeps.
 
@@ -30,6 +30,6 @@ file); MCP just can't reach them.
 - Affected specs: remote-api (MCP tools), and settings (backups in the UI).
 - Affected code: `crates/estream-api` (`mcp/tools.rs`, `studio.rs`), `apps/estream` (`app.rs`
   Studio implementation, `livechat` buffer access, clip library listing, `settings.rs` backups,
-  Settings → General UI).
+  Settings → Updates UI).
 - Not in this change: the page sources that stay black after switching setups. That's a bug; it's
   fixed on its own (`fix-pages-after-setup-switch`), not by a reload tool.

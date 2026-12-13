@@ -184,7 +184,33 @@ pub fn stop(studio: &dyn Studio, name: &str) -> Result<String, String> {
     Ok(format!("Countdown “{name}” stopped"))
 }
 
-/// Reloads the page of the browser source named `source`.
+/// Reloads every web page (browser) source in the open setup, e.g. after a setup switch left
+/// pages blank.
+pub fn reload_all(studio: &mut dyn Studio) -> Result<Value, String> {
+    let p = studio.engine().ok_or("no setup is open")?.snapshot();
+    let pages: Vec<_> = p
+        .sources
+        .iter()
+        .filter(|s| s.kind == "browser")
+        .map(|s| (s.id, s.name.clone()))
+        .collect();
+    let mut reloaded = Vec::new();
+    let mut failed = Vec::new();
+    for (id, name) in pages {
+        match studio.reload_source(id) {
+            Ok(()) => reloaded.push(name),
+            Err(e) => failed.push(json!({ "source": name, "error": e })),
+        }
+    }
+    Ok(json!({
+        "ok": failed.is_empty(),
+        "message": format!("{} web page sources reloaded", reloaded.len()),
+        "reloaded": reloaded,
+        "failed": failed,
+    }))
+}
+
+/// Reloads the web page (browser) source named `source`.
 pub fn reload(studio: &mut dyn Studio, source: &str) -> Result<String, String> {
     let p = studio.engine().ok_or("no setup is open")?.snapshot();
     let pages: Vec<_> = p.sources.iter().filter(|s| s.kind == "browser").collect();

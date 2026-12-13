@@ -622,6 +622,9 @@ export struct SettingsForm {
     upd-action: string,
     upd-progress: float,
     upd-notes: bool,
+    /// Settings backups, newest first: names and when each was made.
+    backup-names: [string],
+    backup-times: [string],
 }
 
 /// One macro in the automation list.

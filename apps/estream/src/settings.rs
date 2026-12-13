@@ -75,6 +75,11 @@ impl Paths {
         self.root.join("scenes")
     }
 
+    /// Named backups of the settings file.
+    pub fn backups(&self) -> PathBuf {
+        self.root.join("backups")
+    }
+
     /// Clutch's copies of the YouTube thumbnails the user chose.
     pub fn thumbnails(&self) -> PathBuf {
         self.root.join("thumbnails")

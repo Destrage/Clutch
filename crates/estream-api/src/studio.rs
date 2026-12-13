@@ -185,6 +185,43 @@ pub trait Studio {
         Err("templates aren't available here".into())
     }
 
+    /// Viewers on each live destination and in total, and chat messages since the stream
+    /// started.
+    fn live_numbers(&self) -> Result<serde_json::Value, String> {
+        Err("live numbers aren't available here".into())
+    }
+
+    /// The latest messages of the combined chat (at most `limit`, oldest first), only those
+    /// after `since` (RFC 3339) and from `platform` ("youtube", "twitch", "kick") when given.
+    fn read_chat(
+        &self,
+        _limit: usize,
+        _since: Option<&str>,
+        _platform: Option<&str>,
+    ) -> Result<serde_json::Value, String> {
+        Err("the chat isn't available here".into())
+    }
+
+    /// The latest recordings and clips (at most `limit`, newest first) with their markers.
+    fn recordings(&mut self, _limit: usize) -> Result<serde_json::Value, String> {
+        Err("recordings aren't available here".into())
+    }
+
+    /// The saved settings backups, newest first.
+    fn settings_backups(&self) -> Result<serde_json::Value, String> {
+        Err("settings backups aren't available here".into())
+    }
+
+    /// Saves a backup of the settings named `name`.
+    fn backup_settings(&mut self, _name: &str) -> Result<serde_json::Value, String> {
+        Err("settings backups aren't available here".into())
+    }
+
+    /// Restores the backup named `name` (after backing up the current settings).
+    fn restore_settings(&mut self, _name: &str) -> Result<serde_json::Value, String> {
+        Err("settings backups aren't available here".into())
+    }
+
     /// The channel variables Clutch keeps (counts, latest supporters…): name, value.
     fn channel_variables(&self) -> Vec<(String, String)> {
         Vec::new()

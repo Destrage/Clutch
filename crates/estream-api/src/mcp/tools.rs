@@ -610,6 +610,92 @@ const TOOLS: &[Tool] = &[
         read_only: true,
         destructive: false,
     },
+    Tool {
+        name: "get_live_numbers",
+        title: "Live numbers",
+        description: "While live: viewers on each destination and in total, and how many chat \
+            messages came in since the stream started. Channel counts (followers, subscribers, \
+            likes) are in list_variables under `channel`.",
+        params: none,
+        read_only: true,
+        destructive: false,
+    },
+    Tool {
+        name: "read_chat",
+        title: "Read chat",
+        description: "The latest messages of the combined chat (YouTube, Twitch, Kick), oldest \
+            first, with platform, author, text and time; follows, subs and raids are marked as \
+            events. Read only: assistants can't send or moderate.",
+        params: || {
+            (
+                json!({
+                    "limit": { "type": "integer", "description": "At most this many (1 to 200, default 50)." },
+                    "since": { "type": "string", "description": "Only messages after this time (RFC 3339, e.g. a `time` from an earlier call)." },
+                    "platform": { "type": "string", "enum": ["youtube", "twitch", "kick"] },
+                }),
+                &[],
+            )
+        },
+        read_only: true,
+        destructive: false,
+    },
+    Tool {
+        name: "list_recordings",
+        title: "Recordings and clips",
+        description: "The latest recordings and clips, newest first: file, size, when made, \
+            length where known, and markers (add_marker, game events) with their time in the \
+            file, for cutting Shorts.",
+        params: || {
+            (
+                json!({ "limit": { "type": "integer", "description": "At most this many (1 to 100, default 20)." } }),
+                &[],
+            )
+        },
+        read_only: true,
+        destructive: false,
+    },
+    Tool {
+        name: "reload_browser_sources",
+        title: "Reload every web page",
+        description: "Reloads every web page (browser) source in the open setup, e.g. when \
+            overlays came up blank after switching setups.",
+        params: none,
+        read_only: false,
+        destructive: false,
+    },
+    Tool {
+        name: "list_settings_backups",
+        title: "Settings backups",
+        description: "The saved backups of Clutch's settings (destinations, accounts, hotkeys, \
+            audio and the rest), newest first.",
+        params: none,
+        read_only: true,
+        destructive: false,
+    },
+    Tool {
+        name: "backup_settings",
+        title: "Back up settings",
+        description: "Saves a named backup of Clutch's settings, e.g. before changing \
+            destinations or stream details. Stream keys and sign-ins stay encrypted.",
+        params: || {
+            (
+                json!({ "name": { "type": "string", "description": "e.g. before golive prep" } }),
+                &["name"],
+            )
+        },
+        read_only: false,
+        destructive: false,
+    },
+    Tool {
+        name: "restore_settings",
+        title: "Restore settings",
+        description: "Puts back a settings backup by name. The current settings are backed up \
+            first. Refused while live or recording. Needs the user's permission in Clutch's \
+            settings.",
+        params: || (json!({ "name": { "type": "string" } }), &["name"]),
+        read_only: false,
+        destructive: true,
+    },
 ];
 
 fn name_param() -> (Value, &'static [&'static str]) {
@@ -662,6 +748,14 @@ fn engine(studio: &dyn Studio) -> Result<&Engine, String> {
     studio
         .engine()
         .ok_or_else(|| "Clutch has no setup open yet".to_owned())
+}
+
+/// The `limit` argument, `default` when not given, kept within 1..=`max`.
+fn limit_arg(args: &Value, default: u64, max: u64) -> usize {
+    args.get("limit")
+        .and_then(Value::as_u64)
+        .unwrap_or(default)
+        .clamp(1, max) as usize
 }
 
 fn arg_str<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
@@ -1319,6 +1413,25 @@ pub fn call(studio: &mut dyn Studio, name: &str, args: &Value, allow_outputs: bo
             Ok(v)
         }
         "list_outputs" => Ok(json!({ "outputs": outputs_json(studio) })),
+        "get_live_numbers" => studio.live_numbers(),
+        "read_chat" => {
+            let limit = limit_arg(args, 50, 200);
+            let platform = opt_str(args, "platform").map(str::to_lowercase);
+            if let Some(p) = &platform
+                && !["youtube", "twitch", "kick"].contains(&p.as_str())
+            {
+                return Err(format!(
+                    "“{p}” isn't a platform with chat here: youtube, twitch or kick"
+                ));
+            }
+            studio.read_chat(limit, opt_str(args, "since"), platform.as_deref())
+        }
+        "list_recordings" => studio.recordings(limit_arg(args, 20, 100)),
+        "reload_browser_sources" => crate::variables::reload_all(studio),
+        "list_settings_backups" => studio.settings_backups(),
+        "backup_settings" => studio.backup_settings(arg_str(args, "name")?),
+        "restore_settings" if !allow_outputs => Err(ALLOW_OUTPUTS_HINT.into()),
+        "restore_settings" => studio.restore_settings(arg_str(args, "name")?),
         "set_output" => {
             let enabled = args.get("enabled").and_then(Value::as_bool);
             let canvas = opt_str(args, "canvas");

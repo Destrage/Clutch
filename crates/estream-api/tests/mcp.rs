@@ -555,6 +555,13 @@ fn lists_tools_with_safety_annotations() {
         "stop_output",
         "restart_output",
         "get_canvas_image",
+        "get_live_numbers",
+        "read_chat",
+        "list_recordings",
+        "reload_browser_sources",
+        "list_settings_backups",
+        "backup_settings",
+        "restore_settings",
     ] {
         assert!(names.contains(&expected), "{expected} missing");
     }
@@ -573,6 +580,8 @@ fn lists_tools_with_safety_annotations() {
     assert!(destructive("stop_output"));
     assert!(destructive("restart_output"));
     assert!(!destructive("set_stream_details"));
+    assert!(destructive("restore_settings"));
+    assert!(!destructive("backup_settings"));
     // A notification is accepted without a body.
     let port = mcp.port();
     let host = format!("127.0.0.1:{port}");
@@ -1232,4 +1241,65 @@ fn outputs_details_and_canvas_pictures() {
     let text = content[1]["text"].as_str().unwrap();
     assert!(text.contains("\"size\": \"1280\""), "{text}");
     assert!(!text.contains("/9j/"), "the picture isn't repeated as text");
+}
+
+#[test]
+fn chat_recordings_backups_and_channel_variables() {
+    let mut s = studio();
+    let mut mcp = Mcp::start(0, TOKEN.into()).unwrap();
+    let session = connect(&mut mcp, &mut s);
+
+    // Only the three chat platforms are read.
+    let (err, text) = tool(
+        &mut mcp,
+        &mut s,
+        false,
+        &session,
+        "read_chat",
+        json!({ "platform": "Discord" }),
+    );
+    assert!(err);
+    assert!(text.contains("youtube, twitch or kick"), "{text}");
+    // Restoring settings needs the user's permission; backing up doesn't.
+    let (err, text) = tool(
+        &mut mcp,
+        &mut s,
+        false,
+        &session,
+        "restore_settings",
+        json!({ "name": "before" }),
+    );
+    assert!(err);
+    assert!(text.contains("Allow going live"), "{text}");
+    let (err, text) = tool(
+        &mut mcp,
+        &mut s,
+        true,
+        &session,
+        "restore_settings",
+        json!({ "name": "before" }),
+    );
+    assert!(err);
+    assert!(text.contains("aren't available here"), "{text}");
+    // Channel variables are listed apart and can't be set.
+    let (err, text) = tool(
+        &mut mcp,
+        &mut s,
+        false,
+        &session,
+        "list_variables",
+        json!({}),
+    );
+    assert!(!err, "{text}");
+    assert!(text.contains("\"channel\""), "{text}");
+    let (err, text) = tool(
+        &mut mcp,
+        &mut s,
+        false,
+        &session,
+        "set_variable",
+        json!({ "name": "followers.twitch", "value": 3 }),
+    );
+    assert!(err);
+    assert!(text.contains("channel variable"), "{text}");
 }
