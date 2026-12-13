@@ -6,6 +6,7 @@ pub use ffmpeg_next as ffmpeg;
 pub mod audio_file;
 pub mod clip_player;
 pub mod encode;
+pub mod failure;
 pub mod frames;
 #[cfg(windows)]
 pub mod gpu_frames;

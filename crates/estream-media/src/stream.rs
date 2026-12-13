@@ -2,6 +2,7 @@
 //! keyframe boundaries) and a sender thread that owns the connection and reconnects.
 
 use crate::MediaError;
+use crate::failure::{self, Failure};
 use crate::ffmpeg::{self, Dictionary};
 use crate::mux::StreamSpec;
 use crate::settings::{Protocol, StreamSettings, redact};
@@ -314,6 +315,21 @@ struct Connection {
     t0: Option<f64>,
 }
 
+/// Why [`Connection::open`] failed: reaching the server, or setting up the output locally.
+#[derive(Debug)]
+enum OpenError {
+    Network(MediaError),
+    Setup(MediaError),
+}
+
+impl std::fmt::Display for OpenError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            OpenError::Network(e) | OpenError::Setup(e) => e.fmt(f),
+        }
+    }
+}
+
 impl Connection {
     fn open(
         url: &str,
@@ -321,11 +337,13 @@ impl Connection {
         bearer: &str,
         specs: &[StreamSpec],
         abort: Arc<Abort>,
-    ) -> Result<Self, MediaError> {
+    ) -> Result<Self, OpenError> {
+        let setup = OpenError::Setup;
+        let network = |e: ffmpeg::Error| OpenError::Network(e.into());
         crate::init();
-        let c_url = CString::new(url).map_err(|_| MediaError::Io("invalid URL".into()))?;
-        let c_format =
-            CString::new(protocol.format_name()).map_err(|_| MediaError::Io("format".into()))?;
+        let c_url = CString::new(url).map_err(|_| setup(MediaError::Io("invalid URL".into())))?;
+        let c_format = CString::new(protocol.format_name())
+            .map_err(|_| setup(MediaError::Io("format".into())))?;
         // SAFETY: plain FFmpeg C API use; the context is wrapped (and so freed) right after
         // allocation, and the interrupt opaque outlives it (see `Connection` field order).
         let mut output = unsafe {
@@ -337,7 +355,7 @@ impl Connection {
                 c_url.as_ptr(),
             );
             if r < 0 || ctx.is_null() {
-                return Err(ffmpeg::Error::from(r).into());
+                return Err(setup(ffmpeg::Error::from(r).into()));
             }
             (*ctx).interrupt_callback = ffmpeg::ffi::AVIOInterruptCB {
                 callback: Some(interrupt),
@@ -358,13 +376,15 @@ impl Connection {
                 );
                 drop(Dictionary::own(raw));
                 if r < 0 {
-                    return Err(ffmpeg::Error::from(r).into());
+                    return Err(network(ffmpeg::Error::from(r)));
                 }
             }
             output
         };
         for spec in specs {
-            let mut stream = output.add_stream(ffmpeg::encoder::find(spec.parameters.id()))?;
+            let mut stream = output
+                .add_stream(ffmpeg::encoder::find(spec.parameters.id()))
+                .map_err(|e| setup(e.into()))?;
             stream.set_parameters(spec.parameters.clone());
             stream.set_time_base(spec.time_base);
             // SAFETY: resetting the codec tag lets the muxer pick its own (as in `Muxer`).
@@ -378,7 +398,8 @@ impl Connection {
             Protocol::Whip if !bearer.is_empty() => options.set("authorization", bearer),
             _ => {}
         }
-        output.write_header_with(options)?;
+        // WHIP, SRT and RIST do their handshake here.
+        output.write_header_with(options).map_err(network)?;
         Ok(Self {
             output,
             _abort: abort,
@@ -468,6 +489,72 @@ impl NetTarget {
     }
 }
 
+/// Tries before a destination that hasn't been live gives up.
+pub const FIRST_TRIES: u32 = 3;
+/// A connection counts as live once it has run this long without an error.
+const STABLE_AFTER: Duration = Duration::from_secs(10);
+
+/// What the sender does after a try ends badly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Next {
+    Retry,
+    GiveUp,
+}
+
+/// The retry policy: a few quick tries before the destination has been live, the configured
+/// back-off after. The attempt count resets only when a connection proves stable, so a server
+/// that accepts and then drops every connection still runs out of attempts.
+#[derive(Debug)]
+struct Retries {
+    reconnect: bool,
+    max: u32,
+    /// A connection has run for [`STABLE_AFTER`].
+    was_live: bool,
+    /// Failed tries since the last stable connection.
+    attempt: u32,
+}
+
+impl Retries {
+    fn new(settings: &StreamSettings) -> Self {
+        Self {
+            reconnect: settings.reconnect,
+            max: settings.max_retries,
+            was_live: false,
+            attempt: 0,
+        }
+    }
+
+    /// The state to show while connecting or waiting to retry.
+    fn state(&self) -> StreamState {
+        if self.was_live && self.attempt > 0 {
+            StreamState::Reconnecting
+        } else {
+            StreamState::Connecting
+        }
+    }
+
+    fn stable(&mut self) {
+        self.was_live = true;
+        self.attempt = 0;
+    }
+
+    /// A try failed; `refused` when the server closed the stream while connecting, which the
+    /// same key will get again.
+    fn failed(&mut self, refused: bool) -> Next {
+        let give_up = !self.reconnect
+            || if self.was_live {
+                self.attempt >= self.max
+            } else {
+                refused || self.attempt + 1 >= FIRST_TRIES
+            };
+        if give_up {
+            return Next::GiveUp;
+        }
+        self.attempt += 1;
+        Next::Retry
+    }
+}
+
 fn send_loop(
     settings: StreamSettings,
     specs: Vec<StreamSpec>,
@@ -485,38 +572,43 @@ fn send_loop(
         String::new()
     };
     let net = &stats.network;
-    let mut attempt = 0u32;
+    let mut retries = Retries::new(&settings);
     let fail = |message: String| {
         tracing::error!(url = %shown, %message, "stream failed");
         stats.set_error(message);
     };
+    // Why a connect failed, in words; slow (a lookup and a probe), so only when it decides
+    // something.
+    let explain = || failure::classify_unless(&url, protocol, || stop.is_set());
     loop {
         if stop.is_set() {
             break;
         }
-        net.set_state(if attempt == 0 {
-            StreamState::Connecting
-        } else {
-            StreamState::Reconnecting
-        });
+        net.set_state(retries.state());
         let abort = Arc::new(Abort {
             stop: stop.clone(),
             since: Mutex::new(None),
         });
-        match Connection::open(&url, protocol, &bearer, &specs, abort) {
+        // The plain reason for this try's failure, and whether the server refused the stream.
+        let (reason, refused) = match Connection::open(&url, protocol, &bearer, &specs, abort) {
             Ok(mut conn) => {
                 tracing::info!(url = %shown, protocol = protocol.label(), "stream connected");
-                if attempt > 0 {
+                if retries.attempt > 0 {
                     net.reconnects.fetch_add(1, Ordering::Relaxed);
                 }
-                attempt = 0;
-                net.attempt.store(0, Ordering::Relaxed);
+                let connected = Instant::now();
+                let mut stable = false;
                 queue.set_connected(true);
                 force_key.store(true, Ordering::Release);
                 net.set_state(StreamState::Live);
                 let error = loop {
                     if stop.is_set() && queue.is_closed_and_empty() {
                         break None;
+                    }
+                    if !stable && connected.elapsed() >= STABLE_AFTER {
+                        stable = true;
+                        retries.stable();
+                        net.attempt.store(0, Ordering::Relaxed);
                     }
                     net.queue_ms
                         .store((queue.delay() * 1000.0) as u64, Ordering::Relaxed);
@@ -533,39 +625,62 @@ fn send_loop(
                     }
                 };
                 queue.set_connected(false);
-                match error {
-                    None => {
-                        conn.finish();
-                        break;
-                    }
-                    Some(e) => {
-                        drop(conn);
-                        if stop.is_set() {
-                            break;
-                        }
-                        tracing::warn!(url = %shown, error = %e, "stream disconnected");
-                    }
+                let Some(e) = error else {
+                    conn.finish();
+                    break;
+                };
+                drop(conn);
+                if stop.is_set() {
+                    break;
                 }
+                tracing::warn!(url = %shown, error = %e, stable, "stream disconnected");
+                let reason = if stable {
+                    format!("Lost the connection to {shown}: {e}")
+                } else {
+                    Failure::ClosedEarly.message().to_owned()
+                };
+                (reason, false)
             }
             Err(e) => {
                 if stop.is_set() {
                     break;
                 }
-                tracing::warn!(url = %shown, error = %e, attempt, "stream connect failed");
-                if !settings.reconnect || attempt >= settings.max_retries {
-                    fail(if attempt == 0 {
-                        format!("Couldn't connect to {shown}: {e}")
-                    } else {
-                        format!("Gave up reconnecting to {shown} after {attempt} attempts: {e}")
-                    });
-                    break;
+                tracing::warn!(url = %shown, error = %e, attempt = retries.attempt, "stream connect failed");
+                match e {
+                    OpenError::Setup(e) => {
+                        (format!("Couldn't start the stream to {shown}: {e}"), false)
+                    }
+                    OpenError::Network(e) => {
+                        let decisive = !retries.was_live
+                            || !retries.reconnect
+                            || retries.attempt >= retries.max;
+                        let failure = if decisive { explain() } else { None };
+                        if stop.is_set() {
+                            break;
+                        }
+                        let reason = match failure {
+                            Some(f) => f.message().to_owned(),
+                            None => format!("Couldn't connect to {shown}: {e}"),
+                        };
+                        (reason, failure == Some(Failure::Refused))
+                    }
                 }
             }
+        };
+        if retries.failed(refused) == Next::GiveUp {
+            fail(if retries.was_live && retries.attempt > 0 {
+                format!(
+                    "Gave up reconnecting after {} attempts. {reason}",
+                    retries.attempt
+                )
+            } else {
+                reason
+            });
+            break;
         }
-        attempt += 1;
-        net.attempt.store(attempt, Ordering::Relaxed);
-        net.set_state(StreamState::Reconnecting);
-        let until = Instant::now() + settings.retry_delay(attempt);
+        net.attempt.store(retries.attempt, Ordering::Relaxed);
+        net.set_state(retries.state());
+        let until = Instant::now() + settings.retry_delay(retries.attempt);
         while Instant::now() < until && !stop.is_set() {
             std::thread::sleep(Duration::from_millis(50));
         }
@@ -581,6 +696,73 @@ fn send_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn retries(max: u32) -> Retries {
+        Retries::new(&StreamSettings {
+            max_retries: max,
+            ..StreamSettings::default()
+        })
+    }
+
+    #[test]
+    fn first_connection_gives_up_after_three_tries() {
+        let mut r = retries(25);
+        assert_eq!(r.state(), StreamState::Connecting);
+        assert_eq!(r.failed(false), Next::Retry);
+        assert_eq!(r.failed(false), Next::Retry);
+        assert_eq!(
+            r.state(),
+            StreamState::Connecting,
+            "never Reconnecting before live"
+        );
+        assert_eq!(r.attempt + 1, FIRST_TRIES);
+        assert_eq!(r.failed(false), Next::GiveUp);
+    }
+
+    #[test]
+    fn refused_first_connection_gives_up_at_once() {
+        assert_eq!(retries(25).failed(true), Next::GiveUp);
+    }
+
+    #[test]
+    fn live_stream_reconnects_up_to_the_limit() {
+        let mut r = retries(2);
+        r.stable();
+        // A refusal after being live is retried: the platform may come back.
+        assert_eq!(r.failed(true), Next::Retry);
+        assert_eq!(r.state(), StreamState::Reconnecting);
+        assert_eq!(r.failed(false), Next::Retry);
+        assert_eq!(r.failed(false), Next::GiveUp);
+    }
+
+    #[test]
+    fn early_drops_count_until_a_connection_is_stable() {
+        let mut r = retries(3);
+        r.stable();
+        // Connect, drop within 10 s, again and again: the count keeps rising.
+        for _ in 0..3 {
+            assert_eq!(r.failed(false), Next::Retry);
+        }
+        assert_eq!(r.failed(false), Next::GiveUp);
+        // A stable connection starts the count over.
+        let mut r = retries(3);
+        r.stable();
+        r.failed(false);
+        r.failed(false);
+        r.stable();
+        assert_eq!(r.attempt, 0);
+    }
+
+    #[test]
+    fn reconnect_off_gives_up_on_the_first_failure() {
+        let mut r = Retries::new(&StreamSettings {
+            reconnect: false,
+            ..StreamSettings::default()
+        });
+        assert_eq!(r.failed(false), Next::GiveUp);
+        r.stable();
+        assert_eq!(r.failed(false), Next::GiveUp);
+    }
 
     fn queue() -> SendQueue<u32> {
         let q = SendQueue::new(Duration::from_millis(500));

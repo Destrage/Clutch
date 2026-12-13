@@ -269,16 +269,24 @@ fn reconnects_when_the_server_appears_later() {
     let port = free_tcp_port();
 
     let stream = MultiStream::start(&engine, &[dest("Late", rtmp(port))]).unwrap();
-    // A refused connect to localhost takes ~5 s on Windows (SYN retries).
+    // A refused connect to localhost takes ~5 s on Windows (SYN retries). Before the first
+    // connection the destination stays Connecting and counts its tries (it has 3).
+    let tries = || {
+        stream.destinations()[0]
+            .stats
+            .network
+            .attempt
+            .load(std::sync::atomic::Ordering::Relaxed)
+    };
     assert!(
-        wait_for(
-            &stream,
-            0,
-            StreamState::Reconnecting,
-            Duration::from_secs(15)
-        ),
+        wait_until(Duration::from_secs(20), || tries() >= 1),
         "nothing listens yet: {:?}",
         stream.destinations()[0].state()
+    );
+    assert_eq!(
+        stream.destinations()[0].state(),
+        StreamState::Connecting,
+        "not Reconnecting before it was live"
     );
     // Start the server on the same port the destination keeps retrying.
     let out = dir.join("received.flv");
@@ -296,6 +304,54 @@ fn reconnects_when_the_server_appears_later() {
     let p = probe(&out);
     assert!(p.starts_with_key, "the new connection starts at a keyframe");
     assert!(p.stream_durations[0] > 1.0, "{:?}", p.stream_durations);
+}
+
+#[test]
+fn a_refused_stream_fails_at_once_with_the_key_message() {
+    let engine = engine();
+    // Accepts each connection and closes it, as Twitch, YouTube and Kick do with a wrong key.
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = server.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for conn in server.incoming() {
+            drop(conn);
+        }
+    });
+    let t = Instant::now();
+    let stream = MultiStream::start(&engine, &[dest("Refused", rtmp(port))]).unwrap();
+    assert!(
+        wait_for(&stream, 0, StreamState::Stopped, Duration::from_secs(15)),
+        "state {:?}",
+        stream.destinations()[0].state()
+    );
+    let error = stream.destinations()[0].error().unwrap_or_default();
+    assert!(error.contains("refused the stream"), "{error}");
+    assert!(!error.contains("FFmpeg"), "no raw error: {error}");
+    assert!(
+        t.elapsed() < Duration::from_secs(10),
+        "took {:?}",
+        t.elapsed()
+    );
+    stream.stop(&engine).unwrap();
+}
+
+#[test]
+fn an_unknown_server_says_so() {
+    let engine = engine();
+    let settings = StreamSettings {
+        server: "rtmp://clutch-test.invalid/live".into(),
+        ..rtmp(1935)
+    };
+    let stream = MultiStream::start(&engine, &[dest("Nowhere", settings)]).unwrap();
+    assert!(wait_for(
+        &stream,
+        0,
+        StreamState::Stopped,
+        Duration::from_secs(30)
+    ));
+    let error = stream.destinations()[0].error().unwrap_or_default();
+    assert!(error.contains("Couldn't find the server"), "{error}");
+    stream.stop(&engine).unwrap();
 }
 
 #[test]
