@@ -1343,7 +1343,10 @@ pub fn call(studio: &mut dyn Studio, name: &str, args: &Value, allow_outputs: bo
             studio.output_action(&output, action).and_then(ok)
         }
         "stop_streaming" => set_output(studio, Output::Stream, false, "The stream"),
-        "list_variables" => Ok(crate::variables::list(&engine(studio)?.snapshot())),
+        "list_variables" => Ok(crate::variables::list(
+            &engine(studio)?.snapshot(),
+            &studio.channel_variables(),
+        )),
         "set_variable" => crate::variables::set(
             studio,
             arg_str(args, "name")?,

@@ -345,6 +345,11 @@ impl Command {
         value: &serde_json::Value,
     ) -> Result<Command, String> {
         let name = name.trim();
+        if estream_project::variables::is_channel(name) {
+            return Err(format!(
+                "“{name}” is a channel variable: Clutch keeps it up to date, so it can't be set"
+            ));
+        }
         let var = estream_project::variables::named(&project.variables, name)
             .ok_or_else(|| format!("there's no variable “{name}”"))?;
         let kind = var.kind();

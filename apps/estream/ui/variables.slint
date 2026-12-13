@@ -190,7 +190,7 @@ export component VariablesPanel inherits Rectangle {
                             }
                         }
                         Text {
-                            text: v.builtin ? "Built in" : root.kinds[v.kind] + (v.uses == 1 ? " · 1 use" : v.uses > 1 ? " · " + v.uses + " uses" : "");
+                            text: v.builtin ? (v.note != "" ? v.note : "Built in") : root.kinds[v.kind] + (v.uses == 1 ? " · 1 use" : v.uses > 1 ? " · " + v.uses + " uses" : "");
                             color: Theme.text-faint;
                             font-size: Theme.font-xs;
                             overflow: elide;

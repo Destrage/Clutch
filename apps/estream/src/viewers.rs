@@ -155,20 +155,35 @@ fn fetch_all(accounts: &Accounts, targets: &[Target]) -> Found {
 
 /// Kick's current viewer count for a channel (`None` when offline or unreachable).
 fn kick(channel: &str) -> Option<u64> {
+    kick_count(&kick_channel(channel)?)
+}
+
+/// A Kick channel's follower count (`None` when unreachable).
+pub fn kick_followers(channel: &str) -> Option<u64> {
+    kick_follower_count(&kick_channel(channel)?)
+}
+
+/// The public data of Kick channel `channel` (a name or link).
+fn kick_channel(channel: &str) -> Option<serde_json::Value> {
     let slug = crate::chat::kick_slug(channel)?;
     let url = format!("https://kick.com/api/v2/channels/{slug}");
     let mut response = ureq::get(&url)
         .header("Accept", "application/json")
         .header("User-Agent", concat!("Clutch/", env!("CARGO_PKG_VERSION")))
         .call()
-        .map_err(|e| tracing::debug!(error = %e, "Kick viewer count"))
+        .map_err(|e| tracing::debug!(error = %e, "Kick channel"))
         .ok()?;
-    let body: serde_json::Value = response.body_mut().read_json().ok()?;
-    kick_count(&body)
+    response.body_mut().read_json().ok()
 }
 
 fn kick_count(body: &serde_json::Value) -> Option<u64> {
     body.get("livestream")?.get("viewer_count")?.as_u64()
+}
+
+fn kick_follower_count(body: &serde_json::Value) -> Option<u64> {
+    body.get("followers_count")
+        .or_else(|| body.get("followersCount"))?
+        .as_u64()
 }
 
 #[cfg(test)]
@@ -181,5 +196,8 @@ mod tests {
         assert_eq!(kick_count(&live), Some(812));
         let offline = serde_json::json!({ "slug": "x", "livestream": null });
         assert_eq!(kick_count(&offline), None);
+        let followed = serde_json::json!({ "slug": "x", "followers_count": 4021 });
+        assert_eq!(kick_follower_count(&followed), Some(4021));
+        assert_eq!(kick_follower_count(&offline), None);
     }
 }

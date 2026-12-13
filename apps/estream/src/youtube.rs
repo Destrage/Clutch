@@ -709,6 +709,20 @@ impl Session {
         Ok(broadcasts_of(&broadcasts, &videos, &streams))
     }
 
+    /// The connected channel's subscriber count, as YouTube rounds it (`None` when hidden).
+    pub fn subscribers(&self) -> Option<u64> {
+        subscriber_count(&self.api("channels?part=statistics&mine=true")?)
+    }
+
+    /// The like count of video `id` (the live broadcast).
+    pub fn likes(&self, id: &str) -> Option<u64> {
+        let body = self.api(&format!("videos?part=statistics&id={id}"))?;
+        body["items"][0]["statistics"]["likeCount"]
+            .as_str()?
+            .parse()
+            .ok()
+    }
+
     /// The details of the channel's last broadcast (for a new one), or YouTube's own defaults.
     pub fn last_details(&self) -> BroadcastDetails {
         let last = self
@@ -950,6 +964,15 @@ fn categories_of(list: &Value) -> Vec<(String, String)> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// The subscriber count in a `channels?part=statistics` reply (`None` when the channel hides it).
+fn subscriber_count(body: &Value) -> Option<u64> {
+    let stats = &body["items"][0]["statistics"];
+    if stats["hiddenSubscriberCount"].as_bool() == Some(true) {
+        return None;
+    }
+    stats["subscriberCount"].as_str()?.parse().ok()
 }
 
 /// Why YouTube refused a thumbnail, and what to do about it.
@@ -1312,6 +1335,17 @@ mod tests {
             body["contentDetails"]["monitorStream"]["enableMonitorStream"],
             false
         );
+    }
+
+    #[test]
+    fn the_subscriber_count_unless_hidden() {
+        let reply = |hidden: bool| {
+            serde_json::json!({ "items": [{ "statistics": {
+                "subscriberCount": "1230", "hiddenSubscriberCount": hidden } }] })
+        };
+        assert_eq!(subscriber_count(&reply(false)), Some(1230));
+        assert_eq!(subscriber_count(&reply(true)), None);
+        assert_eq!(subscriber_count(&serde_json::json!({ "items": [] })), None);
     }
 
     #[test]

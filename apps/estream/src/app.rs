@@ -44,6 +44,8 @@ mod soundboard_ui;
 
 pub type Shared = Rc<RefCell<App>>;
 
+/// The platforms a Stream event trigger can be limited to, after "Any platform".
+const STREAM_PLATFORMS: [&str; 3] = ["youtube", "twitch", "kick"];
 const BLEND_MODES: [BlendMode; 4] = BlendMode::ALL;
 const SIZE_MODES: [BoundsMode; 4] = [
     BoundsMode::None,
@@ -342,6 +344,8 @@ pub struct App {
     yt_start: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
     /// Viewer counts while live.
     viewers: crate::viewers::ViewerCounts,
+    /// The channel variables (counts, latest supporters, this stream's totals).
+    channel: crate::channel::Channel,
     /// The connected Twitch account, shared with the viewer counts (which renew its token).
     twitch: crate::twitch::Session,
     /// A Twitch sign-in in progress, and the code whose page was opened.
@@ -1452,6 +1456,11 @@ impl App {
             chat_shown: None,
             chat_reply_to: Vec::new(),
             chat_sending: None,
+            channel: crate::channel::Channel::start(crate::channel::Accounts {
+                twitch: twitch.clone(),
+                youtube: youtube.clone(),
+                kick: kick.clone(),
+            }),
             kick,
             kick_connect: None,
             stream_fill: Vec::new(),
@@ -1973,11 +1982,20 @@ impl App {
                 .as_ref()
                 .map(|s| (now - s.elapsed().as_millis() as i64) / 1000 * 1000),
             time: chrono::Local::now().format("%-I:%M %p").to_string(),
+            channel: self.channel.values().clone(),
         });
-        // Every variable, for pages: the setup's own, then the built-in title and category.
+        // Every variable, for pages: the setup's own, the built-in title and category, and the
+        // channel's (counts as numbers).
         let mut vars = estream_project::variables::to_page(&snapshot.variables);
         vars.insert("title".into(), title.into());
         vars.insert("category".into(), category.into());
+        for (name, value) in self.channel.values() {
+            let value = match value.parse::<f64>() {
+                Ok(n) if !value.is_empty() => serde_json::json!(n),
+                _ => serde_json::json!(value),
+            };
+            vars.insert(name.clone(), value);
+        }
         server.set_variables(&serde_json::Value::Object(vars));
         // Browser sources: where they're on air (pages are told, and slow down off air), and
         // the field values of local pages that list fields.
@@ -2238,6 +2256,18 @@ impl App {
             .unwrap_or_default()
     }
 
+    /// Starts the macros waiting for these channel variables to change.
+    fn channel_changed(&mut self, names: &[&str]) {
+        if names.is_empty() {
+            return;
+        }
+        if let Some(runner) = &mut self.runner {
+            for name in names {
+                runner.variable_changed(name, Instant::now());
+            }
+        }
+    }
+
     /// The combined chat: adds new messages to the list, and updates the reader states and the
     /// "Send to" choices when they change.
     fn tick_live_chat(&mut self, w: &AppWindow) {
@@ -2251,6 +2281,14 @@ impl App {
             .find_map(|m| m.event.as_ref().map(|e| e.kind))
             .filter(|_| self.settings.chat_chime);
         for m in new {
+            if let Some(event) = &m.event {
+                // Channel variables first, so a macro this event starts reads its event.*.
+                let changed = self.channel.event(event, m.platform);
+                self.channel_changed(&changed);
+                if let Some(runner) = &mut self.runner {
+                    runner.stream_event(event.kind, m.platform.key(), event.amount, Instant::now());
+                }
+            }
             if let Some(server) = &self.overlay {
                 if let Some(event) = &m.event {
                     let msg = crate::overlay::alerts::alert_message(event, m.platform, false);
@@ -2463,6 +2501,7 @@ impl App {
                 self.settings.twitch = Some(account);
                 self.settings.save(&self.paths.settings());
                 self.viewers.refresh();
+                self.channel.refresh();
                 // The chat tab picks up the login made in the dialog.
                 self.chat.reload_service(Service::Twitch);
                 self.refresh_settings_form();
@@ -2562,6 +2601,7 @@ impl App {
                 self.settings.youtube = Some(account);
                 self.settings.save(&self.paths.settings());
                 self.viewers.refresh();
+                self.channel.refresh();
                 self.refresh_settings_form();
                 self.fill_empty_keys(Service::YouTube);
             }
@@ -2996,6 +3036,7 @@ impl App {
                     }
                 }
                 self.kick.set(Some(account.clone()));
+                self.channel.refresh();
                 self.settings.kick = Some(account);
                 self.settings.save(&self.paths.settings());
                 self.refresh_settings_form();
@@ -4207,8 +4248,13 @@ impl App {
         let mut changed = false;
         if w.get_chat_visible() {
             self.tick_chat();
-        } else if self.has_overlays {
-            // Overlays need the chat (events, lines) even while no chat panel is on screen.
+        } else if self.has_overlays
+            || self.settings.twitch.is_some()
+            || self.settings.youtube.is_some()
+            || self.settings.kick.is_some()
+        {
+            // Overlays, channel variables and Stream event macros need the chat (events,
+            // lines) even while no chat panel is on screen.
             self.refresh_chat_tabs();
             self.tick_live_chat(&w);
         }
@@ -5258,6 +5304,7 @@ impl App {
                     shared: v.shared,
                     uses: crate::variables_ui::uses(&snapshot, v.id) as i32,
                     builtin: false,
+                    note: SharedString::new(),
                 }
             })
             .collect();
@@ -5278,6 +5325,17 @@ impl App {
                 name: name.into(),
                 text: value.into(),
                 builtin: true,
+                ..Default::default()
+            });
+        }
+        // The channel variables Clutch knows so far, with when each changed.
+        for (name, value) in self.channel.values() {
+            let at = self.channel.updated(name);
+            rows.push(VarRow {
+                name: name.as_str().into(),
+                text: value.as_str().into(),
+                builtin: true,
+                note: format!("Channel · {at}").into(),
                 ..Default::default()
             });
         }
@@ -10093,15 +10151,33 @@ impl App {
             .collect();
         self.viewers.set_targets(targets);
         let mut total = None;
-        for row in &mut rows {
+        // Per platform, for the channel variables; and the YouTube live video, for its likes.
+        let (mut by_platform, mut video) = ([None::<u64>; 3], None);
+        for (d, row) in self.settings.destinations.iter().zip(rows.iter_mut()) {
             if row.state == 2
                 && let Some(n) = self.viewers.get(row.name.as_str())
             {
                 row.viewers = n.min(i32::MAX as u64) as i32;
                 *total.get_or_insert(0u64) += n;
+                let at = match d.stream.service {
+                    Service::YouTube => Some(0),
+                    Service::Twitch => Some(1),
+                    Service::Kick => Some(2),
+                    _ => None,
+                };
+                if let Some(at) = at {
+                    *by_platform[at].get_or_insert(0) += n;
+                }
+            }
+            if row.state == 2 && d.stream.service == Service::YouTube && video.is_none() {
+                video = self.viewers.video(row.name.as_str());
             }
         }
         w.set_viewers_total(total.map_or(-1, |n| n.min(i32::MAX as u64) as i32));
+        let [youtube, twitch, kick] = by_platform;
+        let mut changed = self.channel.set_viewers(youtube, twitch, kick);
+        changed.extend(self.channel.tick(self.stream.is_some(), video));
+        self.channel_changed(&changed);
         let active: Vec<LiveRow> = rows.iter().filter(|r| r.state != 0).cloned().collect();
         sync_model(&self.live_active_model, active);
         // The live panel's footer button: Go Live on every ticked destination, or while live,
@@ -12667,6 +12743,24 @@ impl App {
                                 row.kind = "variable".into();
                                 row.text = key.as_str().into();
                             }
+                            Trigger::StreamEvent {
+                                kind,
+                                platform,
+                                min_amount,
+                            } => {
+                                row.kind = "stream".into();
+                                row.index = estream_project::StreamEventKind::ALL
+                                    .iter()
+                                    .position(|k| k == kind)
+                                    .map_or(0, |i| i as i32);
+                                row.game = platform.as_deref().map_or(0, |p| {
+                                    STREAM_PLATFORMS
+                                        .iter()
+                                        .position(|k| *k == p)
+                                        .map_or(0, |i| i as i32 + 1)
+                                });
+                                row.number = min_amount.unwrap_or(0.0) as f32;
+                            }
                         }
                         row
                     })
@@ -12866,6 +12960,11 @@ impl App {
                             .iter()
                             .map(|s| (*s).to_owned()),
                     )
+                    .chain(
+                        estream_project::variables::CHANNEL
+                            .iter()
+                            .map(|s| (*s).to_owned()),
+                    )
                     .collect(),
             ),
             test_names: strings(
@@ -12902,6 +13001,13 @@ impl App {
                     .collect(),
             ),
             game_names: strings(&m.games, games.clone()),
+            stream_event_names: strings(
+                &m.stream_events,
+                estream_project::StreamEventKind::ALL
+                    .iter()
+                    .map(|k| k.label().to_owned())
+                    .collect(),
+            ),
             pad_names: strings(
                 &m.pads,
                 pickers.pads.iter().map(|(_, n)| n.clone()).collect(),
@@ -13052,6 +13158,11 @@ impl App {
                             key: "start".into(),
                         },
                         7 => Trigger::VariableChanged { key: "game".into() },
+                        8 => Trigger::StreamEvent {
+                            kind: estream_project::StreamEventKind::Follow,
+                            platform: None,
+                            min_amount: None,
+                        },
                         _ => Trigger::Output {
                             output: OutputKind::Stream,
                             started: true,
@@ -13104,6 +13215,28 @@ impl App {
                     estream_project::GameEventKind::ALL.get(n),
                 ) {
                     *event = *kind;
+                }
+            }),
+            "trigger-stream-kind" => self.change_macro(|m, _| {
+                if let (Some(Trigger::StreamEvent { kind, .. }), Some(k)) = (
+                    m.triggers.get_mut(i),
+                    estream_project::StreamEventKind::ALL.get(n),
+                ) {
+                    *kind = *k;
+                }
+            }),
+            "trigger-stream-platform" => self.change_macro(|m, _| {
+                // 0 is "Any platform".
+                if let Some(Trigger::StreamEvent { platform, .. }) = m.triggers.get_mut(i) {
+                    *platform = n
+                        .checked_sub(1)
+                        .and_then(|k| STREAM_PLATFORMS.get(k))
+                        .map(|p| (*p).to_owned());
+                }
+            }),
+            "trigger-stream-min" => self.change_macro(|m, _| {
+                if let Some(Trigger::StreamEvent { min_amount, .. }) = m.triggers.get_mut(i) {
+                    *min_amount = (value > 0.0).then_some(f64::from(value));
                 }
             }),
             "trigger-game" => {
@@ -16035,6 +16168,9 @@ impl estream_automation::Host for App {
     }
 
     fn built_in_variable(&self, key: &str) -> Option<String> {
+        if estream_project::variables::is_channel(key) {
+            return Some(self.channel.get(key.trim()).unwrap_or_default().to_owned());
+        }
         // As text sources show them (the overlay tick keeps these current).
         estream_project::variables::BUILT_IN
             .contains(&key)
@@ -16070,6 +16206,16 @@ fn local_ip() -> Option<String> {
 impl estream_api::Studio for App {
     fn engine(&self) -> Option<&Engine> {
         self.engine.as_ref()
+    }
+
+    fn channel_variables(&self) -> Vec<(String, String)> {
+        estream_project::variables::CHANNEL
+            .iter()
+            .map(|name| {
+                let value = self.channel.get(name).unwrap_or_default();
+                ((*name).to_owned(), value.to_owned())
+            })
+            .collect()
     }
 
     fn going_live(&self) -> Option<String> {
@@ -16794,6 +16940,7 @@ struct AutoModels {
     actions: Rc<VecModel<SharedString>>,
     events: Rc<VecModel<SharedString>>,
     games: Rc<VecModel<SharedString>>,
+    stream_events: Rc<VecModel<SharedString>>,
     pads: Rc<VecModel<SharedString>>,
     tests: Rc<VecModel<SharedString>>,
     vars: Rc<VecModel<SharedString>>,

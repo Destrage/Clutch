@@ -13,8 +13,9 @@ fn now_ms() -> i64 {
 }
 
 /// The open setup's variables: name, type, value as pages get it and as text shows it;
-/// countdowns with their time left and whether they run; choices with their options.
-pub fn list(p: &Project) -> Value {
+/// countdowns with their time left and whether they run; choices with their options. Then the
+/// read-only channel variables (`channel`: name, value) Clutch keeps itself.
+pub fn list(p: &Project, channel: &[(String, String)]) -> Value {
     let now = now_ms();
     let vars: Vec<Value> = p
         .variables
@@ -37,10 +38,23 @@ pub fn list(p: &Project) -> Value {
             out
         })
         .collect();
+    let channel: serde_json::Map<String, Value> = channel
+        .iter()
+        .map(|(name, value)| (name.clone(), json!(value)))
+        .collect();
     json!({
         "variables": vars,
         "built_in": variables::BUILT_IN,
+        "channel": channel,
+        "channel_note": "Channel variables are read-only: Clutch keeps them up to date from the \
+            connected accounts and stream events. Use them as {name} in text, in pages and in \
+            macro conditions.",
     })
+}
+
+/// The refusal for setting a channel variable.
+fn channel_refusal(name: &str) -> String {
+    format!("“{name}” is a channel variable: Clutch keeps it up to date, so it can't be set")
 }
 
 fn execute(studio: &dyn Studio, command: Command) -> Result<(), String> {
@@ -54,6 +68,9 @@ fn execute(studio: &dyn Studio, command: Command) -> Result<(), String> {
 
 /// Sets variable `name` to `value`, read as the variable's type.
 pub fn set(studio: &dyn Studio, name: &str, value: &Value) -> Result<String, String> {
+    if variables::is_channel(name) {
+        return Err(channel_refusal(name.trim()));
+    }
     let p = studio.engine().ok_or("no setup is open")?.snapshot();
     if variables::named(&p.variables, name.trim()).is_some_and(|v| v.kind() == VarKind::Countdown) {
         return Err(format!(
@@ -79,6 +96,9 @@ pub fn set_many(studio: &dyn Studio, values: &Value) -> Result<String, String> {
         .filter(|o| !o.is_empty())
         .ok_or("give the values as an object, e.g. { \"game\": \"Apex\" }")?;
     let p = studio.engine().ok_or("no setup is open")?.snapshot();
+    if let Some(name) = values.keys().find(|n| variables::is_channel(n)) {
+        return Err(channel_refusal(name.trim()));
+    }
     let mut set = Vec::new();
     for (name, value) in values {
         match Command::set_variable(&p, name, value)? {

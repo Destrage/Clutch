@@ -414,8 +414,10 @@ export struct VarRow {
     shared: bool,
     /// How many source settings are bound to it.
     uses: int,
-    /// Built in (uptime, time, title, category): read-only.
+    /// Built in (uptime, time, title, category) or a channel variable: read-only.
     builtin: bool,
+    /// Under a read-only one's name instead of "Built in" (a channel variable: when it changed).
+    note: string,
 }
 
 /// A Discord webhook in Settings → Stream → Sharing.
@@ -712,6 +714,8 @@ export struct AutomationForm {
     /// Game event kinds, and game names ("Any game" first).
     event-names: [string],
     game-names: [string],
+    /// Stream event kinds (follow, sub, raid…).
+    stream-event-names: [string],
     /// Trigger whose hotkey is being recorded (-1 = none).
     recording: int,
     error: string,

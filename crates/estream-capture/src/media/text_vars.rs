@@ -1,6 +1,6 @@
 //! Placeholders in text sources: `{game}` and any other stream variable by name, `{start}` (or
-//! `{countdown:start}`) as a countdown's time left, and the built-in `{uptime}`, `{time}`,
-//! `{title}` and `{category}`. `{{` and `}}` write a
+//! `{countdown:start}`) as a countdown's time left, the built-in `{uptime}`, `{time}`,
+//! `{title}` and `{category}`, and channel values such as `{latest.follower}`. `{{` and `}}` write a
 //! brace. Unknown names stay as typed, so a typo shows.
 //!
 //! The app keeps the values current with [`set`]; text sources read them when they redraw.
@@ -22,6 +22,8 @@ pub struct Vars {
     pub stream_started_ms: Option<i64>,
     /// The clock as the user reads it (e.g. "9:05 PM").
     pub time: String,
+    /// The channel variables (`followers.twitch`, `latest.follower`…) by name.
+    pub channel: std::collections::BTreeMap<String, String>,
 }
 
 static VARS: RwLock<Option<Vars>> = RwLock::new(None);
@@ -101,6 +103,7 @@ fn value(name: &str, vars: &Vars, now_ms: i64) -> Option<String> {
         "time" => Some(vars.time.clone()),
         "title" => Some(vars.title.clone()),
         "category" => Some(vars.category.clone()),
+        _ if vars.channel.contains_key(name) => vars.channel.get(name).cloned(),
         _ => {
             let key = name.strip_prefix("countdown:").unwrap_or(name).trim();
             named(&vars.variables, key).map(|v| v.value.display(now_ms))
@@ -123,6 +126,7 @@ mod tests {
             category: String::new(),
             stream_started_ms: Some(0),
             time: "9:05 PM".into(),
+            channel: [("latest.follower".to_owned(), "Destro".to_owned())].into(),
         }
     }
 
@@ -145,6 +149,10 @@ mod tests {
         assert_eq!(fill_with("a } b", &v, 0), "a } b");
         assert_eq!(fill_with("{ game }", &v, 0), "Apex");
         assert_eq!(fill_with("{title}", &v, 0), "Ranked grind");
+        assert_eq!(
+            fill_with("Thanks {latest.follower}!", &v, 0),
+            "Thanks Destro!"
+        );
     }
 
     #[test]

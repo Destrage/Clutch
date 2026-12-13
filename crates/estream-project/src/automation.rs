@@ -135,6 +135,58 @@ pub enum Trigger {
     CountdownFinished { key: String },
     /// A variable (by name) gets a new value.
     VariableChanged { key: String },
+    /// A follow, sub, raid… arrives. `platform` ("youtube", "twitch", "kick") limits it to one
+    /// platform; `min_amount` to events of at least that amount (raid viewers, bits, gifts…).
+    StreamEvent {
+        kind: StreamEventKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        platform: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min_amount: Option<f64>,
+    },
+}
+
+/// The kinds of stream event, the same on every platform.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StreamEventKind {
+    #[default]
+    Follow,
+    /// A new subscription or YouTube membership.
+    Sub,
+    /// A renewed subscription or a YouTube membership milestone.
+    Resub,
+    /// Gifted subscriptions or memberships.
+    Gift,
+    /// Twitch Bits.
+    Bits,
+    Raid,
+    /// A YouTube Super Chat or Super Sticker, or Kick's Kicks.
+    Paid,
+}
+
+impl StreamEventKind {
+    pub const ALL: [StreamEventKind; 7] = [
+        StreamEventKind::Follow,
+        StreamEventKind::Sub,
+        StreamEventKind::Resub,
+        StreamEventKind::Gift,
+        StreamEventKind::Bits,
+        StreamEventKind::Raid,
+        StreamEventKind::Paid,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            StreamEventKind::Follow => "Follow",
+            StreamEventKind::Sub => "New sub or member",
+            StreamEventKind::Resub => "Resub or milestone",
+            StreamEventKind::Gift => "Gifted subs",
+            StreamEventKind::Bits => "Bits",
+            StreamEventKind::Raid => "Raid",
+            StreamEventKind::Paid => "Super Chat, Sticker or Kicks",
+        }
+    }
 }
 
 /// The kinds of game event a trigger can wait for (see the clip integrations).
@@ -548,6 +600,31 @@ impl std::fmt::Display for Chord {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stream_event_trigger_saves_only_what_it_limits() {
+        let t = Trigger::StreamEvent {
+            kind: StreamEventKind::Raid,
+            platform: None,
+            min_amount: Some(10.0),
+        };
+        let saved = serde_json::to_value(&t).unwrap();
+        assert_eq!(
+            saved,
+            serde_json::json!({ "type": "stream_event", "kind": "raid", "min_amount": 10.0 })
+        );
+        let read: Trigger =
+            serde_json::from_value(serde_json::json!({ "type": "stream_event", "kind": "follow" }))
+                .unwrap();
+        assert_eq!(
+            read,
+            Trigger::StreamEvent {
+                kind: StreamEventKind::Follow,
+                platform: None,
+                min_amount: None,
+            }
+        );
+    }
 
     #[test]
     fn chords_round_trip_through_text() {

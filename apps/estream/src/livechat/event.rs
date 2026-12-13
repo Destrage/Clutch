@@ -1,49 +1,8 @@
 //! Stream events (follows, subs, gifts, bits, raids, paid messages) as typed values, shared by
 //! the chat panel, event sounds and the alerts overlay.
 
-use serde::{Deserialize, Serialize};
-
-/// The kinds of stream event, the same on every platform.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum StreamEventKind {
-    Follow,
-    /// A new subscription or YouTube membership.
-    Sub,
-    /// A renewed subscription or a YouTube membership milestone.
-    Resub,
-    /// Gifted subscriptions or memberships.
-    Gift,
-    /// Twitch Bits.
-    Bits,
-    Raid,
-    /// A YouTube Super Chat or Super Sticker, or Kick's Kicks.
-    Paid,
-}
-
-impl StreamEventKind {
-    pub const ALL: [StreamEventKind; 7] = [
-        StreamEventKind::Follow,
-        StreamEventKind::Sub,
-        StreamEventKind::Resub,
-        StreamEventKind::Gift,
-        StreamEventKind::Bits,
-        StreamEventKind::Raid,
-        StreamEventKind::Paid,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            StreamEventKind::Follow => "Follow",
-            StreamEventKind::Sub => "New sub or member",
-            StreamEventKind::Resub => "Resub or milestone",
-            StreamEventKind::Gift => "Gifted subs",
-            StreamEventKind::Bits => "Bits",
-            StreamEventKind::Raid => "Raid",
-            StreamEventKind::Paid => "Super Chat, Sticker or Kicks",
-        }
-    }
-}
+/// The kinds of stream event, the same on every platform (kept with the macro triggers).
+pub use estream_project::StreamEventKind;
 
 /// One stream event, as far as the platform describes it.
 #[derive(Clone, Debug, PartialEq)]
