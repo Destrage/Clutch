@@ -23,6 +23,8 @@ export struct DetailsSection {
     /// 0 loading, 1 ready, 2 couldn't load, 3 couldn't apply (see error)
     state: int,
     error: string,
+    /// YouTube: the stream key isn't one of the account's streams (Get stream key is offered).
+    key-fix: bool,
     /// YouTube: "New broadcast", then each live or upcoming broadcast.
     broadcasts: [string],
     /// YouTube: the chosen entry of `broadcasts` (0 is a new broadcast).
@@ -105,6 +107,8 @@ export component StreamDetailsDialog inherits Modal {
     callback flag(int, string, bool);
     callback choose(int, string, int);
     callback retry(int);
+    /// Get the destination's stream key from its account, then try again.
+    callback get-key(int);
     /// Open YouTube Studio where the section's vertical canvas is set.
     callback studio(int);
     callback skip(int);
@@ -281,8 +285,9 @@ export component StreamDetailsDialog inherits Modal {
                 for s[i] in root.sections: Rectangle {
                     border-radius: Theme.radius-m;
                     border-width: 1px;
-                    border-color: s.state >= 2 ? Theme.live : Theme.border;
-                    background: Theme.surface-2;
+                    border-color: s.state >= 2 ? Theme.live : Theme.border-strong;
+                    // The dialog's own shade, so the fields (one step lighter) stand out.
+                    background: Theme.surface;
                     height: body.preferred-height;
                     body := VerticalLayout {
                         padding: 14px;
@@ -309,6 +314,12 @@ export component StreamDetailsDialog inherits Modal {
                         if s.state >= 2: HorizontalLayout {
                             spacing: 8px;
                             alignment: start;
+                            if s.key-fix: Button {
+                                text: "Get stream key and try again";
+                                kind: "primary";
+                                tooltip: "Fill in this destination's stream key from your YouTube account, then try again";
+                                clicked => { root.get-key(i); }
+                            }
                             Button { text: "Try again"; kind: "ghost"; clicked => { root.retry(i); } }
                             if !root.live && !root.saving: Button { text: "Go live without " + (s.kind == "youtube" ? "YouTube" : s.kind == "twitch" ? "Twitch" : "Kick"); kind: "ghost"; clicked => { root.skip(i); } }
                         }
@@ -353,9 +364,10 @@ export component StreamDetailsDialog inherits Modal {
                             }
                             DetailField {
                                 label: "Title";
-                                TextField {
+                                // Wraps, so a long title can be read whole.
+                                TextArea {
                                     label: "Title";
-                                    placeholder: "What viewers see as the stream's name";
+                                    base-height: 34px * Theme.grow;
                                     text: s.title;
                                     edited(t) => { root.text(i, "title", t); }
                                 }

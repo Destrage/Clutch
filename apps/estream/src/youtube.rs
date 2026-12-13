@@ -18,6 +18,9 @@ const CLIENT_ID: Option<&str> = option_env!("CLUTCH_YOUTUBE_CLIENT_ID");
 /// be youtube.readonly; force-ssl covers both).
 const SCOPE: &str = "https://www.googleapis.com/auth/youtube.force-ssl";
 const API: &str = "https://www.googleapis.com/youtube/v3";
+/// How the Go live window recognises a stream key that belongs to another channel (or none):
+/// it then offers Get stream key.
+pub const NOT_YOUR_KEY: &str = "This stream key isn't one of your YouTube streams";
 
 /// A connected YouTube channel. The tokens live in memory only; they are saved encrypted.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -353,7 +356,7 @@ impl LiveState {
             LiveState::WaitingToStart { .. } => "Waiting for you to start the broadcast",
             LiveState::NoVideo => "YouTube isn't receiving video yet",
             LiveState::NoBroadcast => "No YouTube broadcast uses this stream key",
-            LiveState::NotYourKey => "This stream key isn't one of your YouTube streams",
+            LiveState::NotYourKey => NOT_YOUR_KEY,
             LiveState::OtherKey(_) => "Your YouTube broadcast uses a different stream key",
         }
     }
@@ -793,8 +796,7 @@ impl Session {
         stream_with_key(&streams, key)
             .map(|s| text(s, "id"))
             .ok_or_else(|| {
-                "This stream key isn't one of your YouTube streams: use Get stream key in Settings → Stream"
-                    .into()
+                format!("{NOT_YOUR_KEY}. Get stream key fetches the right one from your account")
             })
     }
 

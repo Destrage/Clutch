@@ -189,6 +189,32 @@ pub enum Form {
     },
 }
 
+impl Form {
+    /// The form with its title on one line (see `one_line`).
+    fn one_line_title(mut self) -> Self {
+        let title = match &mut self {
+            Form::YouTube { details, .. } => &mut details.title,
+            Form::Twitch { details, .. } => &mut details.title,
+            Form::Kick { details, .. } => &mut details.title,
+        };
+        *title = one_line(title);
+        self
+    }
+}
+
+/// `text` without line breaks (each run of them becomes one space). Platforms take a title on
+/// one line, and a pasted or remembered title can still hold a break.
+fn one_line(text: &str) -> String {
+    if !text.contains(['\n', '\r']) {
+        return text.to_owned();
+    }
+    text.split(['\n', '\r'])
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// One platform's section: a destination with a connected account.
 #[derive(Clone, Debug)]
 pub struct Section {
@@ -198,8 +224,8 @@ pub struct Section {
     pub state: SectionState,
     /// "Go live without <platform>" was clicked: not applied, not streamed to.
     pub skipped: bool,
-    /// Going live without the window, applying failed: streamed to anyway (the error is in
-    /// [`Window::errors`]).
+    /// Going live without the window, applying failed (the error is in [`Window::errors`]):
+    /// Twitch and Kick stream anyway; YouTube is also `skipped`.
     given_up: bool,
     /// Applying has started at least once.
     tried: bool,
@@ -276,7 +302,6 @@ pub struct Window {
     rx: Receiver<Event>,
     /// Results of the sections applied so far.
     applied: Vec<(usize, Applied)>,
-    /// Going live without the window: each section is applied as soon as it's loaded, and a
     /// failure doesn't hold the stream back.
     auto: bool,
     /// What failed without the window ("YouTube: …"), for a toast.
@@ -284,6 +309,10 @@ pub struct Window {
     /// A YouTube vertical feed streams too: its broadcast needs Vertical canvas → Encoder, which
     /// only YouTube Studio can set.
     vertical: bool,
+    /// Destinations (settings index) that stream a canvas taller than it is wide.
+    portrait: Vec<usize>,
+    /// The YouTube vertical feeds (settings index): left out with the broadcast they belong to.
+    vertical_feeds: Vec<usize>,
 }
 
 impl Window {
@@ -349,6 +378,8 @@ impl Window {
             auto,
             errors: Vec::new(),
             vertical: false,
+            portrait: Vec::new(),
+            vertical_feeds: Vec::new(),
         };
         let mut ready = Vec::new();
         // The setup's own details on every platform, for a YouTube section the setup saved
@@ -367,6 +398,7 @@ impl Window {
             // broadcast.
             if d.is_vertical_feed() {
                 window.vertical = true;
+                window.vertical_feeds.push(*config);
                 continue;
             }
             if !window.sessions.connected(service) {
@@ -502,13 +534,23 @@ impl Window {
         }
     }
 
-    /// Settings indices of the skipped destinations (not streamed to).
+    /// Settings indices of the skipped destinations (not streamed to). Without the window, a
+    /// YouTube broadcast that couldn't be set up takes its vertical feeds with it.
     pub fn skipped(&self) -> Vec<usize> {
-        self.sections
+        let mut out: Vec<usize> = self
+            .sections
             .iter()
             .filter(|s| s.skipped)
             .map(|s| s.config)
-            .collect()
+            .collect();
+        let youtube_left_out = self
+            .sections
+            .iter()
+            .any(|s| s.skipped && s.given_up && matches!(s.form, Form::YouTube { .. }));
+        if youtube_left_out {
+            out.extend(&self.vertical_feeds);
+        }
+        out
     }
 
     /// Whether details are being applied (the button shows it).
@@ -546,10 +588,14 @@ impl Window {
     /// The form's current details, as they'd be remembered.
     fn form_details(&self, i: usize) -> StreamDetails {
         let mut saved = StreamDetails::default();
-        match self.sections.get(i).map(|s| &s.form) {
-            Some(Form::YouTube { details, .. }) => saved.youtube = Some(details.clone()),
-            Some(Form::Twitch { details, .. }) => saved.twitch = Some(details.clone()),
-            Some(Form::Kick { details, .. }) => saved.kick = Some(details.clone()),
+        match self
+            .sections
+            .get(i)
+            .map(|s| s.form.clone().one_line_title())
+        {
+            Some(Form::YouTube { details, .. }) => saved.youtube = Some(details),
+            Some(Form::Twitch { details, .. }) => saved.twitch = Some(details),
+            Some(Form::Kick { details, .. }) => saved.kick = Some(details),
             None => {}
         }
         saved
@@ -618,12 +664,12 @@ impl Window {
             return;
         };
         match (&mut s.form, field) {
-            (Form::YouTube { details, .. }, "title") => details.title = value.to_owned(),
+            (Form::YouTube { details, .. }, "title") => details.title = one_line(value),
             (Form::YouTube { details, .. }, "description") => {
                 details.description = value.to_owned();
             }
-            (Form::Twitch { details, .. }, "title") => details.title = value.to_owned(),
-            (Form::Kick { details, .. }, "title") => details.title = value.to_owned(),
+            (Form::Twitch { details, .. }, "title") => details.title = one_line(value),
+            (Form::Kick { details, .. }, "title") => details.title = one_line(value),
             (Form::Twitch { details, .. }, "tags") => details.tags = split_tags(value),
             (
                 Form::Twitch { search, typed, .. } | Form::Kick { search, typed, .. },
@@ -808,7 +854,7 @@ impl Window {
         s.state = SectionState::Ready;
         let tx = self.tx.clone();
         let sessions = self.sessions.clone();
-        let (form, live, key) = (s.form.clone(), self.live, s.key.clone());
+        let (form, live, key) = (s.form.clone().one_line_title(), self.live, s.key.clone());
         spawn("estream-golive-apply", move || {
             let result = match form {
                 Form::YouTube {
@@ -943,8 +989,9 @@ impl Window {
         changed.then_some(Outcome::Changed)
     }
 
-    /// Without the window: applies each section once it's loaded; a failure is noted and the
-    /// destination streams anyway.
+    /// Without the window: applies each section once it's loaded. A failure is noted; Twitch
+    /// and Kick stream anyway (their channel keeps its details), while YouTube is left out, since
+    /// it would go live on a broadcast with YouTube's defaults (title, latency, vertical canvas).
     fn advance_auto(&mut self) {
         for i in 0..self.sections.len() {
             let s = &self.sections[i];
@@ -954,9 +1001,21 @@ impl Window {
             match &s.state {
                 SectionState::Ready if !s.tried => self.apply_one(i),
                 SectionState::LoadFailed(e) | SectionState::ApplyFailed(e) => {
-                    let error = format!("{}: {e}", platform_name(&s.form));
+                    let youtube = matches!(s.form, Form::YouTube { .. });
+                    let error = if youtube {
+                        format!(
+                            "{} left out: {e}. Open Stream details to fix it, then go live on it from the live panel",
+                            s.name
+                        )
+                    } else {
+                        format!("{}: {e}", platform_name(&s.form))
+                    };
                     self.errors.push(error);
-                    self.sections[i].given_up = true;
+                    let s = &mut self.sections[i];
+                    s.given_up = true;
+                    if youtube {
+                        s.skipped = true;
+                    }
                 }
                 _ => {}
             }
@@ -992,14 +1051,28 @@ impl Window {
         self.sections
             .iter()
             .filter(|s| !s.skipped)
-            .map(|s| row(s, self.live, self.vertical_note(), image))
+            .map(|s| row(s, self.live, self.canvas_note(s), image))
             .collect()
     }
 
-    /// Whether the YouTube sections remind about the vertical canvas (going live with a
-    /// vertical feed).
-    fn vertical_note(&self) -> bool {
-        self.vertical && !self.live && !self.saving
+    /// Which reminder about YouTube Studio's vertical canvas section `s` shows, if any.
+    fn canvas_note(&self, s: &Section) -> Option<CanvasNote> {
+        if self.live || !matches!(s.form, Form::YouTube { .. }) {
+            return None;
+        }
+        if self.vertical {
+            (!self.saving).then_some(CanvasNote::VerticalFeed)
+        } else {
+            self.portrait
+                .contains(&s.config)
+                .then_some(CanvasNote::PortraitCanvas)
+        }
+    }
+
+    /// Destinations (settings index) that stream a canvas taller than it is wide: their YouTube
+    /// sections remind that Studio's vertical canvas stays Off.
+    pub fn set_portrait(&mut self, configs: Vec<usize>) {
+        self.portrait = configs;
     }
 
     /// The YouTube Studio page where section `i`'s vertical canvas is set: the chosen
@@ -1027,6 +1100,18 @@ impl Window {
     }
 
     /// Maps a row of [`Self::rows`] back to its section index.
+    /// The settings index of section `i`'s destination.
+    pub fn config_of(&self, i: usize) -> Option<usize> {
+        self.sections.get(i).map(|s| s.config)
+    }
+
+    /// Destination `config` has a new stream key (got from the account): its section uses it.
+    pub fn set_key(&mut self, config: usize, key: &str) {
+        for s in self.sections.iter_mut().filter(|s| s.config == config) {
+            s.key = key.trim().to_owned();
+        }
+    }
+
     pub fn section_of_row(&self, row: i32) -> Option<usize> {
         let row = usize::try_from(row).ok()?;
         self.sections
@@ -1150,6 +1235,36 @@ fn channel_applied(platform: &str, title: &str, category: &str) -> Applied {
     }
 }
 
+/// What YouTube would refuse in a broadcast's title or description, in plain words (YouTube
+/// itself only says "invalid").
+fn youtube_text_problem(details: &BroadcastDetails) -> Option<String> {
+    const TITLE_MAX: usize = 100;
+    const DESCRIPTION_MAX: usize = 5000;
+    let title = details.title.trim();
+    if title.is_empty() {
+        return Some("Give the YouTube broadcast a title".into());
+    }
+    let length = title.chars().count();
+    if length > TITLE_MAX {
+        return Some(format!(
+            "The YouTube title is {length} characters long; YouTube allows {TITLE_MAX}"
+        ));
+    }
+    if title.contains(['<', '>']) {
+        return Some("YouTube titles can't contain < or >".into());
+    }
+    let length = details.description.chars().count();
+    if length > DESCRIPTION_MAX {
+        return Some(format!(
+            "The YouTube description is {length} characters long; YouTube allows {DESCRIPTION_MAX}"
+        ));
+    }
+    if details.description.contains(['<', '>']) {
+        return Some("YouTube descriptions can't contain < or >".into());
+    }
+    None
+}
+
 /// Creates or updates the YouTube broadcast and ties it to the destination's stream.
 fn apply_youtube(
     session: &crate::youtube::Session,
@@ -1158,8 +1273,8 @@ fn apply_youtube(
     key: &str,
     live: bool,
 ) -> Result<Applied, String> {
-    if details.title.trim().is_empty() {
-        return Err("Give the YouTube broadcast a title".into());
+    if let Some(problem) = youtube_text_problem(details) {
+        return Err(problem);
     }
     let remembered = StreamDetails {
         youtube: Some(details.clone()),
@@ -1208,7 +1323,7 @@ fn apply_youtube(
 fn row(
     s: &Section,
     live: bool,
-    vertical: bool,
+    note: Option<CanvasNote>,
     image: &mut dyn FnMut(&str) -> Option<slint::Image>,
 ) -> crate::ui::DetailsSection {
     use slint::{ModelRc, SharedString, VecModel};
@@ -1226,9 +1341,13 @@ fn row(
         SectionState::LoadFailed(e) => (2, e.clone()),
         SectionState::ApplyFailed(e) => (3, e.clone()),
     };
+    // A YouTube key that isn't one of the account's streams: the window offers to get it.
+    let key_fix =
+        matches!(s.form, Form::YouTube { .. }) && error.starts_with(crate::youtube::NOT_YOUR_KEY);
     let mut out = crate::ui::DetailsSection {
         name: s.name.clone().into(),
         state,
+        key_fix,
         error: error.into(),
         category_index: -1,
         ..Default::default()
@@ -1259,7 +1378,7 @@ fn row(
                 .and_then(|p| i32::try_from(p).ok())
                 .unwrap_or(-1);
             out.categories = strings(categories.into_iter().map(|(_, n)| n).collect());
-            out.title = details.title.clone().into();
+            out.title = one_line(&details.title).into();
             out.description = details.description.clone().into();
             out.privacy = PRIVACY
                 .iter()
@@ -1275,8 +1394,8 @@ fn row(
             out.auto_start = details.auto_start;
             out.auto_stop = details.auto_stop;
             out.locked = locked || live;
-            if vertical {
-                out.vertical_note = vertical_note(*choice > 0).into();
+            if let Some(note) = note {
+                out.vertical_note = vertical_note(note, *choice > 0).into();
             }
         }
         Form::Twitch {
@@ -1286,7 +1405,7 @@ fn row(
             ..
         } => {
             out.kind = "twitch".into();
-            out.title = details.title.clone().into();
+            out.title = one_line(&details.title).into();
             out.category = details.category.clone().into();
             out.category_query = typed.clone().into();
             out.categories = strings(results.iter().map(|(_, n, _)| n.clone()).collect());
@@ -1307,7 +1426,7 @@ fn row(
             ..
         } => {
             out.kind = "kick".into();
-            out.title = details.title.clone().into();
+            out.title = one_line(&details.title).into();
             out.category = details.category.clone().into();
             out.category_query = typed.clone().into();
             out.categories = strings(results.iter().map(|(_, n, _)| n.clone()).collect());
@@ -1317,12 +1436,30 @@ fn row(
     out
 }
 
-/// The vertical feed's one step in YouTube Studio (the API can't set the vertical canvas).
-fn vertical_note(chosen: bool) -> &'static str {
-    if chosen {
-        "Vertical feed: in YouTube Studio, set this broadcast's Vertical canvas to Encoder before you go live."
-    } else {
-        "Vertical feed: in YouTube Studio's Stream page, set Vertical canvas to Encoder, then click Refresh and pick that broadcast."
+/// Why a YouTube section reminds about Studio's vertical canvas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CanvasNote {
+    /// A vertical feed streams too: the broadcast needs Vertical canvas → Encoder.
+    VerticalFeed,
+    /// The picture itself is vertical: Studio's vertical canvas should be Off.
+    PortraitCanvas,
+}
+
+/// The one step left in YouTube Studio (the API can't set the vertical canvas).
+fn vertical_note(note: CanvasNote, chosen: bool) -> &'static str {
+    match (note, chosen) {
+        (CanvasNote::VerticalFeed, true) => {
+            "Vertical feed: in YouTube Studio, set this broadcast's Vertical canvas to Encoder before you go live."
+        }
+        (CanvasNote::VerticalFeed, false) => {
+            "Vertical feed: in YouTube Studio's Stream page, set Vertical canvas to Encoder, then click Refresh and pick that broadcast."
+        }
+        (CanvasNote::PortraitCanvas, true) => {
+            "This stream is vertical: in YouTube Studio, check that this broadcast's Vertical canvas is Off, so YouTube shows your picture as it is."
+        }
+        (CanvasNote::PortraitCanvas, false) => {
+            "This stream is vertical: in YouTube Studio's Stream page, check that Vertical canvas is Off, so YouTube shows your picture as it is."
+        }
     }
 }
 
@@ -1410,8 +1547,14 @@ mod tests {
 
     #[test]
     fn the_vertical_note_says_what_to_do_for_the_choice() {
-        assert!(vertical_note(true).contains("this broadcast's Vertical canvas to Encoder"));
-        assert!(vertical_note(false).contains("click Refresh"));
+        use super::CanvasNote::{PortraitCanvas, VerticalFeed};
+        assert!(
+            vertical_note(VerticalFeed, true)
+                .contains("this broadcast's Vertical canvas to Encoder")
+        );
+        assert!(vertical_note(VerticalFeed, false).contains("click Refresh"));
+        assert!(vertical_note(PortraitCanvas, true).contains("Vertical canvas is Off"));
+        assert!(vertical_note(PortraitCanvas, false).contains("Vertical canvas is Off"));
     }
 
     #[test]
@@ -1468,6 +1611,74 @@ mod tests {
             },
         );
         d
+    }
+
+    #[test]
+    fn youtube_titles_it_would_refuse_are_named() {
+        let with = |title: &str, description: &str| BroadcastDetails {
+            title: title.into(),
+            description: description.into(),
+            ..Default::default()
+        };
+        assert_eq!(youtube_text_problem(&with("Ranked", "")), None);
+        assert_eq!(youtube_text_problem(&with(&"é".repeat(100), "")), None);
+        assert!(
+            youtube_text_problem(&with(&"a".repeat(101), ""))
+                .unwrap()
+                .contains("101 characters long; YouTube allows 100")
+        );
+        assert!(
+            youtube_text_problem(&with("Ranked <3", ""))
+                .unwrap()
+                .contains("titles can't contain")
+        );
+        assert!(
+            youtube_text_problem(&with("Ranked", "a > b"))
+                .unwrap()
+                .contains("descriptions can't contain")
+        );
+        assert!(
+            youtube_text_problem(&with("  ", ""))
+                .unwrap()
+                .contains("a title")
+        );
+    }
+
+    #[test]
+    fn without_the_window_a_failed_youtube_is_left_out_with_its_vertical_feed() {
+        let d = kick_destination();
+        let mut w = Window::remembered(&[(0, &d)], sessions(), "PUBG", DEFAULT_SET);
+        // Kick is applied already (no network in tests); YouTube couldn't load.
+        w.sections[0].tried = true;
+        w.sections.push(Section {
+            config: 1,
+            name: "YouTube".into(),
+            state: SectionState::LoadFailed(
+                "This stream key isn't one of your YouTube streams".into(),
+            ),
+            skipped: false,
+            given_up: false,
+            tried: false,
+            applying: false,
+            key: String::new(),
+            saved: StreamDetails::default(),
+            own: false,
+            form: Form::YouTube {
+                loaded: None,
+                choice: 0,
+                details: BroadcastDetails::default(),
+            },
+        });
+        w.vertical_feeds.push(2);
+        w.advance_auto();
+        assert_eq!(w.skipped(), vec![1, 2]);
+        assert!(w.errors[0].starts_with("YouTube left out: This stream key"));
+
+        // A Kick failure is noted, and Kick streams anyway.
+        w.sections[0].state = SectionState::ApplyFailed("Kick said no".into());
+        w.advance_auto();
+        assert_eq!(w.skipped(), vec![1, 2]);
+        assert_eq!(w.errors[1], "Kick: Kick said no");
     }
 
     fn kick_form(w: &Window) -> crate::kick::ChannelDetails {
@@ -1636,5 +1847,31 @@ mod setup_title_tests {
             ..kick("Kick title")
         };
         assert_eq!(youtube_from_setup(&[own_youtube], None), None);
+    }
+}
+
+#[cfg(test)]
+mod one_line_tests {
+    use super::*;
+
+    #[test]
+    fn a_title_keeps_to_one_line() {
+        assert_eq!(one_line("Apex with friends"), "Apex with friends");
+        assert_eq!(
+            one_line("First time playing Wattson.\r\n\nTips welcome "),
+            "First time playing Wattson. Tips welcome"
+        );
+        let form = Form::Kick {
+            details: crate::kick::ChannelDetails {
+                title: "a\nb".into(),
+                ..Default::default()
+            },
+            results: Vec::new(),
+            search: None,
+            asked: None,
+            typed: String::new(),
+        }
+        .one_line_title();
+        assert!(matches!(form, Form::Kick { details, .. } if details.title == "a b"));
     }
 }

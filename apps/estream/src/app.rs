@@ -295,6 +295,9 @@ pub struct App {
     stream_fill: Vec<(usize, std::sync::mpsc::Receiver<StreamFill>)>,
     /// The destination whose key the Go Live box is waiting for after "Sign in".
     golive_signin: Option<usize>,
+    /// The Go live window asked for this destination's key (settings index) to try section
+    /// (index) again once it arrives.
+    details_key_wait: Option<(usize, usize)>,
     /// "Go live anyway?" is open: the start it holds back.
     pending_start: Option<PendingStart>,
     /// The Alerts inspector's "Open Settings → Stream" was pressed.
@@ -1445,6 +1448,7 @@ impl App {
             kick_connect: None,
             stream_fill: Vec::new(),
             golive_signin: None,
+            details_key_wait: None,
             pending_start: None,
             open_accounts: false,
             yt_watch: None,
@@ -2707,6 +2711,17 @@ impl App {
                 let name = self.account_name(service);
                 w.set_golive_signin_label(golive_signin_label(service, name.as_deref()).into());
             }
+        }
+        // The Go live window asked for this key: its section uses it and tries again.
+        if let Some((config, i)) = self.details_key_wait
+            && config == index
+        {
+            self.details_key_wait = None;
+            if let (Ok((_, key)), Some(d)) = (&result, &mut self.details) {
+                d.set_key(index, key);
+                d.retry(i);
+            }
+            self.show_details();
         }
         match result {
             Ok((server, key)) => {
@@ -6335,6 +6350,22 @@ impl App {
             .or_else(|| snapshot.canvases.first().map(|c| c.id))
     }
 
+    /// Of `dests`, the ones (settings index) that stream a canvas taller than it is wide.
+    fn portrait_dests(&self, dests: &[(usize, &crate::settings::DestinationConfig)]) -> Vec<usize> {
+        let Some(snapshot) = self.engine.as_ref().map(|e| e.snapshot()) else {
+            return Vec::new();
+        };
+        dests
+            .iter()
+            .filter(|(_, d)| {
+                Self::resolve_canvas(&snapshot, d.stream.canvas)
+                    .and_then(|c| snapshot.canvas(c))
+                    .is_some_and(|c| c.height > c.width)
+            })
+            .map(|(i, _)| *i)
+            .collect()
+    }
+
     /// What `canvas` feeds ("Stream · Record"), and whether it is being streamed now.
     fn canvas_outputs(&self, snapshot: &Project, canvas: CanvasId) -> (String, bool) {
         let on = |wanted| Self::resolve_canvas(snapshot, wanted) == Some(canvas);
@@ -7491,11 +7522,13 @@ impl App {
         let setup = self.collection_name();
         let set = self.settings.chosen_set(&setup);
         self.details_set_name.clear();
-        let window = if ask {
+        let portrait = self.portrait_dests(&dests);
+        let mut window = if ask {
             crate::golive::Window::open(&dests, sessions, &setup, &set)
         } else {
             crate::golive::Window::remembered(&dests, sessions, &setup, &set)
         };
+        window.set_portrait(portrait);
         if !window.has_sections() {
             self.start_stream(&[], Vec::new());
             return;
@@ -7597,7 +7630,10 @@ impl App {
                 .collect();
             let setup = self.collection_name();
             let set = self.settings.chosen_set(&setup);
-            crate::golive::Window::saving(&dests, self.golive_sessions(), &setup, &set)
+            let mut window =
+                crate::golive::Window::saving(&dests, self.golive_sessions(), &setup, &set);
+            window.set_portrait(self.portrait_dests(&dests));
+            window
         };
         self.details_set_name.clear();
         if !window.has_sections() {
@@ -8185,6 +8221,20 @@ impl App {
         self.show_details();
     }
 
+    /// "Get stream key and try again": the destination's key from its account (in the
+    /// background), then the section tries again ([`Self::apply_stream_fill`]).
+    pub fn details_get_key(&mut self, row: i32) {
+        let Some((i, config)) = self.details.as_ref().and_then(|d| {
+            let i = d.section_of_row(row)?;
+            Some((i, d.config_of(i)?))
+        }) else {
+            return;
+        };
+        self.details_key_wait = Some((config, i));
+        self.fill_from_account(config);
+        self.toast("Getting your stream key…".into(), false);
+    }
+
     /// "Go live without <platform>".
     pub fn details_skip(&mut self, row: i32) {
         if let Some(d) = &mut self.details
@@ -8481,11 +8531,13 @@ impl App {
         let setup = self.collection_name();
         let set = self.settings.chosen_set(&setup);
         self.details_set_name.clear();
-        let window = if self.settings.ask_details {
+        let portrait = self.portrait_dests(&dests);
+        let mut window = if self.settings.ask_details {
             crate::golive::Window::open(&dests, self.golive_sessions(), &setup, &set)
         } else {
             crate::golive::Window::remembered(&dests, self.golive_sessions(), &setup, &set)
         };
+        window.set_portrait(portrait);
         if !window.has_sections() {
             self.start_destinations(&configs, Vec::new());
             return;
@@ -17234,6 +17286,7 @@ pub fn install(app: &Shared, w: &AppWindow) -> Vec<slint::Timer> {
     on!(on_details_choose, |a, i, field, value| a
         .details_choose(i, &field, value));
     on!(on_details_retry, |a, i| a.details_retry(i));
+    on!(on_details_get_key, |a, i| a.details_get_key(i));
     on!(on_details_studio, |a, i| a.details_studio(i));
     on!(on_details_skip, |a, i| a.details_skip(i));
     on!(on_details_set_ask, |a, v| a.details_set_ask(v));
