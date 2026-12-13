@@ -37,7 +37,10 @@ export component Preview inherits Rectangle {
     property <float> fit-all: max(0.01, min((self.width - 48px) / 1px / canvas-w, (self.height - 48px) / 1px / canvas-h));
     property <length> free-w: self.width - inset-left - inset-right;
     property <float> fit-free: max(0.01, min((free-w - 48px) / 1px / canvas-w, (self.height - 48px) / 1px / canvas-h));
-    property <bool> beside: (inset-left > 0 || inset-right > 0) && canvas-w * fit-free * 1px >= self.width * 0.5;
+    // Beside the panels when the canvas still gets half the width, or keeps most of its size
+    // there (a tall canvas limited by the height, as in the narrow studio-mode Preview).
+    property <bool> beside: (inset-left > 0 || inset-right > 0)
+        && (canvas-w * fit-free * 1px >= self.width * 0.5 || fit-free >= fit-all * 0.8);
     out property <float> fit: beside ? fit-free : fit-all;
     // The middle of the area the canvas is fitted into.
     property <length> mid-x: beside ? inset-left + free-w / 2 : self.width / 2;

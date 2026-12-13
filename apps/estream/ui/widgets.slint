@@ -227,7 +227,8 @@ export component TextField inherits Rectangle {
     border-radius: Theme.radius-s;
     background: Theme.surface-2;
     border-width: 1px;
-    border-color: input.has-focus ? Theme.accent : ta.has-hover ? Theme.border-strong : Theme.border;
+    // Strong enough to see on a panel of the same grey; brighter under the pointer.
+    border-color: input.has-focus ? Theme.accent : ta.has-hover ? Theme.text-faint : Theme.border-strong;
     accessible-role: text-input;
     accessible-label: label != "" ? label : placeholder;
 
@@ -278,13 +279,15 @@ export component TextField inherits Rectangle {
 export component TextArea inherits Rectangle {
     in-out property <string> text <=> input.text;
     in property <string> label;
+    /// The height with little or no text (it grows with the text).
+    in property <length> base-height: 64px;
     callback edited(string);
 
-    height: max(64px, input.preferred-height + 16px);
+    height: max(root.base-height, input.preferred-height + 16px);
     border-radius: Theme.radius-s;
     background: Theme.surface-2;
     border-width: 1px;
-    border-color: input.has-focus ? Theme.accent : Theme.border;
+    border-color: input.has-focus ? Theme.accent : Theme.border-strong;
     accessible-role: text-input;
     accessible-label: label;
     TouchArea { mouse-cursor: MouseCursor.text; clicked => { input.focus(); } }
@@ -320,7 +323,7 @@ export component NumberField inherits Rectangle {
     border-radius: Theme.radius-s;
     background: Theme.surface-2;
     border-width: 1px;
-    border-color: input.has-focus ? Theme.accent : Theme.border;
+    border-color: input.has-focus ? Theme.accent : Theme.border-strong;
     opacity: enabled ? 1 : 0.5;
     accessible-role: spinbox;
     accessible-label: label;
@@ -994,7 +997,7 @@ export component Select inherits Rectangle {
     border-radius: Theme.radius-s;
     background: ta.has-hover ? Theme.surface-3 : Theme.surface-2;
     border-width: 1px;
-    border-color: Theme.border;
+    border-color: ta.has-hover ? Theme.text-faint : Theme.border-strong;
     accessible-role: combobox;
     accessible-label: label;
     accessible-value: current-index >= 0 && current-index < options.length ? options[current-index] : "";

@@ -110,6 +110,41 @@ pub fn free_name(project: &Project, wanted: &str) -> String {
         .unwrap_or(base)
 }
 
+/// Why `name` can't name a new (or renamed) variable: the project rules, or another variable
+/// (other than `except`) already called that, ignoring case, since `{Game}` and `{game}` side
+/// by side are easy to mix up.
+pub fn check_new_name(
+    project: &Project,
+    name: &str,
+    except: Option<VariableId>,
+) -> Result<(), String> {
+    estream_project::variables::check_name(name)?;
+    let lower = name.to_lowercase();
+    match project
+        .variables
+        .iter()
+        .find(|v| Some(v.id) != except && v.name.to_lowercase() == lower)
+    {
+        Some(v) => Err(format!("There's already a variable called “{}”", v.name)),
+        None => Ok(()),
+    }
+}
+
+/// A choice option as the panel shows it. A window picked for a capture is stored as
+/// program, window class and title joined by an invisible separator: shown as
+/// "Title (program.exe)".
+pub fn option_label(option: &str) -> String {
+    let mut parts = option.splitn(3, '\u{1f}');
+    let (Some(exe), Some(_class), Some(title)) = (parts.next(), parts.next(), parts.next()) else {
+        return option.to_owned();
+    };
+    match (exe.trim(), title.trim()) {
+        ("", title) => title.to_owned(),
+        (exe, "") => exe.to_owned(),
+        (exe, title) => format!("{title} ({exe})"),
+    }
+}
+
 /// How many source settings are bound to `id`.
 pub fn uses(project: &Project, id: VariableId) -> usize {
     project
@@ -251,5 +286,34 @@ mod tests {
         assert_eq!(free_name(&p, "Game"), "game 2");
         assert_eq!(free_name(&p, "uptime"), "variable");
         assert_eq!(free_name(&p, "{}"), "variable");
+    }
+
+    #[test]
+    fn a_name_in_use_is_refused_whatever_its_case() {
+        let mut p = Project::new_default(1920, 1080, estream_core::Rational::fps(60));
+        let game = Variable::new("game", VarValue::Text(String::new()));
+        let id = game.id;
+        p.variables.push(game);
+        assert!(
+            check_new_name(&p, "Game", None)
+                .unwrap_err()
+                .contains("“game”")
+        );
+        assert!(check_new_name(&p, "game", None).is_err());
+        assert!(check_new_name(&p, "uptime", None).is_err(), "built in");
+        assert!(check_new_name(&p, "topic", None).is_ok());
+        // Renaming a variable to itself in another case is fine.
+        assert!(check_new_name(&p, "Game", Some(id)).is_ok());
+    }
+
+    #[test]
+    fn a_picked_window_reads_as_its_title_and_program() {
+        assert_eq!(
+            option_label("r5apex_dx12.exe\u{1f}Respawn001\u{1f}Apex Legends"),
+            "Apex Legends (r5apex_dx12.exe)"
+        );
+        assert_eq!(option_label("game.exe\u{1f}Cls\u{1f} "), "game.exe");
+        assert_eq!(option_label("\u{1f}Cls\u{1f}Title"), "Title");
+        assert_eq!(option_label("Apex Legends"), "Apex Legends");
     }
 }

@@ -552,7 +552,8 @@ export component AutomationDialog inherits Modal {
         height: root.body-height;
         alignment: start;
         VariablesPanel {
-            width: min(760px, root.width - 36px);
+            // Grows with the window, up to a width where rows still read as rows.
+            width: min(1180px * Theme.grow, root.width - 36px);
             docked: false;
             vars: root.vars;
             kinds: root.var-kinds;
