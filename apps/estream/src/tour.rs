@@ -105,8 +105,8 @@ pub fn steps(ctx: &Context) -> Vec<Step> {
              slider button opens the full mixer."
                 .into()
         } else {
-            "Click a knob to mute, drag to set the volume, click the name for its settings. The \
-             slider button opens the full mixer."
+            "Double-click a knob to mute, drag it up or down for the volume, click the name for \
+             its settings. The slider button opens the full mixer."
                 .into()
         },
     ));

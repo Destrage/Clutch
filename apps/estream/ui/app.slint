@@ -21,7 +21,7 @@ import { VariablesPanel } from "variables.slint";
 import { Sidebar } from "sidebar.slint";
 import { SceneStrip } from "stage.slint";
 import { ChatPanel, ChatTabRow, ChatLive, ChatLine, ChatStateRow, SignInDialog } from "chat.slint";
-import { GoLiveDialog, StreamDetailsDialog, DetailsSection, DestCanvas } from "golive.slint";
+import { GoLiveDialog, GoLiveCheckDialog, StreamDetailsDialog, DetailsSection, DestCanvas } from "golive.slint";
 import { ColorPicking, ColorPickerPanel } from "color.slint";
 import { TourOverlay, TourStep, TourRect } from "tour.slint";
 
@@ -346,6 +346,13 @@ export component AppWindow inherits Window {
     callback golive-open-key-page();
     callback golive-go();
     callback golive-more();
+    /// The box's "Sign in with <platform>" / "Use my <platform> account".
+    in property <string> golive-signin-label;
+    callback golive-signin();
+    /// "Go live anyway?" and what it lists.
+    in-out property <bool> prelive-open;
+    in property <[string]> prelive-problems;
+    callback prelive-answer(bool);
     callback golive-key-edited(string);
     // The Go live window (stream details per connected platform).
     in-out property <bool> details-open;
@@ -966,6 +973,7 @@ export component AppWindow inherits Window {
                     commit => { root.inspect-commit(); }
                     open-settings(id) => { root.mixer-select(id); main-keys.focus(); }
                     remove-sound(id) => { root.mixer-remove(id); }
+                    clear-clip(id) => { root.mixer-clear-clip(id); }
                     transition-set(k, v) => { root.transition-set(k, v); }
                     edit-shader => { root.action("transition.shader"); }
                 }
@@ -1056,6 +1064,7 @@ export component AppWindow inherits Window {
             audio: root.audio-inspect;
             open-sound(id) => { root.mixer-select(id); main-keys.focus(); }
             remove-sound(id) => { root.mixer-remove(id); }
+            clear-clip(id) => { root.mixer-clear-clip(id); }
             audio-remove => { root.audio-remove(); main-keys.focus(); }
             close-sound => { root.action("selection.clear"); main-keys.focus(); }
             audio-set(k, v) => { root.audio-set(k, v); }
@@ -1286,18 +1295,6 @@ export component AppWindow inherits Window {
         }
     }
 
-    if root.signin-open: SignInDialog {
-        title: root.signin-title;
-        hint: root.signin-hint;
-        frame: root.signin-frame;
-        message: root.signin-message;
-        pointer(k, x, y, b, dx, dy) => { root.signin-pointer(k, x, y, b, dx, dy); }
-        key(t, d, c, s, a) => { root.signin-key(t, d, c, s, a); }
-        resized(w, h) => { root.signin-resized(w, h); }
-        open-browser => { root.signin-browser(); }
-        dismiss => { root.signin-cancel(); }
-    }
-
     if root.stats-open: StatsDialog {
         form: root.stats-form;
         dismiss => {
@@ -1313,6 +1310,8 @@ export component AppWindow inherits Window {
         message: root.golive-message;
         message-error: root.golive-message-error;
         auto-settings: root.golive-auto;
+        signin-label: root.golive-signin-label;
+        signin => { root.golive-signin(); }
         pick(i) => { root.golive-pick(i); }
         key-edited(t) => { root.golive-key-edited(t); }
         open-key-page => { root.golive-open-key-page(); }
@@ -1322,6 +1321,31 @@ export component AppWindow inherits Window {
             root.golive-open = false;
             main-keys.focus();
         }
+    }
+
+    if root.prelive-open: GoLiveCheckDialog {
+        problems: root.prelive-problems;
+        answer(go) => {
+            root.prelive-answer(go);
+            main-keys.focus();
+        }
+        dismiss => {
+            root.prelive-answer(false);
+            main-keys.focus();
+        }
+    }
+
+    // After the Go Live box: signing in from it opens on top.
+    if root.signin-open: SignInDialog {
+        title: root.signin-title;
+        hint: root.signin-hint;
+        frame: root.signin-frame;
+        message: root.signin-message;
+        pointer(k, x, y, b, dx, dy) => { root.signin-pointer(k, x, y, b, dx, dy); }
+        key(t, d, c, s, a) => { root.signin-key(t, d, c, s, a); }
+        resized(w, h) => { root.signin-resized(w, h); }
+        open-browser => { root.signin-browser(); }
+        dismiss => { root.signin-cancel(); }
     }
 
     if root.details-open: StreamDetailsDialog {

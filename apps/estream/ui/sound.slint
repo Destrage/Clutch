@@ -22,6 +22,8 @@ export component SoundKnob inherits Rectangle {
     callback toggle-mute();
     callback open-settings();
     callback remove();
+    /// Clears the clip mark (shared with the mixer's CLIP marker).
+    callback clear-clip();
 
     property <float> level: root.strip.muted ? 0 : max(root.strip.level-l, root.strip.level-r);
     // Dragging: where it started, and whether the pointer moved far enough to count.
@@ -163,12 +165,32 @@ export component SoundKnob inherits Rectangle {
                     changed has-hover => {
                         if (self.has-hover && !root.dragging) {
                             Hint.text = root.strip.problem != "" ? root.strip.problem
+                                : root.strip.clipped ? root.strip.name + " · Too loud: viewers hear distortion. Drag it down, or add a Limiter. Click the red dot to clear."
                                 : root.strip.name + " · " + root.db-text() + " · double-click to " + (root.strip.muted ? "unmute" : "mute") + ", drag" + (root.wheel-needs-ctrl ? " or Ctrl+scroll" : "") + " for volume";
                             Hint.x = root.absolute-position.x + root.width / 2;
                             Hint.y = root.absolute-position.y - 28px;
                         } else {
                             Hint.text = "";
                         }
+                    }
+                }
+                // Peaked at 0 dB since it was last cleared (the mixer's CLIP): stays lit until
+                // clicked, so a loud moment isn't missed. Over the knob's own touch area.
+                if root.strip.clipped: Rectangle {
+                    x: 2px;
+                    y: 2px;
+                    width: 12px;
+                    height: 12px;
+                    border-radius: 6px;
+                    background: Theme.live;
+                    border-width: 2px;
+                    border-color: Theme.surface;
+                    accessible-role: button;
+                    accessible-label: root.strip.name + " too loud, click to clear";
+                    accessible-action-default => { root.clear-clip(); }
+                    TouchArea {
+                        mouse-cursor: MouseCursor.pointer;
+                        clicked => { root.clear-clip(); }
                     }
                 }
             }

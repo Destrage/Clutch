@@ -211,6 +211,7 @@ export component LiveDeck inherits Rectangle {
     callback open-sound(string);
     callback close-sound();
     callback remove-sound(string);
+    callback clear-clip(string);
     callback audio-remove();
     callback audio-set(string, float);
     callback filter-add(int);
@@ -701,6 +702,7 @@ export component LiveDeck inherits Rectangle {
                                     root.sound-open = true;
                                 }
                                 remove => { root.remove-sound(strip.id); }
+                                clear-clip => { root.clear-clip(strip.id); }
                             }
                         }
                         Rectangle { horizontal-stretch: 1; }
