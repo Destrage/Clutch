@@ -185,6 +185,11 @@ pub trait Studio {
         Err("templates aren't available here".into())
     }
 
+    /// The channel variables Clutch keeps (counts, latest supporters…): name, value.
+    fn channel_variables(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
+
     /// While Go live is getting ready (a broadcast being prepared, or the Go live window open
     /// for the user), what is happening; `None` otherwise.
     fn going_live(&self) -> Option<String> {

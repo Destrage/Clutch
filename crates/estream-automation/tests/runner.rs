@@ -8,7 +8,7 @@ use estream_core::{Rational, SceneId, SourceId};
 use estream_engine::{Command, Engine, EngineConfig};
 use estream_project::{
     Automation, Chord, GameEventKind, Macro, OutputKind, Pad, PadPage, Project, Scene, SceneItem,
-    Soundboard, SourceDef, Step, Toggle, Trigger,
+    Soundboard, SourceDef, Step, StreamEventKind, Toggle, Trigger,
 };
 use serde_json::json;
 use std::cell::RefCell;
@@ -494,6 +494,55 @@ fn game_events_fire_matching_macros() {
     );
     s.tick(2001);
     assert_eq!(s.host.actions, ["kill", "multi"]);
+}
+
+#[test]
+fn stream_events_fire_by_kind_platform_and_amount() {
+    let mut s = setup();
+    s.set(vec![
+        mac(
+            "Big raid",
+            vec![Trigger::StreamEvent {
+                kind: StreamEventKind::Raid,
+                platform: None,
+                min_amount: Some(10.0),
+            }],
+            vec![Step::Action { id: "raid".into() }],
+        ),
+        mac(
+            "Twitch follow",
+            vec![Trigger::StreamEvent {
+                kind: StreamEventKind::Follow,
+                platform: Some("twitch".into()),
+                min_amount: None,
+            }],
+            vec![Step::Action {
+                id: "follow".into(),
+            }],
+        ),
+    ]);
+    s.tick(0);
+    // A raid of 3 is under the minimum; a Kick follow isn't Twitch's.
+    assert!(
+        !s.runner
+            .stream_event(StreamEventKind::Raid, "twitch", Some(3.0), s.t0)
+    );
+    assert!(
+        !s.runner
+            .stream_event(StreamEventKind::Follow, "kick", None, s.t0)
+    );
+    s.tick(1);
+    assert!(s.host.actions.is_empty());
+    assert!(
+        s.runner
+            .stream_event(StreamEventKind::Raid, "kick", Some(25.0), s.t0)
+    );
+    assert!(
+        s.runner
+            .stream_event(StreamEventKind::Follow, "Twitch", None, s.t0)
+    );
+    s.tick(2);
+    assert_eq!(s.host.actions, ["raid", "follow"]);
 }
 
 #[test]

@@ -14,8 +14,8 @@ pub mod variables;
 pub use animation::{AnimationKind, Ease, ItemAnimation, ItemAnimations, MoveSettings};
 pub use automation::shared::SharedMacros;
 pub use automation::{
-    Automation, Chord, Condition, GameEventKind, Macro, OutputKind, Step, Test, Toggle, Trigger,
-    walk_steps, walk_steps_mut,
+    Automation, Chord, Condition, GameEventKind, Macro, OutputKind, Step, StreamEventKind, Test,
+    Toggle, Trigger, walk_steps, walk_steps_mut,
 };
 pub use mask::{
     Border, BorderPlacement, Glow, GlowPlacement, ItemMask, MaskEffects, MaskGeometry, MaskMode,

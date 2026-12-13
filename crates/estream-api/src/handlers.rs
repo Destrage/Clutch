@@ -667,7 +667,7 @@ pub fn handle(
                 }
                 "GetVariables" => {
                     let p = engine(studio)?.snapshot();
-                    crate::variables::list(&p)
+                    crate::variables::list(&p, &studio.channel_variables())
                 }
                 "SetVariable" => {
                     let d = Args(&data);

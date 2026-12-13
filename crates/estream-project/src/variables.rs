@@ -9,6 +9,47 @@ use std::collections::BTreeMap;
 /// Names the app provides itself (read-only, never stored).
 pub const BUILT_IN: [&str; 4] = ["uptime", "time", "title", "category"];
 
+/// Read-only variables Clutch keeps from the connected channels: counts, the latest supporters,
+/// this stream's totals, and the event a Stream event macro is running for.
+pub const CHANNEL: [&str; 31] = [
+    "viewers.total",
+    "viewers.youtube",
+    "viewers.twitch",
+    "viewers.kick",
+    "followers.twitch",
+    "followers.kick",
+    "subscribers.youtube",
+    "subscribers.twitch",
+    "likes.youtube",
+    "latest.follower",
+    "latest.subscriber",
+    "latest.gifter",
+    "latest.gifter.amount",
+    "latest.cheer",
+    "latest.cheer.amount",
+    "latest.raider",
+    "latest.raider.amount",
+    "latest.superchat",
+    "latest.superchat.amount",
+    "session.follows",
+    "session.subs",
+    "session.gifts",
+    "session.bits",
+    "session.raids",
+    "session.superchats",
+    "event.kind",
+    "event.name",
+    "event.amount",
+    "event.months",
+    "event.platform",
+    "event.message",
+];
+
+/// Whether `name` is one of the [`CHANNEL`] variables.
+pub fn is_channel(name: &str) -> bool {
+    CHANNEL.contains(&name.trim())
+}
+
 /// One variable.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Variable {
@@ -437,6 +478,11 @@ pub fn check_name(name: &str) -> Result<(), String> {
     if BUILT_IN.contains(&name) {
         return Err(format!("\"{name}\" is built in"));
     }
+    if is_channel(name) {
+        return Err(format!(
+            "\"{name}\" is a channel variable: Clutch keeps it up to date"
+        ));
+    }
     if name.contains(['{', '}', ':']) {
         return Err("A variable name can't hold { } or :".into());
     }
@@ -743,6 +789,11 @@ mod tests {
         assert!(check_name("next stream").is_ok());
         assert!(check_name("").is_err());
         assert!(check_name("uptime").is_err());
+        assert!(
+            check_name("followers.twitch").is_err(),
+            "a channel variable"
+        );
+        assert!(check_name("followers").is_ok());
         assert!(check_name("a:b").is_err());
         assert!(check_name(" x").is_err());
     }

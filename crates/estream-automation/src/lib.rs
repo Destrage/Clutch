@@ -12,7 +12,7 @@ use estream_core::{CanvasId, MacroId, PadId, SceneId};
 use estream_engine::Command;
 use estream_project::{
     Automation, Chord, Condition, GameEventKind, Macro, OutputKind, Project, Soundboard, Step,
-    Transition, Trigger,
+    StreamEventKind, Transition, Trigger,
 };
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -250,6 +250,33 @@ impl Runner {
         for id in ids {
             self.start(id, now, false);
         }
+    }
+
+    /// Fires the macros waiting for this stream event (`platform`: "youtube", "twitch" or
+    /// "kick"). The caller sets the `event.*` values before. Returns whether any fired.
+    pub fn stream_event(
+        &mut self,
+        kind: StreamEventKind,
+        platform: &str,
+        amount: Option<f64>,
+        now: Instant,
+    ) -> bool {
+        let ids: Vec<MacroId> = self
+            .automation
+            .macros
+            .iter()
+            .filter(|m| {
+                m.triggers
+                    .iter()
+                    .any(|t| stream_event_matches(t, kind, platform, amount))
+            })
+            .map(|m| m.id)
+            .collect();
+        let any = !ids.is_empty();
+        for id in ids {
+            self.start(id, now, false);
+        }
+        any
     }
 
     /// Fires the macros waiting for variable `key` to change.
@@ -820,6 +847,38 @@ pub fn condition_summary(when: &Condition, project: &Project) -> String {
 }
 
 /// A one-line description of a macro's triggers (for lists).
+/// Whether trigger `t` waits for this stream event: the kind, the platform when it names one,
+/// and at least its minimum amount when it has one (an event without an amount doesn't reach a
+/// minimum).
+pub fn stream_event_matches(
+    t: &Trigger,
+    kind: StreamEventKind,
+    platform: &str,
+    amount: Option<f64>,
+) -> bool {
+    let Trigger::StreamEvent {
+        kind: k,
+        platform: p,
+        min_amount,
+    } = t
+    else {
+        return false;
+    };
+    *k == kind
+        && p.as_ref().is_none_or(|p| p.eq_ignore_ascii_case(platform))
+        && min_amount.is_none_or(|min| amount.is_some_and(|a| a >= min))
+}
+
+/// A platform key ("youtube", "twitch", "kick") as people write it.
+fn platform_label(key: &str) -> &str {
+    match key {
+        "youtube" => "YouTube",
+        "twitch" => "Twitch",
+        "kick" => "Kick",
+        other => other,
+    }
+}
+
 pub fn trigger_summary(m: &Macro, project: &Project) -> String {
     let parts: Vec<String> = m
         .triggers
@@ -847,6 +906,20 @@ pub fn trigger_summary(m: &Macro, project: &Project) -> String {
             },
             Trigger::CountdownFinished { key } => format!("When countdown “{key}” ends"),
             Trigger::VariableChanged { key } => format!("When “{key}” changes"),
+            Trigger::StreamEvent {
+                kind,
+                platform,
+                min_amount,
+            } => {
+                let mut s = format!("On {}", kind.label().to_lowercase());
+                if let Some(n) = min_amount {
+                    s.push_str(&format!(" of {n} or more"));
+                }
+                if let Some(p) = platform {
+                    s.push_str(&format!(" on {}", platform_label(p)));
+                }
+                s
+            }
         })
         .collect();
     if parts.is_empty() {

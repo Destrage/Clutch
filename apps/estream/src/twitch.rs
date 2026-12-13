@@ -235,6 +235,20 @@ impl Session {
         stream_viewers(&body)
     }
 
+    /// The connected channel's follower count.
+    pub fn followers(&self) -> Option<u64> {
+        let id = self.account()?.user_id;
+        let body = self.helix(&format!("channels/followers?broadcaster_id={id}&first=1"))?;
+        body["total"].as_u64()
+    }
+
+    /// The connected channel's subscriber count (affiliates and partners; `None` otherwise).
+    pub fn subscribers(&self) -> Option<u64> {
+        let id = self.account()?.user_id;
+        let body = self.helix(&format!("subscriptions?broadcaster_id={id}&first=1"))?;
+        body["total"].as_u64()
+    }
+
     /// Who is in the connected account's own chat: `(total, names)`. Other channels' lists
     /// need moderator rights, so they report nothing.
     pub fn chatters(&self, channel: &str) -> Option<(u64, Vec<String>)> {
