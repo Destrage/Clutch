@@ -13,6 +13,60 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+/// A level change of one source on one canvas's mix, from `from` to `to` (0 silent, 1 full)
+/// over `length_ns` from `start`, on an equal-power curve. It sits on top of the source's own
+/// volume and mute, which it never changes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fade {
+    pub canvas: CanvasId,
+    pub start: Timestamp,
+    pub length_ns: u64,
+    pub from: f32,
+    pub to: f32,
+}
+
+impl Fade {
+    pub fn end(&self) -> Timestamp {
+        Timestamp(self.start.0.saturating_add(self.length_ns))
+    }
+
+    /// The level at `t`: `from` until the start, `to` from the end on.
+    pub fn level(&self, t: Timestamp) -> f32 {
+        let p = if t <= self.start {
+            0.0
+        } else if t >= self.end() {
+            1.0
+        } else {
+            ((t.0 - self.start.0) as f64 / self.length_ns as f64) as f32
+        };
+        equal_power(self.from, self.to, p)
+    }
+}
+
+/// A point `p` (0..1) along an equal-power fade from level `from` to `to`: a fade in follows
+/// a sine, a fade out a cosine, so two songs crossfading keep their summed power. Starting
+/// from a level part-way (a fade that was interrupted) carries on along the same curve.
+pub fn equal_power(from: f32, to: f32, p: f32) -> f32 {
+    let (from, to) = (from.clamp(0.0, 1.0), to.clamp(0.0, 1.0));
+    // Exact at the ends (cos(π/2) isn't 0 in f32), so a finished fade is truly silent.
+    if p <= 0.0 {
+        return from;
+    }
+    if p >= 1.0 {
+        return to;
+    }
+    if to >= from {
+        let (a, b) = (from.asin(), to.asin());
+        (a + (b - a) * p).sin()
+    } else {
+        let (a, b) = (from.acos(), to.acos());
+        (a + (b - a) * p).cos()
+    }
+}
+
+/// Length of one block on the clock.
+const BLOCK_NS: u64 = BLOCK as u64 * 1_000_000_000 / SAMPLE_RATE as u64;
+
 /// One source to mix.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AudioNode {
@@ -22,6 +76,8 @@ pub struct AudioNode {
     pub config: AudioConfig,
     /// Canvases whose mix includes this source (empty = every mix).
     pub canvases: Vec<CanvasId>,
+    /// Scene-change sound fades on some of those canvases (empty = none).
+    pub fades: Vec<Fade>,
 }
 
 /// The set of sources to mix, rebuilt by the engine whenever the project changes.
@@ -116,6 +172,9 @@ struct Channel {
     /// Canvases from the graph (empty = every mix) and the matching bus bits.
     canvases: Vec<CanvasId>,
     buses: u64,
+    /// Sound fades by bus index, and the bits of the buses that have one.
+    fades: Vec<(usize, Fade)>,
+    faded: u64,
 }
 
 /// One canvas's six track mixes.
@@ -245,6 +304,8 @@ impl AudioCore {
                         block: Block::SILENT,
                         canvases: Vec::new(),
                         buses: 0,
+                        fades: Vec::new(),
+                        faded: 0,
                     },
                 );
             }
@@ -268,6 +329,19 @@ impl AudioCore {
                 ch.canvases = node.canvases.clone();
             }
             ch.buses = bus_mask(&self.buses, &ch.canvases);
+            ch.fades.clear();
+            ch.faded = 0;
+            for fade in &node.fades {
+                if let Some(b) = self
+                    .buses
+                    .iter()
+                    .position(|b| b.canvas == Some(fade.canvas))
+                    && ch.buses & (1 << b) != 0
+                {
+                    ch.fades.push((b, *fade));
+                    ch.faded |= 1 << b;
+                }
+            }
             self.order.push(node.source);
         }
     }
@@ -353,9 +427,24 @@ impl AudioCore {
                     if ch.buses & (1 << b) == 0 {
                         continue;
                     }
+                    // A scene-change fade on this canvas: ramp across the block.
+                    let ramp = (ch.faded & (1 << b) != 0).then(|| {
+                        let end = Timestamp(now.0.saturating_add(BLOCK_NS));
+                        ch.fades
+                            .iter()
+                            .filter(|(fb, _)| *fb == b)
+                            .fold((1.0, 1.0), |(g0, g1), (_, f)| {
+                                (g0 * f.level(now), g1 * f.level(end))
+                            })
+                    });
                     for (t, track) in bus.tracks.iter_mut().enumerate() {
-                        if cfg.tracks & (1 << t) != 0 {
-                            track.add(&ch.block);
+                        if cfg.tracks & (1 << t) == 0 {
+                            continue;
+                        }
+                        match ramp {
+                            None | Some((1.0, 1.0)) => track.add(&ch.block),
+                            Some((0.0, 0.0)) => {}
+                            Some((g0, g1)) => track.add_ramped(&ch.block, g0, g1),
                         }
                     }
                 }
@@ -517,6 +606,7 @@ mod tests {
             settings: json!({ "frequency": 1000.0, "level_db": level_db }),
             config,
             canvases: Vec::new(),
+            fades: Vec::new(),
         }
     }
 
@@ -834,5 +924,88 @@ mod tests {
         assert!(!meters.heard_on(discord.source, main));
         assert!(meters.heard_on(discord.source, big));
         assert!(meters.master_of(big).read().peak[0] > meters.master_of(main).read().peak[0]);
+    }
+
+    #[test]
+    fn equal_power_fades_and_carries_on_from_part_way() {
+        assert!((equal_power(1.0, 0.0, 0.5) - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-6);
+        assert!((equal_power(0.0, 1.0, 0.5) - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-6);
+        assert!(equal_power(1.0, 0.0, 1.0).abs() < 1e-6);
+        // Starting from where an interrupted fade was: no jump at p = 0.
+        assert!((equal_power(0.4, 0.0, 0.0) - 0.4).abs() < 1e-6);
+        assert!((equal_power(0.4, 1.0, 0.0) - 0.4).abs() < 1e-6);
+        let f = Fade {
+            canvas: CanvasId::new(),
+            start: Timestamp(1_000),
+            length_ns: 1_000,
+            from: 1.0,
+            to: 0.0,
+        };
+        assert_eq!(f.level(Timestamp(0)), 1.0);
+        assert!(f.level(Timestamp(5_000)) < 1e-6);
+    }
+
+    #[test]
+    fn a_fade_changes_only_its_canvas_mix_and_leaves_volume_alone() {
+        let mut core = AudioCore::new(factory());
+        let (main, big) = (CanvasId::new(), CanvasId::new());
+        let main_peaks = Arc::new(Mutex::new(Vec::new()));
+        let big_peaks = Arc::new(Mutex::new(Vec::new()));
+        core.add_sink(Some(main), Box::new(Capture(main_peaks.clone())));
+        core.add_sink(Some(big), Box::new(Capture(big_peaks.clone())));
+        let mut music = node(-6.0, AudioConfig::default());
+        music.canvases = vec![main, big];
+        // Fades out on main over 100 ms from t = 0.
+        music.fades = vec![Fade {
+            canvas: main,
+            start: Timestamp(0),
+            length_ns: 100_000_000,
+            from: 1.0,
+            to: 0.0,
+        }];
+        let mut muted = node(
+            -6.0,
+            AudioConfig {
+                muted: true,
+                ..AudioConfig::default()
+            },
+        );
+        muted.canvases = vec![main];
+        muted.fades = vec![Fade {
+            canvas: main,
+            start: Timestamp(0),
+            length_ns: 100_000_000,
+            from: 0.0,
+            to: 1.0,
+        }];
+        core.sync(&AudioGraph {
+            nodes: vec![music.clone(), muted],
+            canvases: vec![main, big],
+            ..Default::default()
+        });
+        let full = db::to_gain(-6.0);
+        let at = |ms: u64| Timestamp(ms * 1_000_000);
+        // Half-way: the block from 40 to 50 ms ramps from cos(0.4 · π/2) to about -3 dB.
+        for ms in (0..50).step_by(10) {
+            core.process(at(ms));
+        }
+        let main_level = main_peaks.lock().unwrap().last().unwrap()[0];
+        let big_level = big_peaks.lock().unwrap().last().unwrap()[0];
+        assert!(
+            main_level < full * 0.81 && main_level > full * 0.70,
+            "main {main_level}"
+        );
+        assert!(
+            (big_level - full).abs() < 0.01,
+            "the other canvas keeps it: {big_level}"
+        );
+        for ms in (50..200).step_by(10) {
+            core.process(at(ms));
+        }
+        assert_eq!(
+            main_peaks.lock().unwrap().last().unwrap()[0],
+            0.0,
+            "silent, muted stays muted"
+        );
     }
 }

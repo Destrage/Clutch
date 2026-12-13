@@ -95,6 +95,7 @@ fn fade_blends_in_linear_light_and_ends_on_the_new_scene() {
                 kind: TransitionKind::Fade,
                 duration_ms: 1000,
                 moves: None,
+                sound: None,
             },
             start,
         },
@@ -134,6 +135,7 @@ fn slide_shows_both_scenes_halfway() {
                 },
                 duration_ms: 1000,
                 moves: None,
+                sound: None,
             },
             start: Timestamp::ZERO,
         },
@@ -196,6 +198,7 @@ fn graph_keeps_both_scenes_audio_until_the_transition_ends() {
                 kind: TransitionKind::Fade,
                 duration_ms: 300,
                 moves: None,
+                sound: None,
             },
             start: Timestamp::ZERO,
         },
@@ -244,6 +247,7 @@ fn engine_transition_switches_program_and_expires() {
                 kind: TransitionKind::Fade,
                 duration_ms: 400,
                 moves: None,
+                sound: None,
             }),
         )
         .unwrap();
@@ -286,6 +290,7 @@ fn plain_scene_change_cuts_a_running_transition() {
                 kind: TransitionKind::Fade,
                 duration_ms: 5_000,
                 moves: None,
+                sound: None,
             }),
         )
         .unwrap();
@@ -316,6 +321,7 @@ fn a_copied_canvas_switches_with_its_original_in_one_undo_step() {
         kind: TransitionKind::Fade,
         duration_ms: 5_000,
         moves: None,
+        sound: None,
     };
     engine.transition_to(main, b, Some(fade)).unwrap();
     let snap = engine.snapshot();
@@ -362,6 +368,7 @@ fn transition_setting_is_undoable_and_shaders_are_validated() {
         },
         duration_ms: 800,
         moves: None,
+        sound: None,
     };
     engine
         .execute(Command::SetTransition {
@@ -379,10 +386,39 @@ fn transition_setting_is_undoable_and_shaders_are_validated() {
         },
         duration_ms: 500,
         moves: None,
+        sound: None,
     };
     let err = engine
         .execute(Command::SetTransition { transition: broken })
         .unwrap_err();
     assert!(err.to_string().contains("Line 2"), "{err}");
     assert_eq!(engine.snapshot().transition, Transition::default());
+}
+
+#[test]
+fn a_cut_with_sound_fade_keeps_the_old_sound_until_it_fades_out() {
+    let (project, a, b) = red_and_blue();
+    let canvas = project.canvases[0].id;
+    let red = project.scene(a).unwrap().items[0].source_id().unwrap();
+    let engine = engine_with(project);
+    let cut = Transition {
+        sound: Some(estream_project::SoundFade::default()),
+        ..Transition::CUT
+    };
+    engine.transition_to(canvas, b, Some(cut)).unwrap();
+    assert!(!engine.is_transitioning(canvas), "the picture cuts");
+    let graph = engine.render_graph();
+    let node = graph.audio.nodes.iter().find(|n| n.source == red);
+    let node = node.expect("the old scene is still heard while it fades");
+    assert_eq!(node.fades.len(), 1);
+    assert_eq!(node.fades[0].to, 0.0);
+    assert!(wait_for(
+        || engine
+            .render_graph()
+            .audio
+            .nodes
+            .iter()
+            .all(|n| n.source != red),
+        Duration::from_secs(3)
+    ));
 }

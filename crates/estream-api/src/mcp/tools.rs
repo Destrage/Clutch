@@ -459,7 +459,9 @@ const TOOLS: &[Tool] = &[
         name: "get_transition",
         title: "Get transition",
         description: "The scene transition (one for the whole setup): kind, length, and whether \
-            matching items move to their new place, with which ease.",
+            matching items move to their new place, with which ease, and whether the sound \
+            fades with the scene change (`sound`: absent = off; `length_ms` absent = same as the \
+            transition, 500 ms for a cut).",
         params: none,
         read_only: true,
         destructive: false,
@@ -469,7 +471,9 @@ const TOOLS: &[Tool] = &[
         title: "Set transition",
         description: "Changes the scene transition; parts left out stay. With \
             move_matching on, an item showing the same source in both scenes travels to its \
-            new place instead of fading.",
+            new place instead of fading. With fade_sound on, sources only in the old scene fade out \
+            and sources only in the new scene fade in; sources in both, and global ones \
+            (microphone, desktop audio), carry on. Volume and mute are never changed.",
         params: || {
             (
                 json!({
@@ -479,6 +483,8 @@ const TOOLS: &[Tool] = &[
                     "move_matching": { "type": "boolean" },
                     "ease": { "type": "string", "enum": ["smooth", "spring", "linear"] },
                     "curved": { "type": "boolean", "description": "Moves travel on an arc." },
+                    "fade_sound": { "type": "boolean", "description": "Fade the sound with the scene change." },
+                    "sound_ms": { "type": "integer", "description": "Sound fade length in ms; 0 = same as the transition (500 ms for a cut)." },
                 }),
                 &[],
             )

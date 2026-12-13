@@ -540,6 +540,9 @@ export component TransitionBar inherits Rectangle {
     in property <bool> moves;
     in property <int> move-ease;
     in property <bool> move-curved;
+    /// "Fade the sound" and its own length in ms (0 = same as the transition).
+    in property <bool> sound;
+    in property <float> sound-ms;
     callback set(string, float);
     callback edit-shader();
 
@@ -624,6 +627,26 @@ export component TransitionBar inherits Rectangle {
             checked: root.move-curved;
             toggled(on) => { root.set("move-curved", on ? 1 : 0); }
         }
+        Toggle {
+            label: "Fade the sound";
+            checked: root.sound;
+            toggled(on) => { root.set("sound", on ? 1 : 0); }
+        }
+        if root.sound: Segmented {
+            label: "Sound fade length";
+            options: ["Same as the transition", "Own"];
+            current: root.sound-ms > 0 ? 1 : 0;
+            selected(i) => { root.set("sound-own", i); }
+        }
+        if root.sound && root.sound-ms > 0: NumberField {
+            label: "";
+            value: root.sound-ms;
+            minimum: 50;
+            maximum: 10000;
+            step: 50;
+            suffix: "ms";
+            changed(v) => { root.set("sound-ms", v); }
+        }
     }
 }
 
@@ -644,6 +667,8 @@ export component ScenesPanel inherits Panel {
     in property <bool> transition-moves;
     in property <int> transition-move-ease;
     in property <bool> transition-move-curved;
+    in property <bool> transition-sound;
+    in property <float> transition-sound-ms;
     callback transition-set(string, float);
     callback edit-shader();
 
@@ -757,6 +782,8 @@ export component ScenesPanel inherits Panel {
         moves: root.transition-moves;
         move-ease: root.transition-move-ease;
         move-curved: root.transition-move-curved;
+        sound: root.transition-sound;
+        sound-ms: root.transition-sound-ms;
         set(k, v) => { root.transition-set(k, v); }
         edit-shader => { root.edit-shader(); }
     }

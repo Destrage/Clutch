@@ -5,7 +5,9 @@
 use crate::studio::Studio;
 use estream_core::{MacroId, PadId, SceneId, SourceId};
 use estream_engine::Command;
-use estream_project::{Ease, Macro, MoveSettings, Project, Step, Transition, Trigger, walk_steps};
+use estream_project::{
+    Ease, Macro, MoveSettings, Project, SoundFade, Step, Transition, Trigger, walk_steps,
+};
 use serde_json::{Value, json};
 
 fn snapshot(studio: &dyn Studio) -> Result<std::sync::Arc<Project>, String> {
@@ -331,6 +333,23 @@ pub fn set_transition(studio: &dyn Studio, args: &Value) -> Result<String, Strin
     } else if ease.is_some() || curved == Some(true) {
         return Err("Move matching items is off: set `move_matching` to true as well".into());
     }
+    match args.get("fade_sound").and_then(Value::as_bool) {
+        Some(false) => t.sound = None,
+        Some(true) => {
+            t.sound.get_or_insert_with(SoundFade::default);
+        }
+        None => {}
+    }
+    if let Some(ms) = args.get("sound_ms").filter(|v| !v.is_null()) {
+        let Some(sound) = t.sound.as_mut() else {
+            return Err("Fade the sound is off: set `fade_sound` to true as well".into());
+        };
+        sound.length_ms = match ms.as_u64() {
+            Some(0) => None,
+            Some(ms) => Some(u32::try_from(ms.min(10_000)).unwrap_or(10_000)),
+            None => return Err("`sound_ms` is a number of ms (0 = same as the transition)".into()),
+        };
+    }
     execute(
         studio,
         Command::SetTransition {
@@ -345,8 +364,15 @@ pub fn set_transition(studio: &dyn Studio, args: &Value) -> Result<String, Strin
         ),
         None => String::new(),
     };
+    let sound = match t.sound {
+        Some(SoundFade {
+            length_ms: Some(ms),
+        }) => format!(", fading the sound over {ms} ms"),
+        Some(_) => ", fading the sound with it".to_owned(),
+        None => String::new(),
+    };
     Ok(format!(
-        "Scenes change with {} ({} ms){moves}",
+        "Scenes change with {} ({} ms){moves}{sound}",
         t.kind.label(),
         t.duration_ms
     ))

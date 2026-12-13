@@ -1,7 +1,7 @@
 //! Immutable render graph: the flattened, render-ready view of a project that
 //! the engine thread hands to the video thread after every change.
 
-use estream_audio::{AudioGraph, AudioNode};
+use estream_audio::{AudioGraph, AudioNode, Fade};
 use estream_core::{
     BlendMode, CanvasId, Crop, ItemTransform, Rational, Rgba8, SceneId, SourceId, Timestamp,
 };
@@ -19,6 +19,8 @@ pub struct ViewState {
     /// Studio-mode Preview scene per canvas (absent = studio mode off).
     pub preview: HashMap<CanvasId, SceneId>,
     pub transitions: HashMap<CanvasId, ActiveTransition>,
+    /// Sound fades of the latest scene change per canvas ("Fade the sound").
+    pub sound: HashMap<CanvasId, SoundRun>,
     /// Show and hide animations started by visibility changes.
     pub item_animations: HashMap<estream_core::ItemId, ItemAnimationRun>,
 }
@@ -256,6 +258,7 @@ impl RenderGraph {
                 settings: runtime_settings(s, &project.variables),
                 config: s.audio.clone(),
                 canvases: vec![*canvas],
+                fades: Vec::new(),
             }));
         Self {
             revision,
@@ -331,9 +334,141 @@ fn stinger_source(canvas: CanvasId, t: &ActiveTransition) -> Option<(SourceDef, 
     Some((def, *point_ms as u64 * 1_000_000))
 }
 
+/// The sound fades of one scene change on one canvas ("Fade the sound"): sources only in the
+/// scene being left fade out, sources only in the new scene fade in, and sources in both (or
+/// global) carry on untouched.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SoundRun {
+    pub fades: Vec<(SourceId, Fade)>,
+}
+
+impl SoundRun {
+    /// The fades for a change of `canvas` from `from` to `to` with `transition` at `start`, or
+    /// `None` if its sound doesn't fade (or nothing changes). `previous` is this canvas's run
+    /// still going, if any: every source starts from the level it is at in it.
+    pub fn new(
+        project: &Project,
+        canvas: CanvasId,
+        from: Option<SceneId>,
+        to: Option<SceneId>,
+        transition: &Transition,
+        start: Timestamp,
+        previous: Option<&SoundRun>,
+    ) -> Option<Self> {
+        let windows = transition.sound_windows()?;
+        let at = |(offset, length): (u32, u32)| {
+            (
+                Timestamp(start.0.saturating_add(u64::from(offset) * 1_000_000)),
+                u64::from(length) * 1_000_000,
+            )
+        };
+        let old = scene_sounds(project, from);
+        let new = scene_sounds(project, to);
+        let level = |s: SourceId| previous.and_then(|p| p.level(s, start));
+        // What is heard now: the old scene, plus sources still fading out of an earlier change.
+        let mut heard: Vec<(SourceId, f32)> =
+            old.iter().map(|s| (*s, level(*s).unwrap_or(1.0))).collect();
+        for (s, _) in previous.map_or(&[][..], |p| &p.fades) {
+            if !heard.iter().any(|(h, _)| h == s)
+                && let Some(l) = level(*s).filter(|l| *l > 0.0)
+            {
+                heard.push((*s, l));
+            }
+        }
+        let mut fades = Vec::new();
+        for &(source, from_level) in &heard {
+            let to_level = if new.contains(&source) { 1.0 } else { 0.0 };
+            if (from_level - to_level).abs() < 1e-4 {
+                continue;
+            }
+            let window = if to_level > 0.0 {
+                windows.fade_in
+            } else {
+                windows.fade_out
+            };
+            let (start, length_ns) = at(window);
+            fades.push((
+                source,
+                Fade {
+                    canvas,
+                    start,
+                    length_ns,
+                    from: from_level,
+                    to: to_level,
+                },
+            ));
+        }
+        let (in_start, in_length) = at(windows.fade_in);
+        if in_length > 0 {
+            for source in new.iter().filter(|s| !heard.iter().any(|(h, _)| h == *s)) {
+                fades.push((
+                    *source,
+                    Fade {
+                        canvas,
+                        start: in_start,
+                        length_ns: in_length,
+                        from: 0.0,
+                        to: 1.0,
+                    },
+                ));
+            }
+        }
+        (!fades.is_empty()).then_some(Self { fades })
+    }
+
+    /// When the last fade ends.
+    pub fn end(&self) -> Timestamp {
+        self.fades
+            .iter()
+            .map(|(_, f)| f.end())
+            .max()
+            .unwrap_or(Timestamp(0))
+    }
+
+    /// The level of `source` at `t` in this run (`None` = it doesn't fade here).
+    pub fn level(&self, source: SourceId, t: Timestamp) -> Option<f32> {
+        self.fades
+            .iter()
+            .find(|(s, _)| *s == source)
+            .map(|(_, f)| f.level(t))
+    }
+
+    /// Sources fading out: still heard (though no longer shown) until the run ends.
+    fn fading_out(&self) -> impl Iterator<Item = SourceId> + '_ {
+        self.fades
+            .iter()
+            .filter(|(_, f)| f.to == 0.0)
+            .map(|(s, _)| *s)
+    }
+}
+
+/// The sources visible in `scene` that play there, not counting global ones (those are
+/// heard everywhere).
+pub fn scene_sounds(project: &Project, scene: Option<SceneId>) -> Vec<SourceId> {
+    let mut out = Vec::new();
+    if let Some(scene) = scene.and_then(|id| project.scene(id)) {
+        visible_sources(&scene.items, &mut out);
+    }
+    out.retain(|id| project.source(*id).is_some_and(|s| !s.audio.global));
+    out
+}
+
+fn visible_sources(items: &[SceneItem], out: &mut Vec<SourceId>) {
+    for item in items.iter().filter(|i| i.visible) {
+        match &item.content {
+            ItemContent::Source { source } => {
+                if !out.contains(source) {
+                    out.push(*source);
+                }
+            }
+            ItemContent::Group { items } => visible_sources(items, out),
+        }
+    }
+}
+
 /// Global audio sources (heard on every canvas), then the sources visible in each canvas's
-/// active scene (and in the scene being left while a transition runs), each listed once with
-/// the canvases whose mix it belongs to.
+/// active scene (and in the scene being left while a transition or its sound fade runs), each
+/// listed once with the canvases whose mix it belongs to and its sound fades there.
 fn audio_graph(project: &Project, view: &ViewState, now: Timestamp) -> AudioGraph {
     let mut heard: Vec<(SourceId, Vec<CanvasId>)> = project
         .sources
@@ -342,18 +477,6 @@ fn audio_graph(project: &Project, view: &ViewState, now: Timestamp) -> AudioGrap
         .map(|s| (s.id, Vec::new()))
         .collect();
     let globals = heard.len();
-    fn visible(items: &[SceneItem], out: &mut Vec<SourceId>) {
-        for item in items.iter().filter(|i| i.visible) {
-            match &item.content {
-                ItemContent::Source { source } => {
-                    if !out.contains(source) {
-                        out.push(*source);
-                    }
-                }
-                ItemContent::Group { items } => visible(items, out),
-            }
-        }
-    }
     let mut on_canvas = Vec::new();
     for canvas in &project.canvases {
         let leaving = view
@@ -361,10 +484,16 @@ fn audio_graph(project: &Project, view: &ViewState, now: Timestamp) -> AudioGrap
             .get(&canvas.id)
             .filter(|t| t.end() > now)
             .and_then(|t| t.from);
+        let sound = view.sound.get(&canvas.id).filter(|r| r.end() > now);
         on_canvas.clear();
         for id in [canvas.active_scene, leaving].into_iter().flatten() {
             if let Some(scene) = project.scene(id) {
-                visible(&scene.items, &mut on_canvas);
+                visible_sources(&scene.items, &mut on_canvas);
+            }
+        }
+        for source in sound.into_iter().flat_map(SoundRun::fading_out) {
+            if !on_canvas.contains(&source) {
+                on_canvas.push(source);
             }
         }
         for source in &on_canvas {
@@ -375,15 +504,26 @@ fn audio_graph(project: &Project, view: &ViewState, now: Timestamp) -> AudioGrap
             }
         }
     }
+    let fades = |id: SourceId| -> Vec<Fade> {
+        view.sound
+            .values()
+            .filter(|r| r.end() > now)
+            .flat_map(|r| r.fades.iter())
+            .filter(|(s, _)| *s == id)
+            .map(|(_, f)| *f)
+            .collect()
+    };
     AudioGraph {
         nodes: heard
             .into_iter()
-            .filter_map(|(id, canvases)| project.source(id).map(|s| (s, canvases)))
-            .map(|(s, canvases)| AudioNode {
+            .enumerate()
+            .filter_map(|(i, (id, canvases))| project.source(id).map(|s| (i, s, canvases)))
+            .map(|(i, s, canvases)| AudioNode {
                 source: s.id,
                 kind: s.kind.clone(),
                 settings: runtime_settings(s, &project.variables),
                 config: s.audio.clone(),
+                fades: if i < globals { Vec::new() } else { fades(s.id) },
                 canvases,
             })
             .collect(),
@@ -730,6 +870,7 @@ mod tests {
                     kind: TransitionKind::Fade,
                     duration_ms: 1000,
                     moves: moves.then(MoveSettings::default),
+                    sound: None,
                 },
                 start: Timestamp(1_000_000_000),
             },
