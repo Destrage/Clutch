@@ -45,5 +45,5 @@ ending the stream everywhere.
 - Affected code: `crates/estream-api` (`mcp/tools.rs`, `studio.rs` trait), `apps/estream`
   (`app.rs` Studio implementation, `golive.rs` reused for details, `youtube.rs` broadcast read
   back), frame readback shared with `add-youtube-thumbnail`.
-- YouTube API quota: `liveBroadcasts.list` is 1 unit per call; `get_live_outputs` caches it for
-  30 seconds.
+- YouTube API quota: `get_live_outputs` reads the broadcasts and streams, about 4 units a call of
+  the daily 10,000.

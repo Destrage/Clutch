@@ -48,6 +48,37 @@ pub enum MediaAction {
     Previous,
 }
 
+/// An answer that comes later (from the network or the GPU), sent once on this channel.
+pub type Later = crossbeam_channel::Receiver<Result<serde_json::Value, String>>;
+
+/// A streaming destination, for listing.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OutputInfo {
+    pub name: String,
+    /// "YouTube", "Twitch", "Kick" or "Custom".
+    pub platform: String,
+    /// Included in the next Go live.
+    pub enabled: bool,
+    /// YouTube: "horizontal" or "vertical".
+    pub feed: Option<String>,
+    /// The canvas it sends, by name.
+    pub canvas: String,
+    /// "1920 × 1080" as sent.
+    pub size: String,
+    /// "offline", "connecting", "live" or "reconnecting".
+    pub state: String,
+    /// What went wrong last, while running.
+    pub error: Option<String>,
+}
+
+/// What to do with one running destination.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutputAction {
+    Start,
+    Stop,
+    Restart,
+}
+
 /// The app side of the API. Implemented by the studio app (and by a fake in tests).
 pub trait Studio {
     /// The running engine (`None` while no collection is open).
@@ -152,6 +183,60 @@ pub trait Studio {
         _camera: bool,
     ) -> Result<String, String> {
         Err("templates aren't available here".into())
+    }
+
+    /// While Go live is getting ready (a broadcast being prepared, or the Go live window open
+    /// for the user), what is happening; `None` otherwise.
+    fn going_live(&self) -> Option<String> {
+        None
+    }
+
+    /// The streaming destinations.
+    fn outputs(&self) -> Vec<OutputInfo> {
+        Vec::new()
+    }
+
+    /// Turns destination `name` on or off for the next Go live and/or changes its canvas (by
+    /// name). Returns what changed.
+    fn set_output(
+        &mut self,
+        name: &str,
+        _enabled: Option<bool>,
+        _canvas: Option<&str>,
+    ) -> Result<String, String> {
+        Err(format!("no destination named “{name}”"))
+    }
+
+    /// Starts, stops or reconnects one destination; the others keep streaming.
+    fn output_action(&mut self, name: &str, _action: OutputAction) -> Result<String, String> {
+        Err(format!("no destination named “{name}”"))
+    }
+
+    /// The running destinations with what the platforms report (YouTube's broadcast).
+    fn live_outputs(&mut self) -> Result<Later, String> {
+        Err("outputs aren't available here".into())
+    }
+
+    /// The open setup's stream details for `platform` ("youtube", "twitch" or "kick"); while
+    /// live, what the platform has now.
+    fn stream_details(&mut self, _platform: &str) -> Result<Later, String> {
+        Err("stream details aren't available here".into())
+    }
+
+    /// Sets some of `platform`'s stream details: saved in the open setup, and sent to the
+    /// platform while live.
+    fn set_stream_details(
+        &mut self,
+        _platform: &str,
+        _values: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<Later, String> {
+        Err("stream details aren't available here".into())
+    }
+
+    /// A JPEG of canvas `canvas`'s current picture (`None`: the main canvas), at most
+    /// `long_side` pixels on its long side: `{ "_image": base64, "canvas", "size" }`.
+    fn canvas_image(&mut self, _canvas: Option<&str>, _long_side: u32) -> Result<Later, String> {
+        Err("canvas pictures aren't available here".into())
     }
 }
 

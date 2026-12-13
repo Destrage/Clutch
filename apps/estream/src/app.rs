@@ -35,6 +35,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 mod mask_ui;
+mod mcp_output;
 mod motion_ui;
 mod shared_macros;
 mod shared_variables;
@@ -310,6 +311,8 @@ pub struct App {
     /// Setting up the stream details before going live (the Go live window, or the same work
     /// without it).
     details: Option<crate::golive::Window>,
+    /// AI assistants reading or setting stream details (windows that aren't shown).
+    mcp_details: Vec<mcp_output::DetailsJob>,
     /// The set of details the Go live window works with ("" the open setup's chosen one).
     details_set_name: String,
     /// The Go live window's sections, updated in place: a new model on every search result
@@ -1454,6 +1457,7 @@ impl App {
             yt_watch: None,
             yt_created: None,
             details: None,
+            mcp_details: Vec::new(),
             details_set_name: String::new(),
             details_model: Rc::new(VecModel::default()),
             share_youtube: HashMap::new(),
@@ -8130,31 +8134,9 @@ impl App {
             w.set_details_set_naming("".into());
             w.set_details_set_error("".into());
         }
-        let mut lines = Vec::new();
-        let mut link = None;
-        let setup = self.collection_name();
         // The window's set keeps them too, for the setup's next Go live, and is its choice.
         let set = self.details_set();
-        self.settings.choose_set(&setup, &set);
-        for (config, a) in applied {
-            if let Some(d) = self.settings.destinations.get_mut(config) {
-                d.details = a.details.clone().or(&d.details);
-                d.keep_setup_details(&setup, &set, a.details);
-                if let Some(setup) = a.switch {
-                    d.stream.server = setup.server;
-                    d.set_key(&setup.key);
-                }
-            }
-            if let Some(id) = a.created {
-                self.yt_created = Some((id, Instant::now()));
-            }
-            if let Some(url) = &a.link {
-                self.share_youtube.insert(config, url.clone());
-            }
-            link = link.or(a.link);
-            lines.push(a.message);
-        }
-        self.settings.save(&self.paths.settings());
+        let (mut lines, link) = self.remember_applied(applied, &set);
         if !window.errors.is_empty() {
             // Without the window: going live anyway, with what went wrong.
             lines.extend(window.errors.iter().cloned());
@@ -8184,6 +8166,40 @@ impl App {
         {
             self.toast_with_action(text, false, "Open on YouTube", ToastAction::OpenUrl(url));
         }
+    }
+
+    /// Keeps what was applied on each platform (by settings index) as that destination's last
+    /// details and in the open setup's set `set` (which becomes its choice). Returns a line per
+    /// platform and the YouTube watch link, if any.
+    fn remember_applied(
+        &mut self,
+        applied: Vec<(usize, crate::golive::Applied)>,
+        set: &str,
+    ) -> (Vec<String>, Option<String>) {
+        let mut lines = Vec::new();
+        let mut link = None;
+        let setup = self.collection_name();
+        self.settings.choose_set(&setup, set);
+        for (config, a) in applied {
+            if let Some(d) = self.settings.destinations.get_mut(config) {
+                d.details = a.details.clone().or(&d.details);
+                d.keep_setup_details(&setup, set, a.details);
+                if let Some(setup) = a.switch {
+                    d.stream.server = setup.server;
+                    d.set_key(&setup.key);
+                }
+            }
+            if let Some(id) = a.created {
+                self.yt_created = Some((id, Instant::now()));
+            }
+            if let Some(url) = &a.link {
+                self.share_youtube.insert(config, url.clone());
+            }
+            link = link.or(a.link);
+            lines.push(a.message);
+        }
+        self.settings.save(&self.paths.settings());
+        (lines, link)
     }
 
     pub fn details_text(&mut self, row: i32, field: &str, value: &str) {
@@ -8521,6 +8537,11 @@ impl App {
     /// Sets up the details of `configs` (settings indices), as Go Live does, then starts just
     /// those destinations.
     fn open_live_start(&mut self, configs: Vec<usize>) {
+        self.live_start(configs, self.settings.ask_details);
+    }
+
+    /// As [`Self::open_live_start`], showing the window only when `ask`.
+    fn live_start(&mut self, configs: Vec<usize>, ask: bool) {
         let dests: Vec<(usize, &crate::settings::DestinationConfig)> = configs
             .iter()
             .filter_map(|&c| Some((c, self.settings.destinations.get(c)?)))
@@ -8532,7 +8553,7 @@ impl App {
         let set = self.settings.chosen_set(&setup);
         self.details_set_name.clear();
         let portrait = self.portrait_dests(&dests);
-        let mut window = if self.settings.ask_details {
+        let mut window = if ask {
             crate::golive::Window::open(&dests, self.golive_sessions(), &setup, &set)
         } else {
             crate::golive::Window::remembered(&dests, self.golive_sessions(), &setup, &set)
@@ -8542,7 +8563,7 @@ impl App {
             self.start_destinations(&configs, Vec::new());
             return;
         }
-        self.details_shown = self.settings.ask_details;
+        self.details_shown = ask;
         self.details_only = configs;
         self.details = Some(window);
         if self.details_shown {
@@ -13691,6 +13712,7 @@ impl App {
             mcp.tick(self, allow);
             self.mcp = Some(mcp);
         }
+        self.tick_mcp_details();
     }
 
     /// Starts, restarts or stops the AI assistant endpoint to match the settings.
@@ -16037,6 +16059,63 @@ impl estream_api::Studio for App {
         self.engine.as_ref()
     }
 
+    fn going_live(&self) -> Option<String> {
+        let asks = self.details.as_ref()?.going_live()?;
+        Some(if asks {
+            "Waiting for the user: Clutch's Go live window is open for them to check the \
+             details and click Go live"
+        } else {
+            "Getting ready: Clutch is preparing the platforms' broadcasts, and the destinations \
+             start in a few seconds"
+        }
+        .into())
+    }
+
+    fn outputs(&self) -> Vec<estream_api::studio::OutputInfo> {
+        self.mcp_outputs()
+    }
+
+    fn set_output(
+        &mut self,
+        name: &str,
+        enabled: Option<bool>,
+        canvas: Option<&str>,
+    ) -> Result<String, String> {
+        self.mcp_set_output(name, enabled, canvas)
+    }
+
+    fn output_action(
+        &mut self,
+        name: &str,
+        action: estream_api::studio::OutputAction,
+    ) -> Result<String, String> {
+        self.mcp_output_action(name, action)
+    }
+
+    fn live_outputs(&mut self) -> Result<estream_api::studio::Later, String> {
+        self.mcp_live_outputs()
+    }
+
+    fn stream_details(&mut self, platform: &str) -> Result<estream_api::studio::Later, String> {
+        self.mcp_details(platform, None)
+    }
+
+    fn set_stream_details(
+        &mut self,
+        platform: &str,
+        values: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<estream_api::studio::Later, String> {
+        self.mcp_details(platform, Some(values.clone()))
+    }
+
+    fn canvas_image(
+        &mut self,
+        canvas: Option<&str>,
+        long_side: u32,
+    ) -> Result<estream_api::studio::Later, String> {
+        self.mcp_canvas_image(canvas, long_side)
+    }
+
     fn collection_name(&self) -> String {
         App::collection_name(self)
     }
@@ -16166,7 +16245,9 @@ impl estream_api::Studio for App {
                 self.toggle_vcam();
             }
         }
-        if active && !running(self) {
+        let getting_ready =
+            output == Output::Stream && estream_api::Studio::going_live(self).is_some();
+        if active && !running(self) && !getting_ready {
             return Err(match output {
                 Output::Stream => "couldn't go live (check the stream destinations in Clutch)",
                 Output::Record => "couldn't start recording (see Clutch for details)",

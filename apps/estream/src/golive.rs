@@ -796,6 +796,285 @@ impl Window {
         }
     }
 
+    // ---- For AI assistants (MCP) ----
+
+    /// The first section for `platform` ("youtube", "twitch" or "kick").
+    pub fn section_of_platform(&self, platform: &str) -> Option<usize> {
+        self.sections
+            .iter()
+            .position(|s| !s.skipped && platform_name(&s.form).eq_ignore_ascii_case(platform))
+    }
+
+    /// Whether this is going live (with the window open, or preparing without it): `Some(true)`
+    /// when the user has to confirm in the window.
+    pub fn going_live(&self) -> Option<bool> {
+        (!self.live && !self.saving).then_some(!self.auto)
+    }
+
+    /// Whether section `i` has loaded (and can be filled in and applied).
+    pub fn is_ready(&self, i: usize) -> bool {
+        matches!(
+            self.sections.get(i).map(|s| &s.state),
+            Some(SectionState::Ready | SectionState::ApplyFailed(_))
+        )
+    }
+
+    /// Why section `i` couldn't load, if it couldn't.
+    pub fn load_error(&self, i: usize) -> Option<String> {
+        match self.sections.get(i).map(|s| &s.state) {
+            Some(SectionState::LoadFailed(e)) => Some(e.clone()),
+            _ => None,
+        }
+    }
+
+    /// Why applying section `i` failed, if it did.
+    pub fn apply_error(&self, i: usize) -> Option<String> {
+        match self.sections.get(i).map(|s| &s.state) {
+            Some(SectionState::ApplyFailed(e)) => Some(e.clone()),
+            _ => None,
+        }
+    }
+
+    /// Fills section `i`'s form from an assistant's values (fields as in the
+    /// `set_stream_details` tool). A Twitch or Kick category needs a search: its name is
+    /// returned, and [`Self::pick_category`] finishes it once the search has run.
+    pub fn set_values(
+        &mut self,
+        i: usize,
+        values: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<Option<String>, String> {
+        use serde_json::Value;
+        let text = |key: &str| -> Result<Option<String>, String> {
+            match values.get(key) {
+                None | Some(Value::Null) => Ok(None),
+                Some(Value::String(s)) => Ok(Some(s.clone())),
+                Some(_) => Err(format!("`{key}` should be text")),
+            }
+        };
+        let Some(s) = self.sections.get_mut(i) else {
+            return Err("That platform isn't set up for this stream".into());
+        };
+        let platform = platform_name(&s.form);
+        let allowed: &[&str] = match &s.form {
+            Form::YouTube { .. } => &[
+                "title",
+                "description",
+                "category",
+                "privacy",
+                "made_for_kids",
+                "latency",
+            ],
+            Form::Twitch { .. } => &["title", "category", "tags", "language"],
+            Form::Kick { .. } => &["title", "category"],
+        };
+        if let Some(other) = values.keys().find(|k| !allowed.contains(&k.as_str())) {
+            return Err(format!(
+                "{platform} has no “{other}”. It has: {}",
+                allowed.join(", ")
+            ));
+        }
+        let mut search = None;
+        match &mut s.form {
+            Form::YouTube {
+                details, loaded, ..
+            } => {
+                if let Some(t) = text("title")? {
+                    details.title = one_line(&t);
+                }
+                if let Some(d) = text("description")? {
+                    details.description = d;
+                }
+                if let Some(p) = text("privacy")? {
+                    let p = p.to_ascii_lowercase();
+                    if !PRIVACY.contains(&p.as_str()) {
+                        return Err("`privacy` is public, unlisted or private".into());
+                    }
+                    details.privacy = p;
+                }
+                match values.get("made_for_kids") {
+                    None | Some(Value::Null) => {}
+                    Some(Value::Bool(b)) => details.made_for_kids = *b,
+                    Some(_) => return Err("`made_for_kids` should be true or false".into()),
+                }
+                if let Some(l) = text("latency")? {
+                    details.latency = match l.to_ascii_lowercase().replace([' ', '-'], "_").as_str()
+                    {
+                        "normal" => Latency::Normal,
+                        "low" => Latency::Low,
+                        "ultra_low" | "ultralow" => Latency::UltraLow,
+                        _ => return Err("`latency` is normal, low or ultra_low".into()),
+                    };
+                }
+                if let Some(c) = text("category")? {
+                    let categories = loaded
+                        .as_ref()
+                        .map(|l| l.categories.as_slice())
+                        .unwrap_or(&[]);
+                    let found = categories
+                        .iter()
+                        .find(|(_, n)| n.eq_ignore_ascii_case(c.trim()))
+                        .ok_or_else(|| {
+                            let names: Vec<&str> =
+                                categories.iter().map(|(_, n)| n.as_str()).collect();
+                            format!(
+                                "YouTube has no category “{c}”. Categories: {}",
+                                names.join(", ")
+                            )
+                        })?;
+                    details.category = found.0.clone();
+                }
+            }
+            Form::Twitch { details, .. } => {
+                if let Some(t) = text("title")? {
+                    details.title = one_line(&t);
+                }
+                match values.get("tags") {
+                    None | Some(Value::Null) => {}
+                    Some(Value::String(t)) => details.tags = split_tags(t),
+                    Some(Value::Array(list)) => {
+                        details.tags = list
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::trim)
+                            .filter(|t| !t.is_empty())
+                            .map(str::to_owned)
+                            .collect();
+                    }
+                    Some(_) => return Err("`tags` should be a list of words".into()),
+                }
+                if let Some(l) = text("language")? {
+                    let l = l.trim().to_ascii_lowercase();
+                    let known = LANGUAGES
+                        .iter()
+                        .find(|(c, n)| *c == l || n.eq_ignore_ascii_case(&l));
+                    details.language = known.map_or(l, |(c, _)| (*c).to_owned());
+                }
+                search = text("category")?;
+            }
+            Form::Kick { details, .. } => {
+                if let Some(t) = text("title")? {
+                    details.title = one_line(&t);
+                }
+                search = text("category")?;
+            }
+        }
+        if let Some(name) = &search {
+            self.text(i, "category-search", name);
+        }
+        Ok(search)
+    }
+
+    /// After [`Self::set_values`] started a category search for `name`: picks the result with
+    /// that name, else the first. `None` while the search hasn't answered; `Some(false)` when
+    /// it found nothing.
+    pub fn pick_category(&mut self, i: usize, name: &str) -> Option<bool> {
+        let (results, waiting): (Vec<String>, bool) = match &self.sections.get(i)?.form {
+            Form::Twitch {
+                results,
+                search,
+                asked,
+                ..
+            } => (
+                results.iter().map(|(_, n, _)| n.clone()).collect(),
+                search.is_some() || asked.is_some(),
+            ),
+            Form::Kick {
+                results,
+                search,
+                asked,
+                ..
+            } => (
+                results.iter().map(|(_, n, _)| n.clone()).collect(),
+                search.is_some() || asked.is_some(),
+            ),
+            Form::YouTube { .. } => return Some(true),
+        };
+        if waiting {
+            return None;
+        }
+        if results.is_empty() {
+            return Some(false);
+        }
+        let index = results
+            .iter()
+            .position(|n| n.eq_ignore_ascii_case(name.trim()))
+            .unwrap_or(0);
+        self.choose(i, "category", i32::try_from(index).unwrap_or(0));
+        Some(true)
+    }
+
+    /// What YouTube would refuse in section `i`'s title or description.
+    pub fn text_problem(&self, i: usize) -> Option<String> {
+        match self.sections.get(i).map(|s| &s.form) {
+            Some(Form::YouTube { details, .. }) => youtube_text_problem(details),
+            _ => None,
+        }
+    }
+
+    /// Leaves out every section but `i` (applying then touches only that platform).
+    pub fn only(&mut self, i: usize) {
+        for (k, s) in self.sections.iter_mut().enumerate() {
+            if k != i {
+                s.skipped = true;
+            }
+        }
+    }
+
+    /// Section `i`'s details as an assistant reads them.
+    pub fn details_json(&self, i: usize) -> serde_json::Value {
+        use serde_json::json;
+        let Some(s) = self.sections.get(i) else {
+            return json!({});
+        };
+        match &s.form {
+            Form::YouTube {
+                loaded,
+                choice,
+                details,
+            } => {
+                let category = loaded
+                    .as_ref()
+                    .and_then(|l| l.categories.iter().find(|(id, _)| *id == details.category))
+                    .map(|(_, n)| n.clone());
+                let broadcast = choice
+                    .checked_sub(1)
+                    .and_then(|n| loaded.as_ref()?.broadcasts.get(n))
+                    .map_or_else(|| "New broadcast".to_owned(), broadcast_label);
+                json!({
+                    "platform": "youtube",
+                    "destination": s.name,
+                    "broadcast": broadcast,
+                    "title": one_line(&details.title),
+                    "description": details.description,
+                    "category": category,
+                    "privacy": details.privacy,
+                    "made_for_kids": details.made_for_kids,
+                    "latency": match details.latency {
+                        Latency::Normal => "normal",
+                        Latency::Low => "low",
+                        Latency::UltraLow => "ultra_low",
+                    },
+                    "vertical_canvas": "Set in YouTube Studio only (YouTube's API has no setting for it). Check it on the broadcast's page in Studio before going live.",
+                    "studio_link": self.studio_link(i),
+                })
+            }
+            Form::Twitch { details, .. } => json!({
+                "platform": "twitch",
+                "destination": s.name,
+                "title": one_line(&details.title),
+                "category": details.category,
+                "tags": details.tags,
+                "language": details.language,
+            }),
+            Form::Kick { details, .. } => json!({
+                "platform": "kick",
+                "destination": s.name,
+                "title": one_line(&details.title),
+                "category": details.category,
+            }),
+        }
+    }
+
     // ---- Background work ----
 
     /// Runs the category searches whose typing has paused.
@@ -1642,6 +1921,130 @@ mod tests {
                 .unwrap()
                 .contains("a title")
         );
+    }
+
+    fn values(v: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
+        v.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn an_assistant_fills_in_the_form_by_name() {
+        let d = kick_destination();
+        let mut w = Window::saving(&[(0, &d)], sessions(), "PUBG", DEFAULT_SET);
+        let i = w.section_of_platform("kick").unwrap();
+        assert!(w.is_ready(i));
+        assert_eq!(w.section_of_platform("youtube"), None);
+        // A title is one line; a field Kick doesn't have is named.
+        let search = w
+            .set_values(i, &values(serde_json::json!({ "title": "PUBG\nduos" })))
+            .unwrap();
+        assert_eq!(search, None);
+        assert_eq!(kick_form(&w).title, "PUBG duos");
+        let e = w
+            .set_values(i, &values(serde_json::json!({ "tags": ["fps"] })))
+            .unwrap_err();
+        assert!(e.contains("Kick has no “tags”"), "{e}");
+        // A category is searched for; the result with its name is picked.
+        let search = w
+            .set_values(
+                i,
+                &values(serde_json::json!({ "category": "Apex Legends" })),
+            )
+            .unwrap();
+        assert_eq!(search.as_deref(), Some("Apex Legends"));
+        assert_eq!(w.pick_category(i, "Apex Legends"), None, "still searching");
+        if let Form::Kick {
+            results,
+            search,
+            asked,
+            ..
+        } = &mut w.sections[i].form
+        {
+            (*search, *asked) = (None, None);
+            *results = vec![
+                (1, "Apex Legends Mobile".into(), String::new()),
+                (2, "Apex Legends".into(), String::new()),
+            ];
+        }
+        assert_eq!(w.pick_category(i, "apex legends"), Some(true));
+        assert_eq!(kick_form(&w).category, "Apex Legends");
+        assert_eq!(kick_form(&w).category_id, 2);
+        let json = w.details_json(i);
+        assert_eq!(json["category"], "Apex Legends");
+        assert_eq!(json["title"], "PUBG duos");
+    }
+
+    #[test]
+    fn an_assistant_sets_youtube_details_and_learns_about_the_vertical_canvas() {
+        let d = kick_destination();
+        let mut w = Window::saving(&[(0, &d)], sessions(), "PUBG", DEFAULT_SET);
+        w.sections.push(Section {
+            config: 1,
+            name: "YouTube".into(),
+            state: SectionState::Ready,
+            skipped: false,
+            given_up: false,
+            tried: false,
+            applying: false,
+            key: String::new(),
+            saved: StreamDetails::default(),
+            own: false,
+            form: Form::YouTube {
+                loaded: Some(YouTubeLoaded {
+                    broadcasts: Vec::new(),
+                    categories: vec![
+                        ("20".into(), "Gaming".into()),
+                        ("24".into(), "Entertainment".into()),
+                    ],
+                    new: BroadcastDetails::default(),
+                }),
+                choice: 0,
+                details: BroadcastDetails::default(),
+            },
+        });
+        let i = w.section_of_platform("youtube").unwrap();
+        w.set_values(
+            i,
+            &values(serde_json::json!({
+                "title": "Ranked",
+                "category": "gaming",
+                "privacy": "Unlisted",
+                "latency": "ultra low",
+                "made_for_kids": false,
+            })),
+        )
+        .unwrap();
+        let json = w.details_json(i);
+        assert_eq!(json["category"], "Gaming");
+        assert_eq!(json["privacy"], "unlisted");
+        assert_eq!(json["latency"], "ultra_low");
+        assert_eq!(json["broadcast"], "New broadcast");
+        assert!(
+            json["vertical_canvas"]
+                .as_str()
+                .unwrap()
+                .contains("YouTube Studio only")
+        );
+        assert!(
+            json["studio_link"]
+                .as_str()
+                .unwrap()
+                .contains("studio.youtube.com")
+        );
+        let e = w
+            .set_values(i, &values(serde_json::json!({ "category": "Cooking" })))
+            .unwrap_err();
+        assert!(e.contains("Gaming, Entertainment"), "{e}");
+        let e = w
+            .set_values(i, &values(serde_json::json!({ "privacy": "friends" })))
+            .unwrap_err();
+        assert!(e.contains("public, unlisted or private"), "{e}");
+        w.set_values(i, &values(serde_json::json!({ "title": "x".repeat(120) })))
+            .unwrap();
+        assert!(w.text_problem(i).unwrap().contains("120 characters"));
+        // Only that platform is applied.
+        w.only(i);
+        assert!(w.sections[0].skipped && !w.sections[i].skipped);
     }
 
     #[test]

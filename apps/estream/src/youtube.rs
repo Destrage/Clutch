@@ -782,9 +782,13 @@ impl Session {
             ))
             .and_then(|b| b["items"].get(0).cloned())
             .ok_or("Couldn't read the YouTube broadcast")?;
-        let (body, parts) = updated_broadcast(current, details);
-        self.send("PUT", &format!("liveBroadcasts?part={parts}"), &body)
-            .map_err(|e| format!("YouTube didn't save the broadcast ({e})"))?;
+        let body = updated_broadcast(current, details);
+        self.send(
+            "PUT",
+            &format!("liveBroadcasts?part={BROADCAST_PARTS}"),
+            &body,
+        )
+        .map_err(|e| format!("YouTube didn't save the broadcast ({e})"))?;
         self.set_video(id, details)
     }
 
@@ -917,9 +921,13 @@ fn categories_of(list: &Value) -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
-/// `current` with `details` applied, and the parts to send. Latency and auto-start/stop are only
-/// sent while YouTube still accepts them (before the broadcast is live).
-fn updated_broadcast(mut current: Value, details: &BroadcastDetails) -> (Value, &'static str) {
+/// The parts a broadcast update sends. YouTube refuses an update without contentDetails, even
+/// one that changes only the title (its error is just "'content_details'").
+const BROADCAST_PARTS: &str = "id,snippet,status,contentDetails";
+
+/// `current` with `details` applied. Latency and auto-start/stop only change while YouTube still
+/// accepts them (before the broadcast is live); after that they're sent back as they are.
+fn updated_broadcast(mut current: Value, details: &BroadcastDetails) -> Value {
     current["snippet"]["title"] = details.title.clone().into();
     current["snippet"]["description"] = details.description.clone().into();
     current["status"]["privacyStatus"] = details.privacy.clone().into();
@@ -927,19 +935,18 @@ fn updated_broadcast(mut current: Value, details: &BroadcastDetails) -> (Value, 
         current["status"]["lifeCycleStatus"].as_str(),
         Some("created" | "ready")
     );
-    if !before_live {
-        return (current, "id,snippet,status");
-    }
     let content = &mut current["contentDetails"];
-    content["enableAutoStart"] = details.auto_start.into();
-    content["enableAutoStop"] = details.auto_stop.into();
-    content["latencyPreference"] = details.latency.api().into();
+    if before_live {
+        content["enableAutoStart"] = details.auto_start.into();
+        content["enableAutoStop"] = details.auto_stop.into();
+        content["latencyPreference"] = details.latency.api().into();
+    }
     // The older on/off form of the latency: YouTube rejects it next to ultra-low ("Latency
     // preference not supported with other options selected"), and latencyPreference covers it.
     if let Some(content) = content.as_object_mut() {
         content.remove("enableLowLatency");
     }
-    (current, "id,snippet,status,contentDetails")
+    current
 }
 
 /// The video update for `details`: title, description and category on the snippet (keeping its
@@ -1242,12 +1249,13 @@ mod tests {
                     "monitorStream": { "enableMonitorStream": false } }
             })
         };
-        let (body, parts) = updated_broadcast(current("live"), &details);
-        assert_eq!(parts, "id,snippet,status");
+        let body = updated_broadcast(current("live"), &details);
         assert_eq!(body["snippet"]["title"], "New");
         assert_eq!(body["snippet"]["scheduledStartTime"], "t");
-        let (body, parts) = updated_broadcast(current("ready"), &details);
-        assert_eq!(parts, "id,snippet,status,contentDetails");
+        // YouTube refuses an update without contentDetails, so a live one sends it unchanged.
+        assert_eq!(body["contentDetails"]["latencyPreference"], "normal");
+        assert!(BROADCAST_PARTS.contains("contentDetails"));
+        let body = updated_broadcast(current("ready"), &details);
         assert_eq!(body["contentDetails"]["latencyPreference"], "low");
         assert_eq!(
             body["contentDetails"]["monitorStream"]["enableMonitorStream"],
@@ -1269,7 +1277,7 @@ mod tests {
             latency: Latency::UltraLow,
             ..Default::default()
         };
-        let (body, _) = updated_broadcast(current, &details);
+        let body = updated_broadcast(current, &details);
         assert!(body["contentDetails"].get("enableLowLatency").is_none());
         assert_eq!(body["contentDetails"]["latencyPreference"], "ultraLow");
         assert_eq!(body["contentDetails"]["enableDvr"], true);

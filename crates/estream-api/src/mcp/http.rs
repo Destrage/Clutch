@@ -519,14 +519,7 @@ fn post(r: &Request, shared: &Shared) -> Response {
                     rx.recv_timeout(CALL_TIMEOUT)
                         .unwrap_or_else(|_| Err("Clutch didn't answer in time".to_owned()))
                 };
-                let (text, is_error) = match outcome {
-                    Ok(v) => (serde_json::to_string_pretty(&v).unwrap_or_default(), false),
-                    Err(e) => (e, true),
-                };
-                rpc_result(
-                    id,
-                    json!({ "content": [{ "type": "text", "text": text }], "isError": is_error }),
-                )
+                rpc_result(id, tool_content(outcome))
             }
         }
         other => rpc_error(id, -32601, &format!("method not found: {other}")),
@@ -534,9 +527,41 @@ fn post(r: &Request, shared: &Shared) -> Response {
     Response::json(200, &result)
 }
 
+/// A tool's answer as MCP content: its JSON as text, with a JPEG in `_image` (base64) sent as
+/// an image beside it.
+fn tool_content(outcome: Result<Value, String>) -> Value {
+    match outcome {
+        Ok(mut v) => {
+            let image = v
+                .as_object_mut()
+                .and_then(|o| o.remove("_image"))
+                .and_then(|i| i.as_str().map(str::to_owned));
+            let text = serde_json::to_string_pretty(&v).unwrap_or_default();
+            let mut content = Vec::new();
+            if let Some(data) = image {
+                content.push(json!({ "type": "image", "data": data, "mimeType": "image/jpeg" }));
+            }
+            content.push(json!({ "type": "text", "text": text }));
+            json!({ "content": content, "isError": false })
+        }
+        Err(e) => json!({ "content": [{ "type": "text", "text": e }], "isError": true }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_is_sent_as_an_image() {
+        let out = tool_content(Ok(json!({ "_image": "QUJD", "canvas": "Main" })));
+        assert_eq!(out["content"][0]["type"], "image");
+        assert_eq!(out["content"][0]["data"], "QUJD");
+        assert_eq!(out["content"][0]["mimeType"], "image/jpeg");
+        assert!(!out["content"][1]["text"].as_str().unwrap().contains("QUJD"));
+        let err = tool_content(Err("no".into()));
+        assert_eq!(err["isError"], true);
+    }
 
     #[test]
     fn hosts_and_origins() {
