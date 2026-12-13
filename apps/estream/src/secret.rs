@@ -20,7 +20,7 @@ pub fn storage_note() -> &'static str {
     } else if persistent() {
         "Stored encrypted with your system keyring"
     } else {
-        "Not saved: no system keyring is running, so it lasts until Clutch closes"
+        "Not saved: no password store (keyring) is running on this computer, so it lasts until Clutch closes"
     }
 }
 

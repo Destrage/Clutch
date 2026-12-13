@@ -407,7 +407,7 @@ export component TopBar inherits Rectangle {
             IconButton {
                 icon: Icons.music;
                 toggled: root.soundboard-open;
-                tooltip: "Reactions";
+                tooltip: "Reactions: sounds and clips you play on stream with a click or a hotkey";
                 clicked => { root.open-soundboard(); }
             }
         }
@@ -416,7 +416,7 @@ export component TopBar inherits Rectangle {
             IconButton {
                 icon: Icons.braces;
                 toggled: root.variables-open;
-                tooltip: "Variables: values your scenes show";
+                tooltip: "Variables: names, titles and counters your scenes show, changed in one place";
                 clicked => { root.open-variables(); }
             }
         }
@@ -453,7 +453,7 @@ export component TopBar inherits Rectangle {
             replay-button := IconButton {
                 icon: Icons.rotate-cw;
                 toggled: root.replay-active;
-                tooltip: root.replay-active ? "Stop replay buffer" : "Start replay buffer";
+                tooltip: root.replay-active ? "Stop replay buffer" : "Start replay buffer: keeps the last moments so Clip that can save them";
                 clicked => { root.toggle-replay(); }
             }
         }
@@ -520,7 +520,7 @@ export component TopBar inherits Rectangle {
             destinations-button := IconButton {
                 icon: Icons.chevron-down;
                 toggled: root.live-panel-open;
-                tooltip: "Destinations";
+                tooltip: "Where you stream: Twitch, YouTube, Kick and more";
                 clicked => { root.open-destinations(); }
             }
         }
