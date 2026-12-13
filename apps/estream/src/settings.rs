@@ -75,6 +75,11 @@ impl Paths {
         self.root.join("scenes")
     }
 
+    /// Clutch's copies of the YouTube thumbnails the user chose.
+    pub fn thumbnails(&self) -> PathBuf {
+        self.root.join("thumbnails")
+    }
+
     /// Reactions shared by every setup (pages not kept to one setup).
     pub fn reactions(&self) -> PathBuf {
         self.root.join("reactions.json")

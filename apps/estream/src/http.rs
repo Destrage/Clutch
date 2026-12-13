@@ -112,6 +112,35 @@ pub fn send_json_bearer(
     Some((status, body))
 }
 
+/// POSTs `bytes` (an upload of type `content_type`) with a bearer token: `(status, body)`. Allows
+/// a minute, for a slow upload.
+pub fn post_bytes_bearer(
+    url: &str,
+    token: &str,
+    content_type: &str,
+    bytes: &[u8],
+) -> Option<(u16, Value)> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(60)))
+        .user_agent(concat!("Clutch/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .into();
+    let mut response = agent
+        .post(url)
+        .header("Authorization", &format!("Bearer {token}"))
+        .header("Content-Type", content_type)
+        .send(bytes)
+        .map_err(|e| tracing::debug!(error = %e, url, "platform upload"))
+        .ok()?;
+    let status = response.status().as_u16();
+    let body = response
+        .body_mut()
+        .read_json::<Value>()
+        .unwrap_or(Value::Null);
+    Some((status, body))
+}
+
 /// The error message in a platform's JSON reply ("" when there is none).
 pub fn error_message(body: &Value) -> String {
     let error = body.get("error");
