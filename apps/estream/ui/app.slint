@@ -553,6 +553,8 @@ export component AppWindow inherits Window {
     in property <ShareForm> share-form;
     in-out property <string> share-message;
     in-out property <string> share-new-name;
+    /// Settings → Updates: the name typed for a new settings backup.
+    in-out property <string> settings-backup-name;
     in-out property <string> share-new-url;
     callback share-copy-link(int);
     callback share-copy(string);
@@ -1282,6 +1284,7 @@ export component AppWindow inherits Window {
         set-text(k, v) => { root.settings-text(k, v); }
         browse => { root.settings-browse(); }
         new-webhook-name <=> root.share-new-name;
+        new-backup-name <=> root.settings-backup-name;
         new-webhook-url <=> root.share-new-url;
         add-webhook(n, u) => { root.share-add-webhook(n, u); }
         dismiss => {

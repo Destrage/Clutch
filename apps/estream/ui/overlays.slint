@@ -1383,6 +1383,8 @@ export component SettingsDialog inherits Modal {
     /// Settings → Stream → Sharing: the Discord webhook being added (Rust clears it once added).
     in-out property <string> new-webhook-name;
     in-out property <string> new-webhook-url;
+    /// Settings → Updates: the name for a new settings backup (Rust clears it once saved).
+    in-out property <string> new-backup-name;
     callback add-webhook(string, string);
 
     /// While streaming or recording, a strip at the top keeps the state in view (the page
@@ -2488,6 +2490,36 @@ export component SettingsDialog inherits Modal {
                             kind: "primary";
                             clicked => { root.set("upd-action", 0); }
                         }
+                    }
+                    SectionTitle { text: "SETTINGS BACKUPS"; }
+                    Text {
+                        text: "A copy of these settings: destinations, sign-ins, hotkeys, audio and the rest (your setups and scenes are kept separately). Stream keys stay encrypted. Restoring first backs up the settings it replaces, and waits until you're not live or recording.";
+                        color: Theme.text-faint;
+                        font-size: Theme.font-s;
+                        wrap: word-wrap;
+                        width: root.form-width - 36px;
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        TextField {
+                            label: "Backup name";
+                            placeholder: "Backup name (e.g. Before trying new outputs)";
+                            horizontal-stretch: 1;
+                            text <=> root.new-backup-name;
+                            accepted => { root.set-text("backup-save", root.new-backup-name); }
+                        }
+                        Button {
+                            text: "Back up";
+                            enabled: root.new-backup-name != "";
+                            clicked => { root.set-text("backup-save", root.new-backup-name); }
+                        }
+                    }
+                    for name[i] in root.form.backup-names: HorizontalLayout {
+                        spacing: 8px;
+                        height: 30px * Theme.grow;
+                        Text { text: name; color: Theme.text; font-size: Theme.font-m; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                        Text { text: root.form.backup-times[i]; color: Theme.text-faint; font-size: Theme.font-s; vertical-alignment: center; }
+                        Button { text: "Restore"; kind: "ghost"; clicked => { root.set-text("backup-restore", name); } }
                     }
                 }
             }

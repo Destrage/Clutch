@@ -5,6 +5,7 @@
 mod account;
 mod actions;
 mod app;
+mod backups;
 mod channel;
 mod chat;
 mod clips;

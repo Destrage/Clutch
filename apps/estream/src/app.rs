@@ -36,6 +36,7 @@ use std::time::{Duration, Instant};
 
 mod details_thumbnail;
 mod mask_ui;
+mod mcp_library;
 mod mcp_output;
 mod motion_ui;
 mod shared_macros;
@@ -271,6 +272,8 @@ pub struct App {
     /// Emote images and the layout of chat lines with emotes (one entry per `chat_lines` row).
     chat_emotes: crate::emotes::ChatEmotes,
     chat_seen: u64,
+    /// Chat messages since the stream started (`None` while off air), for assistants.
+    chat_count: Option<u64>,
     /// Plays stream event sounds on the monitoring device (started on first use).
     event_sounds: Option<estream_media::sounds::SoundPlayer>,
     /// Event sound files found missing (reported once each).
@@ -1446,6 +1449,7 @@ impl App {
             chat_lines: Rc::new(VecModel::default()),
             chat_emotes: crate::emotes::ChatEmotes::new(),
             chat_seen: 0,
+            chat_count: None,
             event_sounds: None,
             missing_sounds: Default::default(),
             overlay: None,
@@ -2275,6 +2279,11 @@ impl App {
         let feed = self.livechat.feed().clone();
         let (new, seen) = feed.since(self.chat_seen);
         self.chat_seen = seen;
+        let said = new
+            .iter()
+            .filter(|m| m.event.is_none() && m.removal.is_none())
+            .count();
+        self.count_chat(said);
         // One sound per batch, for the first event in it.
         let sound_for = new
             .iter()
@@ -10241,6 +10250,7 @@ impl App {
             .map_or(0, |i| i + 1);
         let account = self.account_fields();
         let index = |v: usize| v as i32;
+        let backups = crate::backups::list(&self.paths.backups());
         w.set_settings_form(SettingsForm {
             folder: r.folder.to_string_lossy().into_owned().into(),
             filename: r.filename.clone().into(),
@@ -10321,6 +10331,17 @@ impl App {
             share_template: self.settings.share.template.clone().into(),
             share_skip_hidden: self.settings.share.skip_hidden_youtube,
             share_placeholders: crate::share::PLACEHOLDERS.into(),
+            backup_names: keep(
+                &self.form_models.backup_names,
+                backups.iter().map(|b| b.name.as_str().into()).collect(),
+            ),
+            backup_times: keep(
+                &self.form_models.backup_times,
+                backups
+                    .iter()
+                    .map(|b| b.made.format("%b %-d, %-I:%M %p").to_string().into())
+                    .collect(),
+            ),
             share_webhooks: keep(
                 &self.form_models.share_webhooks,
                 self.settings
@@ -11675,6 +11696,36 @@ impl App {
 
     pub fn settings_text(&mut self, field: &str, value: &str) {
         let value = value.trim();
+        match field {
+            "backup-save" => {
+                match self.backup_settings_now(value) {
+                    Ok(b) => {
+                        self.toast(format!("Settings backed up as “{}”", b.name), false);
+                        if let Some(w) = self.window() {
+                            w.set_settings_backup_name(SharedString::new());
+                        }
+                    }
+                    Err(e) => self.toast(e, true),
+                }
+                self.refresh_settings_form();
+                return;
+            }
+            "backup-restore" => {
+                match self.restore_backup(value) {
+                    Ok((restored, before)) => self.toast(
+                        format!(
+                            "Restored “{restored}” (the settings from before are kept as \
+                             “{before}”). Audio devices and hotkeys follow it after a restart."
+                        ),
+                        false,
+                    ),
+                    Err(e) => self.toast(e, true),
+                }
+                self.refresh_settings_form();
+                return;
+            }
+            _ => {}
+        }
         let selected = self
             .dest_selected
             .and_then(|i| self.settings.destinations.get_mut(i));
@@ -16208,6 +16259,35 @@ impl estream_api::Studio for App {
         self.engine.as_ref()
     }
 
+    fn live_numbers(&self) -> Result<serde_json::Value, String> {
+        self.mcp_live_numbers()
+    }
+
+    fn read_chat(
+        &self,
+        limit: usize,
+        since: Option<&str>,
+        platform: Option<&str>,
+    ) -> Result<serde_json::Value, String> {
+        self.mcp_read_chat(limit, since, platform)
+    }
+
+    fn recordings(&mut self, limit: usize) -> Result<serde_json::Value, String> {
+        self.mcp_recordings(limit)
+    }
+
+    fn settings_backups(&self) -> Result<serde_json::Value, String> {
+        self.mcp_settings_backups()
+    }
+
+    fn backup_settings(&mut self, name: &str) -> Result<serde_json::Value, String> {
+        self.mcp_backup_settings(name)
+    }
+
+    fn restore_settings(&mut self, name: &str) -> Result<serde_json::Value, String> {
+        self.mcp_restore_settings(name)
+    }
+
     fn channel_variables(&self) -> Vec<(String, String)> {
         estream_project::variables::CHANNEL
             .iter()
@@ -16963,6 +17043,8 @@ struct FormModels {
     clip_integrations: Rc<VecModel<crate::ui::ClipIntegrationRow>>,
     clip_rule_games: Rc<VecModel<SharedString>>,
     clip_rules: Rc<VecModel<crate::ui::ClipRuleRow>>,
+    backup_names: Rc<VecModel<SharedString>>,
+    backup_times: Rc<VecModel<SharedString>>,
 }
 
 /// `slot` as a model holding `rows`; its rows are replaced only where they differ, so rows

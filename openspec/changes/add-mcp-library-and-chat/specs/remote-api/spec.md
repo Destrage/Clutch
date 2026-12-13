@@ -30,4 +30,4 @@ user's permission to change outputs.
 
 #### Scenario: Backup before changes
 - **WHEN** an assistant calls `backup_settings` with the name "before golive prep"
-- **THEN** a backup with that name appears in the list in Settings → General
+- **THEN** a backup with that name appears in the list in Settings → Updates
