@@ -34,6 +34,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+mod details_thumbnail;
 mod mask_ui;
 mod mcp_output;
 mod motion_ui;
@@ -313,6 +314,10 @@ pub struct App {
     details: Option<crate::golive::Window>,
     /// AI assistants reading or setting stream details (windows that aren't shown).
     mcp_details: Vec<mcp_output::DetailsJob>,
+    /// A canvas picture being saved as a YouTube thumbnail in the Go live window.
+    details_thumbnail_job: Option<details_thumbnail::ThumbnailJob>,
+    /// The chosen thumbnail's picture, read once.
+    thumbnail_picture: Option<(PathBuf, slint::Image)>,
     /// The set of details the Go live window works with ("" the open setup's chosen one).
     details_set_name: String,
     /// The Go live window's sections, updated in place: a new model on every search result
@@ -1458,6 +1463,8 @@ impl App {
             yt_created: None,
             details: None,
             mcp_details: Vec::new(),
+            details_thumbnail_job: None,
+            thumbnail_picture: None,
             details_set_name: String::new(),
             details_model: Rc::new(VecModel::default()),
             share_youtube: HashMap::new(),
@@ -8012,7 +8019,12 @@ impl App {
             return;
         }
         let emotes = &mut self.chat_emotes;
-        let rows = d.rows(&mut |url| emotes.picture(url));
+        let thumbnail = &mut self.thumbnail_picture;
+        // Platform pictures by URL; a chosen thumbnail by its path.
+        let rows = d.rows(&mut |url| match std::path::Path::new(url) {
+            p if p.is_absolute() => details_thumbnail::thumbnail_picture(thumbnail, p),
+            _ => emotes.picture(url),
+        });
         sync_model(&self.details_model, rows);
         w.set_details_keys_only(d.keys_only.join(", ").into());
         w.set_details_live(d.live);
@@ -8110,6 +8122,7 @@ impl App {
 
     /// Takes in the Go live window's background results.
     fn tick_details(&mut self) {
+        self.tick_details_thumbnail();
         let Some(d) = &mut self.details else { return };
         let outcome = d.poll();
         // Category pictures that arrived: show them.
@@ -17364,6 +17377,8 @@ pub fn install(app: &Shared, w: &AppWindow) -> Vec<slint::Timer> {
         .details_text(i, &field, &value));
     on!(on_details_flag, |a, i, field, value| a
         .details_flag(i, &field, value));
+    on!(on_details_thumbnail, |a, i, what| a
+        .details_thumbnail(i, &what));
     on!(on_details_choose, |a, i, field, value| a
         .details_choose(i, &field, value));
     on!(on_details_retry, |a, i| a.details_retry(i));

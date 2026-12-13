@@ -401,8 +401,32 @@ impl App {
             .and_then(|s| snapshot.scene(s))
             .map(|s| s.name.clone());
         let name = found.name.clone();
+        let label = name.clone();
+        self.read_canvas(found.id, &name, move |picture| {
+            picture
+                .and_then(|(width, height, rgba)| jpeg_base64(width, height, rgba, long_side))
+                .map(|(data, w, h)| {
+                    json!({
+                        "_image": data,
+                        "canvas": label,
+                        "scene_on_air": scene,
+                        "size": format!("{w} × {h}"),
+                    })
+                })
+        })
+    }
+
+    /// Reads canvas `id`'s latest picture back from the GPU on a worker thread and hands it
+    /// (width, height, RGBA) to `then` there; what `then` returns arrives on the channel.
+    pub(super) fn read_canvas<T: Send + 'static>(
+        &self,
+        id: estream_core::CanvasId,
+        name: &str,
+        then: impl FnOnce(Result<(u32, u32, Vec<u8>), String>) -> T + Send + 'static,
+    ) -> Result<crossbeam_channel::Receiver<T>, String> {
+        let engine = self.engine.as_ref().ok_or("Clutch has no setup open yet")?;
         let output = engine
-            .canvas_output(found.id)
+            .canvas_output(id)
             .ok_or_else(|| format!("“{name}” isn't drawing yet"))?;
         let frame = output
             .latest()
@@ -415,20 +439,12 @@ impl App {
         let gpu = self.gpu.clone();
         let (tx, rx) = bounded(1);
         std::thread::Builder::new()
-            .name("estream-mcp-picture".into())
+            .name("estream-canvas-picture".into())
             .spawn(move || {
-                let result = estream_gpu::readback::read_texture(&gpu, &texture)
+                let picture = estream_gpu::readback::read_texture(&gpu, &texture)
                     .map_err(|e| format!("Couldn't read the picture: {e}"))
-                    .and_then(|rgba| jpeg_base64(size.width, size.height, rgba, long_side))
-                    .map(|(data, w, h)| {
-                        json!({
-                            "_image": data,
-                            "canvas": name,
-                            "scene_on_air": scene,
-                            "size": format!("{w} × {h}"),
-                        })
-                    });
-                let _ = tx.send(result);
+                    .map(|rgba| (size.width, size.height, rgba));
+                let _ = tx.send(then(picture));
             })
             .map_err(|e| e.to_string())?;
         Ok(rx)

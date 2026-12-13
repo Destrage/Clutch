@@ -56,6 +56,9 @@ export struct DetailsSection {
     language: int,
     /// YouTube with a vertical feed: the one step left in YouTube Studio ("" none).
     vertical-note: string,
+    /// YouTube: a thumbnail is chosen, and its picture.
+    has-thumbnail: bool,
+    thumbnail: image,
 }
 
 // A field with its name above it.
@@ -105,6 +108,8 @@ export component StreamDetailsDialog inherits Modal {
     callback pick-dest-canvas(int, int);
     callback text(int, string, string);
     callback flag(int, string, bool);
+    /// YouTube thumbnail: "choose" (a file), "canvas" (the canvas now) or "remove".
+    callback thumbnail(int, string);
     callback choose(int, string, int);
     callback retry(int);
     /// Get the destination's stream key from its account, then try again.
@@ -378,6 +383,53 @@ export component StreamDetailsDialog inherits Modal {
                                     label: "Description";
                                     text: s.description;
                                     edited(t) => { root.text(i, "description", t); }
+                                }
+                            }
+                            if s.kind == "youtube": DetailField {
+                                label: "Thumbnail";
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    alignment: start;
+                                    Rectangle {
+                                        width: 128px;
+                                        height: 72px;
+                                        border-radius: Theme.radius-s;
+                                        border-width: 1px;
+                                        border-color: Theme.border;
+                                        background: Theme.surface-2;
+                                        clip: true;
+                                        if s.has-thumbnail: Image {
+                                            width: parent.width;
+                                            height: parent.height;
+                                            source: s.thumbnail;
+                                            image-fit: contain;
+                                        }
+                                        if !s.has-thumbnail: Text {
+                                            text: "YouTube picks one";
+                                            color: Theme.text-faint;
+                                            font-size: Theme.font-xs;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        spacing: 6px;
+                                        alignment: center;
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            alignment: start;
+                                            Button { text: "Choose image…"; clicked => { root.thumbnail(i, "choose"); } }
+                                            Button { text: "Use the canvas now"; tooltip: "A picture of what this destination streams right now"; clicked => { root.thumbnail(i, "canvas"); } }
+                                            if s.has-thumbnail: Button { text: "Remove"; kind: "ghost"; clicked => { root.thumbnail(i, "remove"); } }
+                                        }
+                                        Text {
+                                            text: "JPEG or PNG; 1280 × 720 looks best. Custom thumbnails need a channel with intermediate features (phone verification in YouTube Studio).";
+                                            color: Theme.text-faint;
+                                            font-size: Theme.font-xs;
+                                            wrap: word-wrap;
+                                        }
+                                    }
                                 }
                             }
                             if s.kind == "youtube": HorizontalLayout {

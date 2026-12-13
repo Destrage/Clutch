@@ -38,6 +38,7 @@ mod speedtest;
 mod templates;
 #[cfg(test)]
 mod theme_contrast;
+mod thumbnail;
 mod tour;
 mod twitch;
 mod update;

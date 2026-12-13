@@ -390,6 +390,7 @@ export component AppWindow inherits Window {
     callback details-dest-canvas-picked(int, int);
     callback details-text(int, string, string);
     callback details-flag(int, string, bool);
+    callback details-thumbnail(int, string);
     callback details-choose(int, string, int);
     callback details-retry(int);
     callback details-get-key(int);
@@ -1379,6 +1380,7 @@ export component AppWindow inherits Window {
         pick-dest-canvas(d, c) => { root.details-dest-canvas-picked(d, c); }
         text(i, field, value) => { root.details-text(i, field, value); }
         flag(i, field, value) => { root.details-flag(i, field, value); }
+        thumbnail(i, what) => { root.details-thumbnail(i, what); }
         choose(i, field, value) => { root.details-choose(i, field, value); }
         retry(i) => { root.details-retry(i); }
         get-key(i) => { root.details-get-key(i); }

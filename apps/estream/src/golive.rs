@@ -682,6 +682,18 @@ impl Window {
         }
     }
 
+    /// Sets (or with `None` removes) section `i`'s YouTube thumbnail: a path Clutch keeps (see
+    /// `crate::thumbnail`).
+    pub fn set_thumbnail(&mut self, i: usize, path: Option<std::path::PathBuf>) {
+        if let Some(Section {
+            form: Form::YouTube { details, .. },
+            ..
+        }) = self.sections.get_mut(i)
+        {
+            details.thumbnail = path;
+        }
+    }
+
     /// A switch changed: "kids", "auto-start" or "auto-stop" (YouTube).
     pub fn flag(&mut self, i: usize, field: &str, value: bool) {
         if let Some(Section {
@@ -715,6 +727,8 @@ impl Window {
                 },
                 "broadcast",
             ) => {
+                // The thumbnail is the window's choice, whichever broadcast gets it.
+                let thumbnail = details.thumbnail.take();
                 if index == 0 {
                     *details = loaded.new.clone();
                 } else if let Some(b) = loaded.broadcasts.get(index - 1) {
@@ -725,8 +739,10 @@ impl Window {
                         details.latency = latency;
                     }
                 } else {
+                    details.thumbnail = thumbnail;
                     return;
                 }
+                details.thumbnail = thumbnail;
                 *choice = index;
             }
             (Form::YouTube { details, .. }, "privacy") => {
@@ -1054,6 +1070,11 @@ impl Window {
                         Latency::Low => "low",
                         Latency::UltraLow => "ultra_low",
                     },
+                    "thumbnail": if details.thumbnail.is_some() {
+                        "Chosen in Clutch: sent to the broadcast when it's set up"
+                    } else {
+                        "None chosen in Clutch: YouTube picks one from the video"
+                    },
                     "vertical_canvas": "Set in YouTube Studio only (YouTube's API has no setting for it). Check it on the broadcast's page in Studio before going live.",
                     "studio_link": self.studio_link(i),
                 })
@@ -1134,6 +1155,12 @@ impl Window {
         let tx = self.tx.clone();
         let sessions = self.sessions.clone();
         let (form, live, key) = (s.form.clone().one_line_title(), self.live, s.key.clone());
+        // While live, the thumbnail goes again only when it changed here (each costs quota).
+        let saved_thumbnail = s.saved.youtube.as_ref().and_then(|d| d.thumbnail.clone());
+        let send_thumbnail = match &form {
+            Form::YouTube { details, .. } => !live || details.thumbnail != saved_thumbnail,
+            _ => false,
+        };
         spawn("estream-golive-apply", move || {
             let result = match form {
                 Form::YouTube {
@@ -1144,7 +1171,14 @@ impl Window {
                     let chosen = choice
                         .checked_sub(1)
                         .and_then(|n| loaded.and_then(|l| l.broadcasts.get(n).cloned()));
-                    apply_youtube(&sessions.youtube, chosen, &details, &key, live)
+                    apply_youtube(
+                        &sessions.youtube,
+                        chosen,
+                        &details,
+                        &key,
+                        live,
+                        send_thumbnail,
+                    )
                 }
                 Form::Twitch { details, .. } => sessions
                     .twitch
@@ -1201,6 +1235,9 @@ impl Window {
                             Some(n) => chosen_details(&loaded.broadcasts[n], own, latency, live),
                             None => loaded.new.clone(),
                         };
+                        // YouTube can't say which thumbnail a broadcast has: the setup's own.
+                        details.thumbnail =
+                            s.saved.youtube.as_ref().and_then(|d| d.thumbnail.clone());
                         *l = Some(loaded);
                     }
                 }),
@@ -1551,6 +1588,7 @@ fn apply_youtube(
     details: &BroadcastDetails,
     key: &str,
     live: bool,
+    send_thumbnail: bool,
 ) -> Result<Applied, String> {
     if let Some(problem) = youtube_text_problem(details) {
         return Err(problem);
@@ -1560,6 +1598,17 @@ fn apply_youtube(
         ..Default::default()
     };
     let watch = |id: &str| Some(format!("https://www.youtube.com/watch?v={id}"));
+    // A refused thumbnail never holds the stream back: it's a note on the result.
+    let thumbnail = |id: &str| match details.thumbnail.as_deref().filter(|_| send_thumbnail) {
+        Some(path) => match session.set_thumbnail(id, path) {
+            Ok(()) => ", with its thumbnail".to_owned(),
+            Err(e) => {
+                tracing::warn!(error = %e, "YouTube thumbnail not set");
+                format!(". Thumbnail not set: {e}")
+            }
+        },
+        None => String::new(),
+    };
     match chosen {
         None if live => Err("No YouTube broadcast is live to edit".into()),
         None => {
@@ -1567,8 +1616,10 @@ fn apply_youtube(
             let id = session.create_broadcast(details, &stream)?;
             Ok(Applied {
                 message: format!(
-                    "YouTube: new broadcast \"{}\" ({})",
-                    details.title, details.privacy
+                    "YouTube: new broadcast \"{}\" ({}){}",
+                    details.title,
+                    details.privacy,
+                    thumbnail(&id)
                 ),
                 link: watch(&id),
                 created: Some(id),
@@ -1588,7 +1639,12 @@ fn apply_youtube(
                 }
             };
             Ok(Applied {
-                message: format!("YouTube: \"{}\" ({})", details.title, details.privacy),
+                message: format!(
+                    "YouTube: \"{}\" ({}){}",
+                    details.title,
+                    details.privacy,
+                    thumbnail(&b.id)
+                ),
                 link: watch(&b.id),
                 created: None,
                 switch,
@@ -1672,6 +1728,12 @@ fn row(
             };
             out.auto_start = details.auto_start;
             out.auto_stop = details.auto_stop;
+            if let Some(path) = &details.thumbnail {
+                out.has_thumbnail = true;
+                if let Some(picture) = image(&path.to_string_lossy()) {
+                    out.thumbnail = picture;
+                }
+            }
             out.locked = locked || live;
             if let Some(note) = note {
                 out.vertical_note = vertical_note(note, *choice > 0).into();
@@ -1972,6 +2034,70 @@ mod tests {
         let json = w.details_json(i);
         assert_eq!(json["category"], "Apex Legends");
         assert_eq!(json["title"], "PUBG duos");
+    }
+
+    #[test]
+    fn the_thumbnail_stays_when_another_broadcast_is_picked() {
+        let d = kick_destination();
+        let mut w = Window::saving(&[(0, &d)], sessions(), "PUBG", DEFAULT_SET);
+        let waiting = Broadcast {
+            id: "b1".into(),
+            details: BroadcastDetails {
+                title: "Waiting".into(),
+                ..Default::default()
+            },
+            scheduled: String::new(),
+            status: "ready".into(),
+            stream: None,
+        };
+        w.sections.push(Section {
+            config: 1,
+            name: "YouTube".into(),
+            state: SectionState::Ready,
+            skipped: false,
+            given_up: false,
+            tried: false,
+            applying: false,
+            key: String::new(),
+            saved: StreamDetails::default(),
+            own: false,
+            form: Form::YouTube {
+                loaded: Some(YouTubeLoaded {
+                    broadcasts: vec![waiting],
+                    categories: Vec::new(),
+                    new: BroadcastDetails::default(),
+                }),
+                choice: 0,
+                details: BroadcastDetails::default(),
+            },
+        });
+        let i = w.section_of_platform("youtube").unwrap();
+        let thumbnail = |w: &Window| match &w.sections[i].form {
+            Form::YouTube { details, .. } => details.thumbnail.clone(),
+            _ => None,
+        };
+        assert_eq!(
+            w.details_json(i)["thumbnail"],
+            "None chosen in Clutch: YouTube picks one from the video"
+        );
+        let picked = std::path::PathBuf::from("C:/clutch/thumbnails/1.jpg");
+        w.set_thumbnail(i, Some(picked.clone()));
+        w.choose(i, "broadcast", 1);
+        assert_eq!(
+            thumbnail(&w),
+            Some(picked.clone()),
+            "kept on a waiting broadcast"
+        );
+        w.choose(i, "broadcast", 0);
+        assert_eq!(thumbnail(&w), Some(picked), "and back on a new one");
+        assert!(
+            w.details_json(i)["thumbnail"]
+                .as_str()
+                .unwrap()
+                .starts_with("Chosen")
+        );
+        w.set_thumbnail(i, None);
+        assert_eq!(thumbnail(&w), None);
     }
 
     #[test]

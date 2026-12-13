@@ -18,6 +18,8 @@ const CLIENT_ID: Option<&str> = option_env!("CLUTCH_YOUTUBE_CLIENT_ID");
 /// be youtube.readonly; force-ssl covers both).
 const SCOPE: &str = "https://www.googleapis.com/auth/youtube.force-ssl";
 const API: &str = "https://www.googleapis.com/youtube/v3";
+/// Where images and videos are uploaded.
+const UPLOAD: &str = "https://www.googleapis.com/upload/youtube/v3";
 /// How the Go live window recognises a stream key that belongs to another channel (or none):
 /// it then offers Get stream key.
 pub const NOT_YOUR_KEY: &str = "This stream key isn't one of your YouTube streams";
@@ -649,6 +651,9 @@ pub struct BroadcastDetails {
     pub latency: Latency,
     pub auto_start: bool,
     pub auto_stop: bool,
+    /// Clutch's copy of the thumbnail image (see `crate::thumbnail`); `None` leaves YouTube's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thumbnail: Option<std::path::PathBuf>,
 }
 
 impl Default for BroadcastDetails {
@@ -662,6 +667,7 @@ impl Default for BroadcastDetails {
             latency: Latency::Normal,
             auto_start: true,
             auto_stop: true,
+            thumbnail: None,
         }
     }
 }
@@ -792,6 +798,30 @@ impl Session {
         self.set_video(id, details)
     }
 
+    /// Sets broadcast `id`'s thumbnail to the image at `path` (a JPEG or PNG under 2 MB, as
+    /// `crate::thumbnail` keeps them). The error says what to do about it.
+    pub fn set_thumbnail(&self, id: &str, path: &std::path::Path) -> Result<(), String> {
+        let bytes = std::fs::read(path)
+            .map_err(|_| "the image is no longer there: choose it again".to_string())?;
+        let kind = crate::thumbnail::image_type(&bytes).ok_or("it isn't a JPEG or PNG image")?;
+        let url = format!("{UPLOAD}/thumbnails/set?videoId={id}&uploadType=media");
+        let token = self.token(false).ok_or("YouTube isn't connected")?;
+        let send = |token: &str| {
+            crate::http::post_bytes_bearer(&url, token, kind, &bytes)
+                .ok_or("couldn't reach YouTube")
+        };
+        let (mut status, mut reply) = send(&token)?;
+        if status == 401
+            && let Some(token) = self.token(true)
+        {
+            (status, reply) = send(&token)?;
+        }
+        match status {
+            200 => Ok(()),
+            _ => Err(thumbnail_refusal(status, &reply)),
+        }
+    }
+
     /// The id of the channel's stream whose key is `key`.
     pub fn stream_id_for_key(&self, key: &str) -> Result<String, String> {
         let streams = self
@@ -879,6 +909,7 @@ fn details_of(b: &Value, video: Option<&Value>) -> BroadcastDetails {
         latency: Latency::from_api(content["latencyPreference"].as_str().unwrap_or_default()),
         auto_start: content["enableAutoStart"].as_bool().unwrap_or(false),
         auto_stop: content["enableAutoStop"].as_bool().unwrap_or(false),
+        thumbnail: None,
     }
 }
 
@@ -919,6 +950,25 @@ fn categories_of(list: &Value) -> Vec<(String, String)> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// Why YouTube refused a thumbnail, and what to do about it.
+fn thumbnail_refusal(status: u16, reply: &Value) -> String {
+    let reason = reply["error"]["errors"][0]["reason"]
+        .as_str()
+        .unwrap_or_default();
+    match (status, reason) {
+        (403, _) | (_, "forbidden") => "YouTube allows custom thumbnails only on channels with \
+            intermediate features: turn them on in YouTube Studio (Settings → Channel → Feature \
+            eligibility, which asks for phone verification)"
+            .into(),
+        (413, _) | (_, "mediaBodyTooLarge") => "the image is over YouTube's 2 MB limit".into(),
+        (_, "invalidImage") => "YouTube couldn't read the image: try another JPEG or PNG".into(),
+        _ => match crate::http::error_message(reply) {
+            m if m.is_empty() => format!("YouTube refused it ({status})"),
+            m => m,
+        },
+    }
 }
 
 /// The parts a broadcast update sends. YouTube refuses an update without contentDetails, even
@@ -1218,6 +1268,7 @@ mod tests {
                 latency: Latency::UltraLow,
                 auto_start: true,
                 auto_stop: false,
+                thumbnail: None,
             }
         );
         let (id, setup) = b.stream.clone().unwrap();
@@ -1261,6 +1312,27 @@ mod tests {
             body["contentDetails"]["monitorStream"]["enableMonitorStream"],
             false
         );
+    }
+
+    #[test]
+    fn a_refused_thumbnail_says_what_to_do() {
+        let reply = |reason: &str| serde_json::json!({ "error": { "message": "nope", "errors": [{ "reason": reason }] } });
+        assert!(thumbnail_refusal(403, &reply("forbidden")).contains("intermediate features"));
+        assert!(thumbnail_refusal(413, &reply("mediaBodyTooLarge")).contains("2 MB"));
+        assert!(thumbnail_refusal(400, &reply("invalidImage")).contains("another JPEG or PNG"));
+        assert_eq!(thumbnail_refusal(400, &reply("other")), "nope");
+        assert_eq!(
+            thumbnail_refusal(500, &serde_json::Value::Null),
+            "YouTube refused it (500)"
+        );
+    }
+
+    #[test]
+    fn older_details_load_without_a_thumbnail() {
+        let d: BroadcastDetails = serde_json::from_str(r#"{ "title": "Apex" }"#).unwrap();
+        assert_eq!(d.thumbnail, None);
+        let saved = serde_json::to_value(&d).unwrap();
+        assert!(saved.get("thumbnail").is_none(), "not written when unset");
     }
 
     #[test]
