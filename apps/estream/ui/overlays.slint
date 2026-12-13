@@ -1,7 +1,7 @@
 import { Theme, Platform } from "theme.slint";
 import { Icons } from "icons.slint";
 import { PaletteEntry, Preset, SetupLine, SourceType, SettingsForm, DestinationRow, LiveRow, CanvasForm, CanvasSize, ShareForm, ObsImportForm, TemplateForm, TemplateCard } from "types.slint";
-import { Button, IconButton, Icon, Badge, TextField, TextArea, NumberField, Select, Slider, ValueSlider, Toggle, SectionTitle, Segmented, StateMark } from "widgets.slint";
+import { Button, IconButton, Icon, Badge, TextField, TextArea, NumberField, Select, Slider, ValueSlider, Toggle, SectionTitle, Segmented, StateMark, FoldPanel } from "widgets.slint";
 import { KindIcon } from "panels.slint";
 import { PropEditor } from "inspector.slint";
 import { ColorSwatch } from "color.slint";
@@ -1397,8 +1397,9 @@ export component SettingsDialog inherits Modal {
     property <length> header-height: root.as-page ? 70px : 52px;
     /// The Stream page puts the destinations beside their editor when there is room.
     property <bool> wide: scroller.page-width >= 1100px * Theme.grow;
-    /// Forms keep a reading width on wide windows (the two-pane Stream page uses all of it).
-    property <length> form-width: root.page == 1 && root.wide ? scroller.page-width : min(scroller.page-width, 756px * Theme.grow);
+    /// Forms grow with the window up to a width where rows still read as rows (the two-pane
+    /// Stream page uses all of it).
+    property <length> form-width: root.page == 1 && root.wide ? scroller.page-width : min(scroller.page-width, 1180px * Theme.grow);
 
     card-width: 820px;
     card-top: 40px;
@@ -2998,15 +2999,39 @@ component TemplatePreview inherits Rectangle {
     }
 }
 
+// A field with its name above it and a short hint below.
+component LabeledField inherits VerticalLayout {
+    in property <string> label;
+    in property <string> hint;
+    horizontal-stretch: 1;
+    min-width: 0px;
+    preferred-width: 0px;
+    // Fields beside each other line up even when one hint wraps to more lines.
+    alignment: start;
+    spacing: 4px;
+    Text { text: root.label; color: Theme.text; font-size: Theme.font-s; font-weight: 600; }
+    @children
+    if root.hint != "": Text { text: root.hint; color: Theme.text-faint; font-size: Theme.font-xs; wrap: word-wrap; }
+}
+
 // Pick a template: its scenes join the open setup, or become the new setup.
 export component TemplateDialog inherits Modal {
     in property <TemplateForm> form;
     in-out property <string> channel;
     in-out property <string> topic;
-    /// "pick", "canvas", "layout", "camera" (with an index), "apply" or "close".
+    // "More details": the template's other variables, as text (lists one item per line).
+    in-out property <string> game;
+    in-out property <string> accent;
+    in-out property <string> logo;
+    in-out property <string> lines;
+    in-out property <string> socials;
+    in-out property <string> next-stream;
+    property <bool> details-open: false;
+    /// "pick", "canvas", "layout", "camera" (with an index), "logo" (browse), "apply" or "close".
     callback act(string, int);
 
-    card-width: 680px;
+    card-width: 780px;
+    card-top: 40px;
     property <length> text-width: root.inner-width - 48px;
     dismiss => { root.act("close", 0); }
     VerticalLayout {
@@ -3060,15 +3085,76 @@ export component TemplateDialog inherits Modal {
         }
         HorizontalLayout {
             spacing: 12px;
-            TextField {
+            LabeledField {
                 label: "Channel name";
-                placeholder: "Your channel name";
-                text <=> root.channel;
+                hint: "Your name as the scenes show it.";
+                TextField {
+                    label: "Channel name";
+                    placeholder: "e.g. DestrageX";
+                    text <=> root.channel;
+                }
             }
-            TextField {
+            LabeledField {
                 label: "Stream topic";
-                placeholder: "For example: Ranked grind to Diamond";
-                text <=> root.topic;
+                hint: "A short line under your name about today's stream. Leave it empty to show your stream title.";
+                TextField {
+                    label: "Stream topic";
+                    placeholder: "e.g. Ranked grind to Diamond";
+                    text <=> root.topic;
+                }
+            }
+        }
+        FoldPanel {
+            title: "More details (optional)";
+            note: root.details-open ? "" : "Game, color, logo and more";
+            folded: !root.details-open;
+            toggle-fold => { root.details-open = !root.details-open; }
+            Text {
+                text: "Fill these in now, or skip them: every one is a variable you can change any time on the Variables page (Automation → Variables).";
+                color: Theme.text-faint;
+                font-size: Theme.font-s;
+                wrap: word-wrap;
+                width: root.text-width - 20px;
+            }
+            HorizontalLayout {
+                spacing: 12px;
+                LabeledField {
+                    label: "Game";
+                    hint: "Leave it empty to show your stream category.";
+                    TextField { label: "Game"; placeholder: "e.g. Apex Legends"; text <=> root.game; }
+                }
+                LabeledField {
+                    label: "Accent color";
+                    hint: "A color code for the highlights. Empty keeps the look's own.";
+                    TextField { label: "Accent color"; placeholder: "e.g. #8ec5ff"; text <=> root.accent; }
+                }
+            }
+            LabeledField {
+                label: "Logo";
+                hint: "A picture shown on Starting Soon, Be Right Back and Ending.";
+                HorizontalLayout {
+                    spacing: 8px;
+                    TextField { label: "Logo"; placeholder: "No file chosen"; text <=> root.logo; }
+                    Button { text: "Browse…"; clicked => { root.act("logo", 0); } }
+                }
+            }
+            HorizontalLayout {
+                spacing: 12px;
+                LabeledField {
+                    label: "Rotating lines";
+                    hint: "One per line; they take turns at the bottom of the scenes.";
+                    TextArea { label: "Rotating lines"; text <=> root.lines; }
+                }
+                LabeledField {
+                    label: "Socials";
+                    hint: "One per line, shown on the Ending scene.";
+                    TextArea { label: "Socials"; text <=> root.socials; }
+                }
+            }
+            LabeledField {
+                label: "Next stream";
+                hint: "When you're back, shown on the Ending scene.";
+                TextField { label: "Next stream"; placeholder: "e.g. Friday, 8 PM"; text <=> root.next-stream; }
             }
         }
         if root.form.mode == "add": HorizontalLayout {

@@ -1893,7 +1893,11 @@ impl App {
         }
         self.overlay_synced = Instant::now();
         self.check_countdowns();
-        if self.window().is_some_and(|w| w.get_variables_open()) {
+        // The Studio panel and the Automation page's Variables tab show the same rows.
+        if self
+            .window()
+            .is_some_and(|w| w.get_variables_open() || w.get_automation_open())
+        {
             self.sync_variables(false);
         }
         let (title, category) = self.setup_title_category();
@@ -3748,16 +3752,31 @@ impl App {
                 if what == "open-add" && snapshot.is_none() {
                     return;
                 }
+                // A variable's value as the dialog's text (a list one item per line).
                 let text = |name: &str| {
-                    snapshot
+                    let value = snapshot
                         .as_ref()
                         .and_then(|p| estream_project::variables::named(&p.variables, name))
-                        .and_then(|v| v.value.to_page().as_str().map(str::to_owned))
-                        .unwrap_or_default()
+                        .map(|v| v.value.to_page());
+                    match value {
+                        Some(serde_json::Value::String(s)) => s,
+                        Some(serde_json::Value::Array(items)) => items
+                            .iter()
+                            .filter_map(|i| i.as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                        _ => String::new(),
+                    }
                 };
                 if what == "open-add" {
                     w.set_template_channel(text("channel").into());
                     w.set_template_topic(text("topic").into());
+                    w.set_template_game(text("game").into());
+                    w.set_template_accent(text("accent").into());
+                    w.set_template_logo(text("logo").into());
+                    w.set_template_lines(text("lines").into());
+                    w.set_template_socials(text("socials").into());
+                    w.set_template_next_stream(text("next_stream").into());
                 }
                 let mut canvases = vec![SharedString::from("Every canvas")];
                 canvases.extend(
@@ -3792,6 +3811,16 @@ impl App {
             "canvas" => form.canvas = index,
             "layout" => form.layout = index,
             "camera" => form.camera = index,
+            "logo" => {
+                if let Some(path) = crate::file_dialog::new()
+                    .set_title("Choose a logo")
+                    .add_filter("Pictures", &["png", "jpg", "jpeg", "webp", "gif", "svg"])
+                    .pick_file()
+                {
+                    w.set_template_logo(path.to_string_lossy().into_owned().into());
+                }
+                return;
+            }
             "close" => form.mode = "".into(),
             "apply" => {
                 form.error = match self.template_apply(&form) {
@@ -3880,10 +3909,27 @@ impl App {
         for (name, value) in [
             ("channel", w.get_template_channel()),
             ("topic", w.get_template_topic()),
+            ("game", w.get_template_game()),
+            ("accent", w.get_template_accent()),
+            ("logo", w.get_template_logo()),
+            ("next_stream", w.get_template_next_stream()),
         ] {
             let value = value.trim();
             if !value.is_empty() {
                 values.insert(name.into(), serde_json::json!(value));
+            }
+        }
+        for (name, value) in [
+            ("lines", w.get_template_lines()),
+            ("socials", w.get_template_socials()),
+        ] {
+            let items: Vec<&str> = value
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .collect();
+            if !items.is_empty() {
+                values.insert(name.into(), serde_json::json!(items));
             }
         }
         if form.mode == "wizard" {
@@ -5155,8 +5201,11 @@ impl App {
                     Some(serde_json::Value::String(s)) => s.clone(),
                     _ => crate::variables_ui::edit_text(&shown, now),
                 };
-                let options: Vec<SharedString> =
-                    v.options.iter().map(|o| o.as_str().into()).collect();
+                let options: Vec<SharedString> = v
+                    .options
+                    .iter()
+                    .map(|o| crate::variables_ui::option_label(o).into())
+                    .collect();
                 let current = match &shown {
                     VarValue::Choice(c) => c.clone(),
                     _ => String::new(),
@@ -5355,7 +5404,7 @@ impl App {
             }),
             "add" => {
                 let name = id.trim();
-                if let Err(e) = estream_project::variables::check_name(name) {
+                if let Err(e) = crate::variables_ui::check_new_name(&snapshot, name, None) {
                     self.toast(e, true);
                     return;
                 }
@@ -5370,7 +5419,19 @@ impl App {
                     index: usize::MAX,
                 })
             }
-            "rename" => update(&|v| v.name = value.trim().to_owned()),
+            "rename" => {
+                let Some(v) = &var else { return };
+                let name = value.trim();
+                if name == v.name {
+                    return;
+                }
+                if let Err(e) = crate::variables_ui::check_new_name(&snapshot, name, Some(v.id)) {
+                    self.toast(e, true);
+                    self.sync_variables(true); // back to the old name in the field
+                    return;
+                }
+                update(&|v| v.name = name.to_owned())
+            }
             "retype" => {
                 let Some(kind) = value
                     .parse::<usize>()
@@ -12367,6 +12428,7 @@ impl App {
     fn open_automation(&mut self) {
         self.auto_recording = None;
         self.refresh_automation();
+        self.sync_variables(true);
         let Some(w) = self.window() else { return };
         if w.get_clips_open() {
             self.clips_action("close", 0, 0.0);

@@ -160,6 +160,12 @@ export component AppWindow inherits Window {
     in property <TemplateForm> template-form;
     in-out property <string> template-channel;
     in-out property <string> template-topic;
+    in-out property <string> template-game;
+    in-out property <string> template-accent;
+    in-out property <string> template-logo;
+    in-out property <string> template-lines;
+    in-out property <string> template-socials;
+    in-out property <string> template-next-stream;
     /// "open-add", "open-wizard", "pick", "canvas", "layout", "apply" or "close", with an index.
     callback template-act(string, int);
     callback wizard-cancel();
@@ -701,7 +707,7 @@ export component AppWindow inherits Window {
                             // The scene items panel (left) and, outside studio mode, the inspector (right)
                             // float over the preview: fit the canvas beside them. The inspector's room is
                             // kept while nothing is selected, so selecting doesn't move the canvas mid-click.
-                            inset-left: root.layers-open ? 324px : 0px;
+                            inset-left: root.variables-open ? 544px : root.layers-open ? 324px : 0px;
                             inset-right: root.studio-mode ? 0px : root.inspector-width + 24px;
                             frame: root.preview-frame;
                             canvas-w: root.canvas-w;
@@ -748,7 +754,7 @@ export component AppWindow inherits Window {
                     // No TouchArea, so clicks still reach the preview.
                     if root.preview-notice != "": Rectangle {
                         // Centred on the canvas: beside the panels that float over the preview.
-                        property <length> inset-left: root.layers-open ? 324px : 0px;
+                        property <length> inset-left: root.variables-open ? 544px : root.layers-open ? 324px : 0px;
                         property <length> inset-right: root.studio-mode ? 0px : root.inspector-width + 24px;
                         property <length> left: preview.x + self.inset-left;
                         property <length> room: preview.width - self.inset-left - self.inset-right;
@@ -1430,6 +1436,12 @@ export component AppWindow inherits Window {
         form: root.template-form;
         channel <=> root.template-channel;
         topic <=> root.template-topic;
+        game <=> root.template-game;
+        accent <=> root.template-accent;
+        logo <=> root.template-logo;
+        lines <=> root.template-lines;
+        socials <=> root.template-socials;
+        next-stream <=> root.template-next-stream;
         act(what, i) => {
             root.template-act(what, i);
             if (root.template-form.mode == "" && root.startup == "ready") { main-keys.focus(); }

@@ -41,6 +41,35 @@ pub fn load_youtube(
     })
 }
 
+/// YouTube details for a setup that saved none for YouTube but saved a title for another
+/// platform (`owns`: the setup's own details on each destination): that title, with the other
+/// choices (privacy, category, latency…) as `last` used them, and no description, since the
+/// last one described another setup's stream. Without such a title, `None`: the last details
+/// are used as before.
+fn youtube_from_setup(
+    owns: &[StreamDetails],
+    last: Option<&BroadcastDetails>,
+) -> Option<BroadcastDetails> {
+    if owns.iter().any(|o| o.youtube.is_some()) {
+        return None; // another YouTube destination has the setup's own: not ours to guess
+    }
+    let title = owns.iter().find_map(|o| {
+        let twitch = o.twitch.as_ref().map(|t| t.title.as_str());
+        let kick = o.kick.as_ref().map(|k| k.title.as_str());
+        [twitch, kick]
+            .into_iter()
+            .flatten()
+            .map(str::trim)
+            .find(|t| !t.is_empty())
+            .map(str::to_owned)
+    })?;
+    Some(BroadcastDetails {
+        title,
+        description: String::new(),
+        ..last.cloned().unwrap_or_default()
+    })
+}
+
 /// Loads the Twitch section: the channel as it is now, else the saved details.
 pub fn load_twitch(
     session: &crate::twitch::Session,
@@ -322,6 +351,16 @@ impl Window {
             vertical: false,
         };
         let mut ready = Vec::new();
+        // The setup's own details on every platform, for a YouTube section the setup saved
+        // nothing for (see `youtube_from_setup`).
+        let setup_owns: Vec<StreamDetails> = if live {
+            Vec::new()
+        } else {
+            dests
+                .iter()
+                .map(|(_, d)| d.own_details(setup, set))
+                .collect()
+        };
         for (config, d) in dests {
             let service = d.stream.service;
             // A YouTube vertical feed only sends video: the horizontal feed's section is its
@@ -341,7 +380,13 @@ impl Window {
             } else {
                 d.own_details(setup, set)
             };
-            let saved = own.clone().or(&d.details);
+            let mut saved = own.clone().or(&d.details);
+            if service == Service::YouTube
+                && own.youtube.is_none()
+                && let Some(youtube) = youtube_from_setup(&setup_owns, d.details.youtube.as_ref())
+            {
+                saved.youtube = Some(youtube);
+            }
             let (has_saved, has_own) = match service {
                 Service::YouTube => (saved.youtube.is_some(), own.youtube.is_some()),
                 Service::Twitch => (saved.twitch.is_some(), own.twitch.is_some()),
@@ -1537,5 +1582,59 @@ mod tests {
         // How it runs is the broadcast's.
         assert_eq!(both.latency, Latency::UltraLow);
         assert!(!both.auto_start);
+    }
+}
+
+#[cfg(test)]
+mod setup_title_tests {
+    use super::*;
+
+    fn kick(title: &str) -> StreamDetails {
+        StreamDetails {
+            kick: Some(crate::kick::ChannelDetails {
+                title: title.into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn youtube_takes_the_setups_title_from_another_platform() {
+        let last = BroadcastDetails {
+            title: "Apex Legends with Friends".into(),
+            description: "#apexlegends".into(),
+            privacy: "unlisted".into(),
+            category: "20".into(),
+            latency: Latency::UltraLow,
+            ..Default::default()
+        };
+        let owns = [
+            StreamDetails::default(),
+            kick("  This game is so realistic.. "),
+        ];
+        let got = youtube_from_setup(&owns, Some(&last)).unwrap();
+        assert_eq!(got.title, "This game is so realistic..");
+        assert_eq!(
+            got.description, "",
+            "the last description was another stream's"
+        );
+        // The rest is as used last.
+        assert_eq!(got.privacy, "unlisted");
+        assert_eq!(got.category, "20");
+        assert_eq!(got.latency, Latency::UltraLow);
+    }
+
+    #[test]
+    fn without_a_setup_title_the_last_details_stay() {
+        assert_eq!(
+            youtube_from_setup(&[StreamDetails::default(), kick(" ")], None),
+            None
+        );
+        let own_youtube = StreamDetails {
+            youtube: Some(BroadcastDetails::default()),
+            ..kick("Kick title")
+        };
+        assert_eq!(youtube_from_setup(&[own_youtube], None), None);
     }
 }
