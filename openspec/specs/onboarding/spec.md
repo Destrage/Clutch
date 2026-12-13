@@ -29,9 +29,9 @@ microphone with noise suppression enabled. Before creating it, it SHALL show wha
 
 ### Requirement: Two-Step Go Live
 When the user clicks Go Live with no stream destination, the system SHALL ask only for the
-platform and the stream key. It SHALL fill in the server, encoder and bitrate automatically,
-and it SHALL recognise the platform from the key's format. A button SHALL open the platform's
-page where the key is found.
+platform and the stream key, and SHALL offer to sign in to the platform instead of pasting the
+key. It SHALL fill in the server, encoder and bitrate automatically, and it SHALL recognise the
+platform from the key's format. A button SHALL open the platform's page where the key is found.
 
 #### Scenario: First stream to Twitch
 - **WHEN** the user clicks Go Live, pastes a key starting with `live_` and clicks Go Live
@@ -41,6 +41,14 @@ page where the key is found.
 #### Scenario: Server pasted as the key
 - **WHEN** the user pastes an `rtmp://` address into the key field
 - **THEN** the box explains that this is the server address and asks for the key instead
+
+#### Scenario: Signing in instead of pasting
+- **WHEN** the user picks Twitch, clicks "Sign in with Twitch" and approves in the browser
+- **THEN** the box shows who is signed in and the stream key is filled in from the account
+
+#### Scenario: Account already connected
+- **WHEN** the user picks a platform whose account is connected
+- **THEN** the button reads "Use my <platform> account (name)" and fills in the key when clicked
 
 ### Requirement: Optional Setup Parts
 The setup wizard SHALL list each optional part of the setup it will build with a checkbox:
@@ -72,19 +80,23 @@ purpose change.
 - **THEN** the "Main" scene has the screen with the webcam in a corner
 
 ### Requirement: Guided Tour
-The system SHALL offer a guided tour that highlights, in order, setups, canvases, scenes,
-sources, the preview, the inspector, the sound mixer, recording and clips, and Go Live. Each step
-SHALL dim the rest of the studio and explain the highlighted part, with Back, Next, a step count
-and Skip tour. A step whose part isn't on screen SHALL be skipped and not counted. Steps SHALL
-use the user's own setup and canvas names. The tour SHALL not change the user's setup.
+The system SHALL offer a guided tour that highlights, in order, scenes, sources, the preview, the
+inspector, the sound mixer, recording and clips, setups, canvases, and Go Live. Each step SHALL
+dim the rest of the studio and explain the highlighted part, with Back, Next, a step count and
+Skip tour. A step whose part isn't on screen SHALL be skipped and not counted. Steps SHALL use
+the user's own setup and canvas names. The tour SHALL not change the user's setup.
 
 #### Scenario: Top level first
-- **WHEN** a new user starts the tour
-- **THEN** the first step highlights the setup pill, names the user's setup and explains that a setup holds everything for one kind of stream, such as one per game
+- **WHEN** a new user reaches the setups step, after the scenes, sources and sound steps
+- **THEN** it highlights the setup pill, names the user's setup and explains that a setup holds everything for one kind of stream, such as one per game
 
 #### Scenario: Single canvas
 - **WHEN** the setup has a single canvas
 - **THEN** the canvas step names it, explains how to add another, and the step count matches the steps shown
+
+#### Scenario: Scenes first
+- **WHEN** a new user starts the tour
+- **THEN** the first step highlights the scenes and explains that scenes are layouts to switch between
 
 ### Requirement: Tour Keyboard and Screen Readers
 The tour SHALL be usable with the keyboard alone, SHALL give its card screen-reader labels, and
@@ -131,3 +143,27 @@ send voice chat and other apps. Without the game capture, nothing here applies.
 #### Scenario: Game unticked or another platform
 - **WHEN** a new user picks "Streaming games" on Linux or macOS, or unticks the game on Windows
 - **THEN** the screen capture is visible and desktop audio is on
+
+### Requirement: Check before going live
+When the user starts a stream from the app and something is wrong, the system SHALL ask "Go live
+anyway?" and list the problems in plain words: unavailable visible sources in the scenes going
+live, no microphone in the setup, or every microphone muted. The user SHALL be able to go back
+to fix them or go live anyway. With nothing wrong, the stream SHALL start without asking. The
+remote API, macros and the MCP server SHALL start it without asking.
+
+#### Scenario: Muted microphone
+- **WHEN** the user clicks Go Live and every microphone is muted
+- **THEN** the box says "Your microphone is muted", and Go live anyway starts the stream
+
+#### Scenario: Waiting for a game
+- **WHEN** the user clicks Go Live and the scene's visible Game capture is waiting for a game
+- **THEN** the box names the Game capture with its reason, and Fix it closes the box without
+  going live
+
+#### Scenario: Nothing wrong
+- **WHEN** the user clicks Go Live with every visible source available and a microphone on
+- **THEN** the stream starts without the box
+
+#### Scenario: Remote start
+- **WHEN** an obs-websocket client starts the stream while the microphone is muted
+- **THEN** the stream starts without the box

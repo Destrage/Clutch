@@ -561,3 +561,33 @@ hidden, and it SHALL NOT take clicks meant for the preview.
 #### Scenario: Hidden item
 - **WHEN** only a hidden item's source is unavailable
 - **THEN** no notice is shown
+
+### Requirement: Clipping on sound knobs
+A sound knob SHALL show a red mark when its source has peaked at 0 dB since the mark was last
+cleared, the same state as the mixer's CLIP marker. Its hint SHALL say the sound is too loud and
+how to fix it. Clicking the mark SHALL clear it in both places.
+
+#### Scenario: Loud microphone
+- **WHEN** the microphone peaks at 0 dB
+- **THEN** its knob shows the red mark, and hovering says "Too loud: viewers hear distortion.
+  Drag it down, or add a Limiter."
+
+#### Scenario: Clearing the mark
+- **WHEN** the user clicks the red mark on a knob
+- **THEN** the mark goes away on the knob and in the mixer
+
+### Requirement: Plain hints for technical settings
+Technical stream and recording settings SHALL carry a hint that says in plain words what the
+setting does and when to change it: the server, encoder, bitrate and audio track of a stream;
+the rate control, keyframe interval and quality of a recording; and YouTube's latency,
+auto-start, auto-stop and made-for-kids options. Icon-only top-bar buttons SHALL have tooltips
+that say what they do, not only their name.
+
+#### Scenario: Bitrate
+- **WHEN** the user looks at a destination's Bitrate
+- **THEN** the hint explains that higher looks sharper but needs a faster upload, and points to
+  Optimize for this PC to pick one
+
+#### Scenario: Replay buffer button
+- **WHEN** the user hovers the replay buffer button
+- **THEN** the tooltip says it keeps the last moments so they can be saved as a clip
