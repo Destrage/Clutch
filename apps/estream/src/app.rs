@@ -282,6 +282,8 @@ pub struct App {
     overlay: Option<crate::overlay::OverlayServer>,
     /// The Test button counts last seen per Alerts source.
     alert_tests: HashMap<SourceId, Vec<i64>>,
+    /// Each Chat overlay's Test presses seen so far.
+    chat_tests: HashMap<SourceId, i64>,
     /// The Chat overlay sources (id, settings), for routing chat lines to their pages.
     chat_overlays: Vec<(String, serde_json::Value)>,
     /// Whether any overlay source exists (the chat is then read even with its panel closed).
@@ -1454,6 +1456,7 @@ impl App {
             missing_sounds: Default::default(),
             overlay: None,
             alert_tests: HashMap::new(),
+            chat_tests: HashMap::new(),
             chat_overlays: Vec::new(),
             has_overlays: false,
             overlay_synced: Instant::now(),
@@ -1787,6 +1790,26 @@ impl App {
         w.set_chat_selected(self.chat_page.map_or(-1, |p| p as i32));
     }
 
+    /// Off air: stops the chat readers and unloads the platform chat pages. The next stream
+    /// starts them again (sign-ins stay in the browser profile).
+    fn stop_chat(&mut self) {
+        if self.chat_sources.is_empty() && self.livechat.targets().is_empty() {
+            return;
+        }
+        self.livechat.set_targets(Vec::new());
+        self.chat_sources.clear();
+        self.chat.set_destinations(Vec::new());
+        self.chat_has_frame = false;
+        self.chat_page = None;
+        self.chat_people = None;
+        if let Some(w) = self.window() {
+            w.set_chat_tabs(ModelRc::new(VecModel::from(
+                Vec::<crate::ui::ChatTabRow>::new(),
+            )));
+            w.set_chat_selected(-1);
+        }
+    }
+
     /// Shows a platform's page (`-1`: back to the combined chat).
     pub fn chat_select(&mut self, index: i32) {
         self.chat_page =
@@ -1970,9 +1993,24 @@ impl App {
             let id = def.id.to_string();
             let settings = resolved(def);
             server.set_config(&id, chat::config(&settings));
+            // Test: sample lines, so the style can be set off air.
+            let presses = chat::test_presses(&def.settings);
+            if self
+                .chat_tests
+                .insert(def.id, presses)
+                .is_some_and(|seen| seen != presses)
+            {
+                for m in chat::samples(presses) {
+                    if chat::shows(&settings, &m) {
+                        server.send_kept(&id, &chat::page_message(&m));
+                    }
+                }
+            }
             self.chat_overlays.push((id.clone(), settings));
             keep.push(id);
         }
+        self.chat_tests
+            .retain(|id, _| keep.contains(&id.to_string()));
         // Alerts and Chat overlays need the live chat; local pages don't.
         self.has_overlays = !keep.is_empty();
         // Text sources' placeholders ({game}, {uptime}, {time}…).
@@ -4282,15 +4320,15 @@ impl App {
         }
         self.screen_pick_tick();
         let mut changed = false;
-        if w.get_chat_visible() {
+        // Chat runs only while streaming: off air Clutch keeps no chat connections or chat
+        // pages open.
+        if w.get_stream_state() == 0 {
+            self.stop_chat();
+        } else if w.get_chat_visible() {
             self.tick_chat();
-        } else if self.has_overlays
-            || self.settings.twitch.is_some()
-            || self.settings.youtube.is_some()
-            || self.settings.kick.is_some()
-        {
-            // Overlays, channel variables and Stream event macros need the chat (events,
-            // lines) even while no chat panel is on screen.
+        } else {
+            // The deck is being edited: overlays, channel variables and Stream event macros
+            // still need the chat (events, lines).
             self.refresh_chat_tabs();
             self.tick_live_chat(&w);
         }
@@ -12768,7 +12806,6 @@ impl App {
             self.montage_action("close", 0, 0.0);
             w.set_montage_open(false);
         }
-        w.set_chat_open(false);
         w.set_automation_open(true);
     }
 
