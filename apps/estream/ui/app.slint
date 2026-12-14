@@ -20,7 +20,7 @@ import { SoundboardPanel, SoundboardEditor } from "soundboard.slint";
 import { VariablesPanel } from "variables.slint";
 import { Sidebar } from "sidebar.slint";
 import { SceneStrip } from "stage.slint";
-import { ChatPanel, ChatTabRow, ChatLive, ChatLine, ChatStateRow, SignInDialog } from "chat.slint";
+import { ChatTabRow, ChatLive, ChatLine, ChatStateRow, SignInDialog } from "chat.slint";
 import { GoLiveDialog, GoLiveCheckDialog, StreamDetailsDialog, DetailsSection, DestCanvas } from "golive.slint";
 import { ColorPicking, ColorPickerPanel } from "color.slint";
 import { TourOverlay, TourStep, TourRect } from "tour.slint";
@@ -244,7 +244,6 @@ export component AppWindow inherits Window {
     in property <int> chat-people-total: -1;
     in property <[string]> chat-people;
     in property <ChatLive> chat-live;
-    in-out property <bool> chat-open;
     // Signing in to a platform inside Clutch (shown over everything).
     in property <bool> signin-open;
     in property <string> signin-title;
@@ -268,15 +267,14 @@ export component AppWindow inherits Window {
     in property <int> chat-emote-ms;
     callback chat-text-width(float);
     /// Whether a chat panel is on screen.
-    out property <bool> chat-visible: root.deck-visible || root.chat-open;
+    out property <bool> chat-visible: root.deck-visible;
     in-out property <bool> deck-edit;
     /// The section shown beside the sidebar.
-    property <string> page: root.settings-open ? "settings" : root.chat-open ? "chat" : root.clips-open ? "clips" : root.montage-open ? "montages" : root.automation-open ? "automation" : "studio";
+    property <string> page: root.settings-open ? "settings" : root.clips-open ? "clips" : root.montage-open ? "montages" : root.automation-open ? "automation" : "studio";
     property <length> sidebar-width: 76px * Theme.grow;
     /// Leaves Clips or Montages (whichever is open) for the studio.
     public function close-pages() {
         root.settings-open = false;
-        root.chat-open = false;
         if (root.clips-open) {
             root.clips-action("close", 0, 0);
             root.clips-open = false;
@@ -296,7 +294,6 @@ export component AppWindow inherits Window {
     // another page leaves Settings.
     changed settings-open => {
         if (root.settings-open) {
-            root.chat-open = false;
             if (root.clips-open) {
                 root.clips-action("close", 0, 0);
                 root.clips-open = false;
@@ -311,7 +308,6 @@ export component AppWindow inherits Window {
             }
         }
     }
-    changed chat-open => { if (root.chat-open) { root.settings-open = false; } }
     changed clips-open => { if (root.clips-open) { root.settings-open = false; } }
     changed montage-open => { if (root.montage-open) { root.settings-open = false; } }
     changed automation-open => { if (root.automation-open) { root.settings-open = false; } }
@@ -630,7 +626,6 @@ export component AppWindow inherits Window {
                 root.close-pages();
                 if (p == "clips") { root.action("clips.open"); }
                 if (p == "montages") { root.action("montage.open"); }
-                if (p == "chat") { root.chat-open = true; }
                 if (p == "automation") { root.action("automation"); }
             }
             open-settings => { root.action("settings"); }
@@ -1136,43 +1131,6 @@ export component AppWindow inherits Window {
             root.montage-action("close", 0, 0);
             root.montage-open = false;
             main-keys.focus();
-        }
-    }
-
-    // The Chat page (beside the sidebar), for chatting when not live.
-    if root.chat-open && !root.deck-visible: Rectangle {
-        // Over the whole window while the Live deck covers the sidebar.
-        x: root.deck-visible ? 0px : root.sidebar-width;
-        width: root.width - self.x;
-        background: Theme.bg;
-        VerticalLayout {
-            padding: 20px;
-            spacing: 14px;
-            Text { text: "Chat"; color: Theme.text; font-family: Theme.font-display; font-size: Theme.font-3xl; font-weight: 600; }
-            HorizontalLayout {
-                alignment: start;
-                vertical-stretch: 1;
-                ChatPanel {
-                    width: min(560px, root.width - root.sidebar-width - 40px);
-                    tabs: root.chat-tabs;
-                    selected: root.chat-selected;
-                    frame: root.chat-frame;
-                    message: root.chat-message;
-                    people-total: root.chat-people-total;
-                    people: root.chat-people;
-                    live: root.chat-live;
-                    select(i) => { root.chat-select(i); }
-                    pointer(k, x, y, b, dx, dy) => { root.chat-pointer(k, x, y, b, dx, dy); }
-                    key(t, d, c, s, a) => { root.chat-key(t, d, c, s, a); }
-                    home => { root.chat-home(); }
-                    reload => { root.chat-reload(); }
-                    resized(w, h) => { root.chat-resized(w, h); }
-                    send(t, i) => { root.chat-send(t, i); }
-                    toggle-chime => { root.chat-toggle-chime(); }
-                    emote-ms: root.chat-emote-ms;
-                    text-width(w) => { root.chat-text-width(w); }
-                }
-            }
         }
     }
 
