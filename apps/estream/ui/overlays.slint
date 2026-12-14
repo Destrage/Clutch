@@ -1,7 +1,7 @@
 import { Theme, Platform } from "theme.slint";
 import { Icons } from "icons.slint";
 import { PaletteEntry, Preset, SetupLine, SourceType, SettingsForm, DestinationRow, LiveRow, CanvasForm, CanvasSize, ShareForm, ObsImportForm, TemplateForm, TemplateCard } from "types.slint";
-import { Button, IconButton, Icon, Badge, TextField, TextArea, NumberField, Select, Slider, ValueSlider, Toggle, SectionTitle, Segmented, StateMark, FoldPanel } from "widgets.slint";
+import { Button, IconButton, Icon, Badge, TextField, TextArea, NumberField, Select, Slider, ValueSlider, Toggle, SectionTitle, Segmented, StateMark, FoldPanel, YouTubeApiNote } from "widgets.slint";
 import { KindIcon } from "panels.slint";
 import { PropEditor } from "inspector.slint";
 import { ColorSwatch } from "color.slint";
@@ -1055,6 +1055,9 @@ component DestinationEditor inherits VerticalLayout {
             }
             if root.form.account-name == "" && !root.form.account-connecting: Rectangle { horizontal-stretch: 1; }
         }
+    }
+    if root.form.account-kind == "youtube": YouTubeApiNote {
+        open(url) => { root.set-text("open-link", url); }
     }
     if root.form.canvas-names.length > 1: SettingRow {
         label: "Canvas";

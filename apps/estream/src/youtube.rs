@@ -162,10 +162,10 @@ fn sign_in(
     )
     .ok_or("Couldn't reach YouTube")?;
     if status != 200 {
-        let reason = channels
-            .get("error")
-            .map(|e| text(e, "message"))
-            .unwrap_or_default();
+        let reason = crate::http::error_message(&channels);
+        if reason.starts_with("YouTube's daily limit") {
+            return Err(reason);
+        }
         return Err(format!("YouTube refused the request ({status}): {reason}"));
     }
     let (channel_id, channel) = channel_of(&channels)
@@ -231,6 +231,27 @@ impl Session {
             None
         };
         self.renewed(old, renewed)
+    }
+
+    /// Like [`Self::live`], but first asks about `known` (the video found last time), which
+    /// costs one request instead of two while the same broadcast stays live.
+    pub fn live_known(&self, known: Option<&str>) -> Option<Live> {
+        if let Some(id) = known
+            && let Some(video) = self.api(&format!("videos?part=liveStreamingDetails&id={id}"))
+        {
+            let details = video
+                .get("items")
+                .and_then(|i| i.get(0))
+                .and_then(|i| i.get("liveStreamingDetails"));
+            let ended = details.is_none_or(|d| d.get("actualEndTime").is_some());
+            if !ended {
+                return Some(Live {
+                    video_id: id.to_owned(),
+                    viewers: concurrent_viewers(&video),
+                });
+            }
+        }
+        self.live()
     }
 
     /// The connected channel's live broadcast, if it is live.

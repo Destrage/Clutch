@@ -61,6 +61,8 @@ impl ViewerCounts {
             .name("estream-viewers".into())
             .spawn(move || {
                 let mut last: Option<(Vec<Target>, Instant)> = None;
+                // The YouTube video found last time (saves a lookup each time while it's live).
+                let mut youtube_video: Option<String> = None;
                 while !stop.load(Ordering::Acquire) {
                     let now = targets.lock().map(|t| t.clone()).unwrap_or_default();
                     // Fetch right away when the targets change, else every 30 s.
@@ -69,7 +71,7 @@ impl ViewerCounts {
                         .is_none_or(|(t, at)| *t != now || at.elapsed() >= EVERY)
                         || wake.swap(false, Ordering::AcqRel);
                     if due {
-                        let fresh = fetch_all(&accounts, &now);
+                        let fresh = fetch_all(&accounts, &now, &mut youtube_video);
                         if let Ok(mut f) = found.lock() {
                             *f = fresh;
                         }
@@ -122,7 +124,7 @@ impl Drop for ViewerCounts {
     }
 }
 
-fn fetch_all(accounts: &Accounts, targets: &[Target]) -> Found {
+fn fetch_all(accounts: &Accounts, targets: &[Target], youtube_video: &mut Option<String>) -> Found {
     let mut found = Found::default();
     for (name, service, channel) in targets {
         match service {
@@ -140,7 +142,9 @@ fn fetch_all(accounts: &Accounts, targets: &[Target]) -> Found {
                 }
             }
             Service::YouTube => {
-                if let Some(live) = accounts.youtube.live() {
+                let live = accounts.youtube.live_known(youtube_video.as_deref());
+                *youtube_video = live.as_ref().map(|l| l.video_id.clone());
+                if let Some(live) = live {
                     if let Some(n) = live.viewers {
                         found.counts.insert(name.clone(), n);
                     }

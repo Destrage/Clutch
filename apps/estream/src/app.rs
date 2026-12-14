@@ -10193,6 +10193,16 @@ impl App {
             .map(|(d, _)| (d.name.clone(), d.stream.service, d.channel.clone()))
             .collect();
         self.viewers.set_targets(targets);
+        // YouTube chat looks for the broadcast only while Clutch streams to YouTube.
+        self.livechat.set_youtube_on_air(
+            self.settings
+                .destinations
+                .iter()
+                .zip(&rows)
+                .any(|(d, row)| {
+                    d.stream.service == Service::YouTube && (1..=3).contains(&row.state)
+                }),
+        );
         let mut total = None;
         // Per platform, for the channel variables; and the YouTube live video, for its likes.
         let (mut by_platform, mut video) = ([None::<u64>; 3], None);
@@ -11731,6 +11741,13 @@ impl App {
     pub fn settings_text(&mut self, field: &str, value: &str) {
         let value = value.trim();
         match field {
+            // A link from the settings or the Go live box (the YouTube API Services notice).
+            "open-link" => {
+                if let Err(e) = crate::shell::open_url(value) {
+                    self.toast(format!("Couldn't open your browser: {e}"), true);
+                }
+                return;
+            }
             "backup-save" => {
                 match self.backup_settings_now(value) {
                     Ok(b) => {

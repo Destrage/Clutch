@@ -9,8 +9,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// How often counts are fetched while live (once at start, and when asked, otherwise).
-const EVERY: Duration = Duration::from_secs(60);
+/// How often counts are fetched while live (once at start, and when asked, otherwise). YouTube's
+/// calls come out of the daily quota every Clutch shares, so not more often than this.
+const EVERY: Duration = Duration::from_secs(300);
 
 /// The accounts the counts are fetched with.
 #[derive(Clone)]
