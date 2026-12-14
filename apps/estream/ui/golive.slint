@@ -4,7 +4,7 @@
 import { Theme, Platform } from "theme.slint";
 import { Icons } from "icons.slint";
 import { Button, Icon, TextField, TextArea, Toggle, Select, YouTubeApiNote } from "widgets.slint";
-import { Modal } from "overlays.slint";
+import { Modal, ModalBody } from "overlays.slint";
 
 /// A destination's canvas in the Go live window.
 export struct DestCanvas {
@@ -124,6 +124,7 @@ export component StreamDetailsDialog inherits Modal {
 
     card-width: 760px;
     card-top: 40px;
+    fixed-frame: true;
 
     FocusScope {
         height: 0px;
@@ -280,320 +281,316 @@ export component StreamDetailsDialog inherits Modal {
             }
         }
 
-        scroller := Flickable {
-            // As tall as the window allows: three platforms fit without a cramped box.
-            height: min(content.preferred-height, max(300px, root.height - 330px));
-            content-height: content.preferred-height;
-            content := VerticalLayout {
-                spacing: 12px;
-                alignment: start;
-                for s[i] in root.sections: Rectangle {
-                    border-radius: Theme.radius-m;
-                    border-width: 1px;
-                    border-color: s.state >= 2 ? Theme.live : Theme.border-strong;
-                    // The dialog's own shade, so the fields (one step lighter) stand out.
-                    background: Theme.surface;
-                    height: body.preferred-height;
-                    body := VerticalLayout {
-                        padding: 14px;
-                        spacing: 10px;
-                        HorizontalLayout {
-                            spacing: 8px;
-                            Text {
-                                text: s.kind == "youtube" ? "YouTube" : s.kind == "twitch" ? "Twitch" : "Kick";
-                                color: Theme.text;
-                                font-size: Theme.font-m;
-                                font-weight: 700;
-                            }
-                            // The destination's own name, unless it's just the platform's again.
-                            Text {
-                                text: s.name == "YouTube" || s.name == "Twitch" || s.name == "Kick" ? "" : s.name;
-                                color: Theme.text-faint;
-                                font-size: Theme.font-s;
-                                vertical-alignment: center;
-                                horizontal-stretch: 1;
-                            }
-                            if s.state == 0: Text { text: "Loading…"; color: Theme.text-faint; font-size: Theme.font-s; vertical-alignment: center; }
+        // The only part that scrolls: the title, details and canvases above and the buttons
+        // below stay in place.
+        ModalBody {
+            spacing: 12px;
+            for s[i] in root.sections: Rectangle {
+                border-radius: Theme.radius-m;
+                border-width: 1px;
+                border-color: s.state >= 2 ? Theme.live : Theme.border-strong;
+                // The dialog's own shade, so the fields (one step lighter) stand out.
+                background: Theme.surface;
+                height: body.preferred-height;
+                body := VerticalLayout {
+                    padding: 14px;
+                    spacing: 10px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: s.kind == "youtube" ? "YouTube" : s.kind == "twitch" ? "Twitch" : "Kick";
+                            color: Theme.text;
+                            font-size: Theme.font-m;
+                            font-weight: 700;
                         }
-                        if s.state >= 2: Text { text: s.error; color: Theme.live; font-size: Theme.font-s; wrap: word-wrap; }
-                        if s.state >= 2: HorizontalLayout {
-                            spacing: 8px;
-                            alignment: start;
-                            if s.key-fix: Button {
-                                text: "Get stream key and try again";
-                                kind: "primary";
-                                tooltip: "Fill in this destination's stream key from your YouTube account, then try again";
-                                clicked => { root.get-key(i); }
-                            }
-                            Button { text: "Try again"; kind: "ghost"; clicked => { root.retry(i); } }
-                            if !root.live && !root.saving: Button { text: "Go live without " + (s.kind == "youtube" ? "YouTube" : s.kind == "twitch" ? "Twitch" : "Kick"); kind: "ghost"; clicked => { root.skip(i); } }
+                        // The destination's own name, unless it's just the platform's again.
+                        Text {
+                            text: s.name == "YouTube" || s.name == "Twitch" || s.name == "Kick" ? "" : s.name;
+                            color: Theme.text-faint;
+                            font-size: Theme.font-s;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
                         }
+                        if s.state == 0: Text { text: "Loading…"; color: Theme.text-faint; font-size: Theme.font-s; vertical-alignment: center; }
+                    }
+                    if s.state >= 2: Text { text: s.error; color: Theme.live; font-size: Theme.font-s; wrap: word-wrap; }
+                    if s.state >= 2: HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        if s.key-fix: Button {
+                            text: "Get stream key and try again";
+                            kind: "primary";
+                            tooltip: "Fill in this destination's stream key from your YouTube account, then try again";
+                            clicked => { root.get-key(i); }
+                        }
+                        Button { text: "Try again"; kind: "ghost"; clicked => { root.retry(i); } }
+                        if !root.live && !root.saving: Button { text: "Go live without " + (s.kind == "youtube" ? "YouTube" : s.kind == "twitch" ? "Twitch" : "Kick"); kind: "ghost"; clicked => { root.skip(i); } }
+                    }
 
-                        if s.state == 1 || s.state == 3: VerticalLayout {
-                            spacing: 10px;
-                            if s.kind == "youtube" && !root.live && !root.saving: DetailField {
+                    if s.state == 1 || s.state == 3: VerticalLayout {
+                        spacing: 10px;
+                        if s.kind == "youtube" && !root.live && !root.saving: DetailField {
+                            label: "Broadcast";
+                            Select {
                                 label: "Broadcast";
-                                Select {
-                                    label: "Broadcast";
-                                    options: s.broadcasts;
-                                    current-index: s.broadcast;
-                                    selected(v) => { root.choose(i, "broadcast", v); }
+                                options: s.broadcasts;
+                                current-index: s.broadcast;
+                                selected(v) => { root.choose(i, "broadcast", v); }
+                            }
+                        }
+                        if s.vertical-note != "": Rectangle {
+                            border-radius: Theme.radius-s;
+                            border-width: 1px;
+                            border-color: Theme.accent;
+                            background: Theme.accent-soft;
+                            height: note.preferred-height;
+                            note := HorizontalLayout {
+                                padding: 10px;
+                                spacing: 8px;
+                                Text {
+                                    text: s.vertical-note;
+                                    color: Theme.text;
+                                    font-size: Theme.font-s;
+                                    wrap: word-wrap;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    Button { text: "Open YouTube Studio"; kind: "ghost"; clicked => { root.studio(i); } }
+                                }
+                                if s.broadcast == 0: VerticalLayout {
+                                    alignment: center;
+                                    Button { text: "Refresh"; kind: "ghost"; tooltip: "Load the broadcasts again"; clicked => { root.retry(i); } }
                                 }
                             }
-                            if s.vertical-note != "": Rectangle {
-                                border-radius: Theme.radius-s;
-                                border-width: 1px;
-                                border-color: Theme.accent;
-                                background: Theme.accent-soft;
-                                height: note.preferred-height;
-                                note := HorizontalLayout {
-                                    padding: 10px;
-                                    spacing: 8px;
-                                    Text {
-                                        text: s.vertical-note;
-                                        color: Theme.text;
-                                        font-size: Theme.font-s;
-                                        wrap: word-wrap;
-                                        vertical-alignment: center;
-                                        horizontal-stretch: 1;
-                                    }
-                                    VerticalLayout {
-                                        alignment: center;
-                                        Button { text: "Open YouTube Studio"; kind: "ghost"; clicked => { root.studio(i); } }
-                                    }
-                                    if s.broadcast == 0: VerticalLayout {
-                                        alignment: center;
-                                        Button { text: "Refresh"; kind: "ghost"; tooltip: "Load the broadcasts again"; clicked => { root.retry(i); } }
-                                    }
-                                }
-                            }
-                            DetailField {
+                        }
+                        DetailField {
+                            label: "Title";
+                            // Wraps, so a long title can be read whole.
+                            TextArea {
                                 label: "Title";
-                                // Wraps, so a long title can be read whole.
-                                TextArea {
-                                    label: "Title";
-                                    base-height: 34px * Theme.grow;
-                                    text: s.title;
-                                    edited(t) => { root.text(i, "title", t); }
-                                }
+                                base-height: 34px * Theme.grow;
+                                text: s.title;
+                                edited(t) => { root.text(i, "title", t); }
                             }
-                            if s.kind == "youtube": DetailField {
+                        }
+                        if s.kind == "youtube": DetailField {
+                            label: "Description";
+                            TextArea {
                                 label: "Description";
-                                TextArea {
-                                    label: "Description";
-                                    text: s.description;
-                                    edited(t) => { root.text(i, "description", t); }
-                                }
+                                text: s.description;
+                                edited(t) => { root.text(i, "description", t); }
                             }
-                            if s.kind == "youtube": DetailField {
-                                label: "Thumbnail";
-                                HorizontalLayout {
-                                    spacing: 10px;
-                                    alignment: start;
-                                    Rectangle {
-                                        width: 128px;
-                                        height: 72px;
-                                        border-radius: Theme.radius-s;
-                                        border-width: 1px;
-                                        border-color: Theme.border;
-                                        background: Theme.surface-2;
-                                        clip: true;
-                                        if s.has-thumbnail: Image {
-                                            width: parent.width;
-                                            height: parent.height;
-                                            source: s.thumbnail;
-                                            image-fit: contain;
-                                        }
-                                        if !s.has-thumbnail: Text {
-                                            text: "YouTube picks one";
-                                            color: Theme.text-faint;
-                                            font-size: Theme.font-xs;
-                                            horizontal-alignment: center;
-                                            vertical-alignment: center;
-                                            wrap: word-wrap;
-                                        }
-                                    }
-                                    VerticalLayout {
-                                        spacing: 6px;
-                                        alignment: center;
-                                        HorizontalLayout {
-                                            spacing: 6px;
-                                            alignment: start;
-                                            Button { text: "Choose image…"; clicked => { root.thumbnail(i, "choose"); } }
-                                            Button { text: "Use the canvas now"; tooltip: "A picture of what this destination streams right now"; clicked => { root.thumbnail(i, "canvas"); } }
-                                            if s.has-thumbnail: Button { text: "Remove"; kind: "ghost"; clicked => { root.thumbnail(i, "remove"); } }
-                                        }
-                                        Text {
-                                            text: "JPEG or PNG; 1280 × 720 looks best. Custom thumbnails need a channel with intermediate features (phone verification in YouTube Studio).";
-                                            color: Theme.text-faint;
-                                            font-size: Theme.font-xs;
-                                            wrap: word-wrap;
-                                        }
-                                    }
-                                }
-                            }
-                            if s.kind == "youtube": HorizontalLayout {
-                                spacing: 8px;
-                                DetailField {
-                                    label: "Who can watch";
-                                    Select {
-                                        label: "Privacy";
-                                        options: ["Public", "Unlisted", "Private"];
-                                        current-index: s.privacy;
-                                        selected(v) => { root.choose(i, "privacy", v); }
-                                    }
-                                }
-                                DetailField {
-                                    label: "Category";
-                                    Select {
-                                        label: "Category";
-                                        options: s.categories;
-                                        current-index: s.category-index;
-                                        selected(v) => { root.choose(i, "category", v); }
-                                    }
-                                }
-                            }
-                            if s.kind == "youtube": HorizontalLayout {
-                                spacing: 8px;
-                                DetailField {
-                                    label: "Latency";
-                                    Select {
-                                        label: "Latency";
-                                        options: ["Normal latency", "Low latency", "Ultra-low latency"];
-                                        current-index: s.latency;
-                                        selected(v) => { if (!s.locked) { root.choose(i, "latency", v); } }
-                                    }
-                                }
-                                Rectangle { horizontal-stretch: 1; }
-                            }
-                            if s.kind == "youtube": Text {
-                                text: "Lower latency means less delay before viewers see you, so chat feels live. Normal latency gives the smoothest picture on a slow connection.";
-                                color: Theme.text-faint;
-                                font-size: Theme.font-xs;
-                                wrap: word-wrap;
-                            }
-                            if s.kind == "youtube": HorizontalLayout {
-                                spacing: 18px;
+                        }
+                        if s.kind == "youtube": DetailField {
+                            label: "Thumbnail";
+                            HorizontalLayout {
+                                spacing: 10px;
                                 alignment: start;
-                                Toggle { label: "Made for kids"; checked: s.kids; toggled(v) => { root.flag(i, "kids", v); } }
-                                Toggle { label: "Auto-start"; enabled: !s.locked; checked: s.auto-start; toggled(v) => { root.flag(i, "auto-start", v); } }
-                                Toggle { label: "Auto-stop"; enabled: !s.locked; checked: s.auto-stop; toggled(v) => { root.flag(i, "auto-stop", v); } }
-                            }
-                            if s.kind == "youtube": Text {
-                                text: "Made for kids: turn on only for videos aimed at children; YouTube then turns off chat and comments. Auto-start goes live as soon as YouTube gets your video; auto-stop ends the broadcast when you stop.";
-                                color: Theme.text-faint;
-                                font-size: Theme.font-xs;
-                                wrap: word-wrap;
-                            }
-                            if s.kind == "youtube" && !s.auto-start: Text {
-                                text: "With auto-start off, Clutch asks you to start the broadcast once YouTube gets your video.";
-                                color: Theme.text-faint;
-                                font-size: Theme.font-xs;
-                                wrap: word-wrap;
-                            }
-                            // Twitch and Kick take a category from their own list: type to search,
-                            // then pick one of the matches shown under the field.
-                            if s.kind != "youtube": VerticalLayout {
-                                spacing: 4px;
-                                Text { text: "Category"; color: Theme.text-muted; font-size: Theme.font-s; font-weight: 600; }
-                                category-field := TextField {
-                                    label: "Category";
-                                    // Kept in Rust too. Sections update in place as results arrive, so the
-                                    // field keeps its focus while typing.
-                                    text: s.category-query;
-                                    placeholder: s.category == "" ? "Search for a category" : "Change category (" + s.category + ")";
-                                    edited(t) => { root.text(i, "category-search", t); }
-                                }
-                                if s.categories.length > 0: Rectangle {
+                                Rectangle {
+                                    width: 128px;
+                                    height: 72px;
                                     border-radius: Theme.radius-s;
                                     border-width: 1px;
                                     border-color: Theme.border;
                                     background: Theme.surface-2;
-                                    VerticalLayout {
-                                        padding: 4px;
-                                        for name[k] in s.categories: Rectangle {
-                                            height: 40px * Theme.grow;
-                                            border-radius: Theme.radius-s;
-                                            background: pick-ta.has-hover ? Theme.hover : transparent;
-                                            accessible-role: list-item;
-                                            accessible-label: name;
-                                            pick-ta := TouchArea {
-                                                mouse-cursor: MouseCursor.pointer;
-                                                clicked => {
-                                                    category-field.text = "";
-                                                    root.choose(i, "category", k);
-                                                }
+                                    clip: true;
+                                    if s.has-thumbnail: Image {
+                                        width: parent.width;
+                                        height: parent.height;
+                                        source: s.thumbnail;
+                                        image-fit: contain;
+                                    }
+                                    if !s.has-thumbnail: Text {
+                                        text: "YouTube picks one";
+                                        color: Theme.text-faint;
+                                        font-size: Theme.font-xs;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                                VerticalLayout {
+                                    spacing: 6px;
+                                    alignment: center;
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        alignment: start;
+                                        Button { text: "Choose image…"; clicked => { root.thumbnail(i, "choose"); } }
+                                        Button { text: "Use the canvas now"; tooltip: "A picture of what this destination streams right now"; clicked => { root.thumbnail(i, "canvas"); } }
+                                        if s.has-thumbnail: Button { text: "Remove"; kind: "ghost"; clicked => { root.thumbnail(i, "remove"); } }
+                                    }
+                                    Text {
+                                        text: "JPEG or PNG; 1280 × 720 looks best. Custom thumbnails need a channel with intermediate features (phone verification in YouTube Studio).";
+                                        color: Theme.text-faint;
+                                        font-size: Theme.font-xs;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+                        }
+                        if s.kind == "youtube": HorizontalLayout {
+                            spacing: 8px;
+                            DetailField {
+                                label: "Who can watch";
+                                Select {
+                                    label: "Privacy";
+                                    options: ["Public", "Unlisted", "Private"];
+                                    current-index: s.privacy;
+                                    selected(v) => { root.choose(i, "privacy", v); }
+                                }
+                            }
+                            DetailField {
+                                label: "Category";
+                                Select {
+                                    label: "Category";
+                                    options: s.categories;
+                                    current-index: s.category-index;
+                                    selected(v) => { root.choose(i, "category", v); }
+                                }
+                            }
+                        }
+                        if s.kind == "youtube": HorizontalLayout {
+                            spacing: 8px;
+                            DetailField {
+                                label: "Latency";
+                                Select {
+                                    label: "Latency";
+                                    options: ["Normal latency", "Low latency", "Ultra-low latency"];
+                                    current-index: s.latency;
+                                    selected(v) => { if (!s.locked) { root.choose(i, "latency", v); } }
+                                }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                        if s.kind == "youtube": Text {
+                            text: "Lower latency means less delay before viewers see you, so chat feels live. Normal latency gives the smoothest picture on a slow connection.";
+                            color: Theme.text-faint;
+                            font-size: Theme.font-xs;
+                            wrap: word-wrap;
+                        }
+                        if s.kind == "youtube": HorizontalLayout {
+                            spacing: 18px;
+                            alignment: start;
+                            Toggle { label: "Made for kids"; checked: s.kids; toggled(v) => { root.flag(i, "kids", v); } }
+                            Toggle { label: "Auto-start"; enabled: !s.locked; checked: s.auto-start; toggled(v) => { root.flag(i, "auto-start", v); } }
+                            Toggle { label: "Auto-stop"; enabled: !s.locked; checked: s.auto-stop; toggled(v) => { root.flag(i, "auto-stop", v); } }
+                        }
+                        if s.kind == "youtube": Text {
+                            text: "Made for kids: turn on only for videos aimed at children; YouTube then turns off chat and comments. Auto-start goes live as soon as YouTube gets your video; auto-stop ends the broadcast when you stop.";
+                            color: Theme.text-faint;
+                            font-size: Theme.font-xs;
+                            wrap: word-wrap;
+                        }
+                        if s.kind == "youtube" && !s.auto-start: Text {
+                            text: "With auto-start off, Clutch asks you to start the broadcast once YouTube gets your video.";
+                            color: Theme.text-faint;
+                            font-size: Theme.font-xs;
+                            wrap: word-wrap;
+                        }
+                        // Twitch and Kick take a category from their own list: type to search,
+                        // then pick one of the matches shown under the field.
+                        if s.kind != "youtube": VerticalLayout {
+                            spacing: 4px;
+                            Text { text: "Category"; color: Theme.text-muted; font-size: Theme.font-s; font-weight: 600; }
+                            category-field := TextField {
+                                label: "Category";
+                                // Kept in Rust too. Sections update in place as results arrive, so the
+                                // field keeps its focus while typing.
+                                text: s.category-query;
+                                placeholder: s.category == "" ? "Search for a category" : "Change category (" + s.category + ")";
+                                edited(t) => { root.text(i, "category-search", t); }
+                            }
+                            if s.categories.length > 0: Rectangle {
+                                border-radius: Theme.radius-s;
+                                border-width: 1px;
+                                border-color: Theme.border;
+                                background: Theme.surface-2;
+                                VerticalLayout {
+                                    padding: 4px;
+                                    for name[k] in s.categories: Rectangle {
+                                        height: 40px * Theme.grow;
+                                        border-radius: Theme.radius-s;
+                                        background: pick-ta.has-hover ? Theme.hover : transparent;
+                                        accessible-role: list-item;
+                                        accessible-label: name;
+                                        pick-ta := TouchArea {
+                                            mouse-cursor: MouseCursor.pointer;
+                                            clicked => {
+                                                category-field.text = "";
+                                                root.choose(i, "category", k);
                                             }
-                                            // Box art (Twitch 3:4, Kick banners cropped to fit).
-                                            Rectangle {
-                                                x: 6px;
-                                                width: 26px;
-                                                height: 34px;
-                                                border-radius: 3px;
-                                                clip: true;
-                                                background: Theme.surface-3;
-                                                if k < s.category-images.length: Image {
-                                                    width: parent.width;
-                                                    height: parent.height;
-                                                    source: s.category-images[k];
-                                                    image-fit: cover;
-                                                }
+                                        }
+                                        // Box art (Twitch 3:4, Kick banners cropped to fit).
+                                        Rectangle {
+                                            x: 6px;
+                                            width: 26px;
+                                            height: 34px;
+                                            border-radius: 3px;
+                                            clip: true;
+                                            background: Theme.surface-3;
+                                            if k < s.category-images.length: Image {
+                                                width: parent.width;
+                                                height: parent.height;
+                                                source: s.category-images[k];
+                                                image-fit: cover;
                                             }
-                                            Text {
-                                                x: 42px;
-                                                width: parent.width - 50px;
-                                                text: name;
-                                                color: Theme.text;
-                                                font-size: Theme.font-m;
-                                                vertical-alignment: center;
-                                                overflow: elide;
-                                            }
+                                        }
+                                        Text {
+                                            x: 42px;
+                                            width: parent.width - 50px;
+                                            text: name;
+                                            color: Theme.text;
+                                            font-size: Theme.font-m;
+                                            vertical-alignment: center;
+                                            overflow: elide;
                                         }
                                     }
                                 }
-                                if category-field.text != "" && s.categories.length == 0: Text {
-                                    text: "Pick a category from the matches; Twitch and Kick only take categories from their list.";
-                                    color: Theme.text-faint;
-                                    font-size: Theme.font-xs;
-                                    wrap: word-wrap;
-                                }
-                                Text {
-                                    text: s.category != "" ? "Category: " + s.category : "No category chosen";
-                                    color: s.category != "" ? Theme.text-muted : Theme.text-faint;
-                                    font-size: Theme.font-s;
+                            }
+                            if category-field.text != "" && s.categories.length == 0: Text {
+                                text: "Pick a category from the matches; Twitch and Kick only take categories from their list.";
+                                color: Theme.text-faint;
+                                font-size: Theme.font-xs;
+                                wrap: word-wrap;
+                            }
+                            Text {
+                                text: s.category != "" ? "Category: " + s.category : "No category chosen";
+                                color: s.category != "" ? Theme.text-muted : Theme.text-faint;
+                                font-size: Theme.font-s;
+                            }
+                        }
+                        if s.kind == "twitch": HorizontalLayout {
+                            spacing: 8px;
+                            DetailField {
+                                label: "Tags";
+                                horizontal-stretch: 2;
+                                TextField {
+                                    label: "Tags";
+                                    placeholder: "Separated by commas (up to 10)";
+                                    text: s.tags;
+                                    edited(t) => { root.text(i, "tags", t); }
                                 }
                             }
-                            if s.kind == "twitch": HorizontalLayout {
-                                spacing: 8px;
-                                DetailField {
-                                    label: "Tags";
-                                    horizontal-stretch: 2;
-                                    TextField {
-                                        label: "Tags";
-                                        placeholder: "Separated by commas (up to 10)";
-                                        text: s.tags;
-                                        edited(t) => { root.text(i, "tags", t); }
-                                    }
-                                }
-                                DetailField {
+                            DetailField {
+                                label: "Language";
+                                Select {
                                     label: "Language";
-                                    Select {
-                                        label: "Language";
-                                        options: s.languages;
-                                        current-index: s.language;
-                                        selected(v) => { root.choose(i, "language", v); }
-                                    }
+                                    options: s.languages;
+                                    current-index: s.language;
+                                    selected(v) => { root.choose(i, "language", v); }
                                 }
                             }
                         }
                     }
                 }
-                if root.keys-only != "": Text {
-                    text: "Also streams with its key: " + root.keys-only;
-                    color: Theme.text-faint;
-                    font-size: Theme.font-s;
-                    wrap: word-wrap;
-                }
+            }
+            if root.keys-only != "": Text {
+                text: "Also streams with its key: " + root.keys-only;
+                color: Theme.text-faint;
+                font-size: Theme.font-s;
+                wrap: word-wrap;
             }
         }
 
@@ -651,6 +648,7 @@ export component GoLiveDialog inherits Modal {
     callback open-link(string);
 
     card-width: 560px;
+    fixed-frame: true;
 
     FocusScope {
         height: 0px;
@@ -683,89 +681,92 @@ export component GoLiveDialog inherits Modal {
         }
 
         Text { text: "1. Where do you stream?"; color: Theme.text; font-size: Theme.font-m; font-weight: 700; }
-        HorizontalLayout {
-            spacing: 8px;
-            for name[i] in root.platforms: Rectangle {
-                property <bool> on: i == root.platform;
-                height: 44px * Theme.grow;
-                horizontal-stretch: 1;
-                min-width: 0px;
-                preferred-width: 0px;
-                border-radius: Theme.radius-m;
-                border-width: on ? 2px : 1px;
-                border-color: on ? Theme.accent : Theme.border;
-                background: on ? Theme.accent-soft : tile-ta.has-hover ? Theme.hover : Theme.surface-2;
-                accessible-role: radio-button;
-                accessible-label: name;
-                accessible-checked: on;
-                tile-ta := TouchArea {
-                    mouse-cursor: MouseCursor.pointer;
-                    clicked => { root.pick(i); }
-                }
-                Text {
-                    text: name;
-                    color: on ? Theme.text : Theme.text-muted;
-                    font-size: Theme.font-m;
-                    font-weight: on ? 700 : 500;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
+        ModalBody {
+            spacing: 16px;
+            HorizontalLayout {
+                spacing: 8px;
+                for name[i] in root.platforms: Rectangle {
+                    property <bool> on: i == root.platform;
+                    height: 44px * Theme.grow;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    preferred-width: 0px;
+                    border-radius: Theme.radius-m;
+                    border-width: on ? 2px : 1px;
+                    border-color: on ? Theme.accent : Theme.border;
+                    background: on ? Theme.accent-soft : tile-ta.has-hover ? Theme.hover : Theme.surface-2;
+                    accessible-role: radio-button;
+                    accessible-label: name;
+                    accessible-checked: on;
+                    tile-ta := TouchArea {
+                        mouse-cursor: MouseCursor.pointer;
+                        clicked => { root.pick(i); }
+                    }
+                    Text {
+                        text: name;
+                        color: on ? Theme.text : Theme.text-muted;
+                        font-size: Theme.font-m;
+                        font-weight: on ? 700 : 500;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
                 }
             }
-        }
 
-        HorizontalLayout {
-            Text {
-                text: root.platform >= 0 && root.signin-label != "" ? "2. Sign in, or paste your stream key" : "2. Paste your stream key";
-                color: Theme.text;
-                font-size: Theme.font-m;
-                font-weight: 700;
-                vertical-alignment: center;
-                horizontal-stretch: 1;
+            HorizontalLayout {
+                Text {
+                    text: root.platform >= 0 && root.signin-label != "" ? "2. Sign in, or paste your stream key" : "2. Paste your stream key";
+                    color: Theme.text;
+                    font-size: Theme.font-m;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                if root.platform >= 0: Button {
+                    text: "Where do I find it?";
+                    kind: "ghost";
+                    tooltip: "Opens the page with your stream key";
+                    clicked => { root.open-key-page(); }
+                }
             }
-            if root.platform >= 0: Button {
-                text: "Where do I find it?";
-                kind: "ghost";
-                tooltip: "Opens the page with your stream key";
-                clicked => { root.open-key-page(); }
+            // Signing in fills the key from the account: easier than copying it.
+            if root.platform >= 0 && root.signin-label != "": Button {
+                text: root.signin-label;
+                kind: "primary";
+                tooltip: "Sign in once; Clutch fills in your stream key from your account";
+                clicked => { root.signin(); }
             }
-        }
-        // Signing in fills the key from the account: easier than copying it.
-        if root.platform >= 0 && root.signin-label != "": Button {
-            text: root.signin-label;
-            kind: "primary";
-            tooltip: "Sign in once; Clutch fills in your stream key from your account";
-            clicked => { root.signin(); }
-        }
-        if root.platform >= 0 && root.signin-label != "": Text {
-            text: "or paste your stream key";
-            color: Theme.text-faint;
-            font-size: Theme.font-xs;
-            horizontal-alignment: center;
-        }
-        if root.platform >= 0 && root.signin-label != "" && root.platforms[root.platform] == "YouTube": YouTubeApiNote {
-            open(url) => { root.open-link(url); }
-        }
-        HorizontalLayout {
-            spacing: 6px;
-            key-field := TextField {
-                label: "Stream key";
-                placeholder: "Paste your stream key here";
-                text <=> root.key;
-                input-type: root.reveal ? InputType.text : InputType.password;
-                edited(t) => { root.key-edited(t); }
-                accepted => { root.go(); }
+            if root.platform >= 0 && root.signin-label != "": Text {
+                text: "or paste your stream key";
+                color: Theme.text-faint;
+                font-size: Theme.font-xs;
+                horizontal-alignment: center;
             }
-            Button {
-                text: root.reveal ? "Hide" : "Show";
-                kind: "ghost";
-                clicked => { root.reveal = !root.reveal; }
+            if root.platform >= 0 && root.signin-label != "" && root.platforms[root.platform] == "YouTube": YouTubeApiNote {
+                open(url) => { root.open-link(url); }
             }
-        }
-        if !Platform.key-remembered: Text {
-            text: "This key won't be saved after Clutch closes, because no password store (keyring) is running on this computer.";
-            color: Theme.text-faint;
-            font-size: Theme.font-xs;
-            wrap: word-wrap;
+            HorizontalLayout {
+                spacing: 6px;
+                key-field := TextField {
+                    label: "Stream key";
+                    placeholder: "Paste your stream key here";
+                    text <=> root.key;
+                    input-type: root.reveal ? InputType.text : InputType.password;
+                    edited(t) => { root.key-edited(t); }
+                    accepted => { root.go(); }
+                }
+                Button {
+                    text: root.reveal ? "Hide" : "Show";
+                    kind: "ghost";
+                    clicked => { root.reveal = !root.reveal; }
+                }
+            }
+            if !Platform.key-remembered: Text {
+                text: "This key won't be saved after Clutch closes, because no password store (keyring) is running on this computer.";
+                color: Theme.text-faint;
+                font-size: Theme.font-xs;
+                wrap: word-wrap;
+            }
         }
         if root.message != "": Text {
             text: root.message;
@@ -807,6 +808,7 @@ export component GoLiveCheckDialog inherits Modal {
     callback answer(bool);
 
     card-width: 480px;
+    fixed-frame: true;
 
     FocusScope {
         height: 0px;
@@ -838,10 +840,13 @@ export component GoLiveCheckDialog inherits Modal {
                 Text { text: "Viewers would notice:"; color: Theme.text-muted; font-size: Theme.font-s; }
             }
         }
-        for p in root.problems: HorizontalLayout {
-            spacing: 8px;
-            Text { text: "•"; color: Theme.warn; font-size: Theme.font-m; }
-            Text { text: p; color: Theme.text; font-size: Theme.font-m; wrap: word-wrap; horizontal-stretch: 1; }
+        ModalBody {
+            spacing: 14px;
+            for p in root.problems: HorizontalLayout {
+                spacing: 8px;
+                Text { text: "•"; color: Theme.warn; font-size: Theme.font-m; }
+                Text { text: p; color: Theme.text; font-size: Theme.font-m; wrap: word-wrap; horizontal-stretch: 1; }
+            }
         }
         HorizontalLayout {
             spacing: 8px;

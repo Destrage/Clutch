@@ -575,6 +575,7 @@ export component SignInDialog inherits Modal {
     init => { root.resized(root.view-width / 1px, root.view-height / 1px); }
 
     card-width: 560px;
+    fixed-frame: true;
     dismissable: false;
 
     VerticalLayout {
@@ -594,8 +595,12 @@ export component SignInDialog inherits Modal {
             IconButton { icon: Icons.x; tooltip: "Cancel"; clicked => { root.dismiss(); } }
         }
         if root.hint != "": Text { text: root.hint; color: Theme.text-muted; font-size: Theme.font-m; wrap: word-wrap; }
+        // The page takes the height left between the title and the buttons (up to 660 px).
         Rectangle {
-            height: max(320px, min(660px, root.height - 200px));
+            vertical-stretch: 1;
+            min-height: 200px;
+            preferred-height: 660px;
+            max-height: 660px;
             border-radius: Theme.radius-m;
             border-width: 1px;
             border-color: Theme.border;
