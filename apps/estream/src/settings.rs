@@ -419,6 +419,8 @@ pub struct Settings {
     pub twitch: Option<crate::twitch::TwitchAccount>,
     /// The connected YouTube channel (its live chat and viewer count).
     pub youtube: Option<crate::youtube::YouTubeAccount>,
+    /// The user's own Google Cloud OAuth client for YouTube (advanced; `None`: Clutch's own).
+    pub youtube_client: Option<crate::youtube::OwnClient>,
     /// The connected Kick account (replying to Kick chat).
     pub kick: Option<crate::kick::KickAccount>,
     /// A chime when a follow, sub or other stream event arrives in the chat.
@@ -971,6 +973,7 @@ impl Default for Settings {
             updates: UpdateSettings::default(),
             twitch: None,
             youtube: None,
+            youtube_client: None,
             kick: None,
             chat_chime: true,
             event_sounds: Default::default(),
@@ -1054,6 +1057,10 @@ impl Settings {
         if let Some(y) = &mut settings.youtube {
             y.unprotect();
         }
+        if let Some(c) = &mut settings.youtube_client {
+            c.unprotect();
+        }
+        crate::youtube::set_own_client(settings.youtube_client.as_ref());
         if let Some(k) = &mut settings.kick {
             k.unprotect();
         }

@@ -25,10 +25,6 @@ quota from Google (a quota extension, applied for separately; the answers are in
 - **Nothing while off air:** YouTube chat, viewer counts and channel numbers make no YouTube
   calls unless Clutch is streaming to YouTube. Sign-in, Stream details and Go live still call
   YouTube when the user uses them.
-- **Chat only when something uses it:** the YouTube chat reader runs only while the chat panel is
-  open, a chat or alert overlay is in a scene, or a macro has a Stream event trigger. Otherwise
-  the chat panel says chat is paused to save YouTube's daily allowance, with **Read chat** to
-  start it.
 - **Quiet chats are asked less often:** after a chat call that brought messages, the next starts
   after 2 s; after one that brought none, after 30 s.
 - **Fewer calls for numbers:** viewer counts reuse the live video found last time (one call
@@ -47,6 +43,6 @@ quota from Google (a quota extension, applied for separately; the answers are in
 ## Impact
 - Affected specs: streaming (YouTube calls and quota).
 - Affected code: `apps/estream` `livechat/youtube.rs` and `livechat/mod.rs` (on-air flag, gaps,
-  "in use"), `viewers.rs`, `channel.rs` (intervals), `youtube.rs` (usage counting, own client,
+  pause), `viewers.rs`, `channel.rs` (intervals), `youtube.rs` (usage counting, own client,
   quota pause), `http.rs` (plain errors), `settings.rs` (own client), Settings → Stream UI.
 - Not in this change: the quota extension itself (a Google form the maintainer submits).

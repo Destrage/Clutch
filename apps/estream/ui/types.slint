@@ -521,6 +521,11 @@ export struct SettingsForm {
     account-code: string,
     /// YouTube API units this copy of Clutch used today, or when a used-up quota starts again.
     youtube-usage: string,
+    /// Using the user's own Google Cloud project for YouTube (advanced), its client ID, and
+    /// whether its secret is saved.
+    youtube-own: bool,
+    youtube-own-id: string,
+    youtube-own-secret-set: bool,
     stream-services: [string],
     stream-service: int,
     stream-server: string,

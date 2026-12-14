@@ -133,6 +133,14 @@ fn pause_until_reset(usage: &mut Usage, now: DateTime<Utc>, status: u16) {
     }
 }
 
+/// Another Google project is in use now: its quota isn't the one that ran out.
+pub fn project_changed() {
+    with_usage(|usage| {
+        usage.paused_until = None;
+        save(usage);
+    });
+}
+
 /// Whether Clutch's own YouTube polling should wait (the quota is used up until the reset).
 pub fn paused() -> bool {
     with_usage(|usage| usage.paused(Utc::now()))
@@ -149,21 +157,41 @@ pub fn today() -> u64 {
     with_usage(|usage| usage.today(Utc::now()))
 }
 
-/// The line under Connect YouTube: today's units, or when a used-up quota starts again.
-pub fn summary() -> String {
+/// The line under Connect YouTube: today's units, or when a used-up quota starts again. `own`:
+/// the user's own Google project is in use (its quota isn't shared).
+pub fn summary(own: bool) -> String {
+    let whose = if own {
+        "your Google project's"
+    } else {
+        "Clutch's"
+    };
     if let Some(until) = paused_until() {
         return format!(
-            "Clutch's daily YouTube limit is used up. Chat, viewer counts and channel numbers wait until {}.",
+            "{} daily YouTube limit is used up. Chat, viewer counts and channel numbers wait until {}.",
+            capitalized(whose),
             until.with_timezone(&chrono::Local).format("%-I:%M %p")
         );
     }
+    let limit = if own {
+        "of your project's 10,000 a day"
+    } else {
+        "the daily limit is shared by every Clutch"
+    };
     match today() {
         0 => String::new(),
         units => format!(
-            "YouTube API use today from this PC: about {} units (the daily limit is shared by every Clutch).",
+            "YouTube API use today from this PC: about {} units ({limit}).",
             thousands(units)
         ),
     }
+}
+
+fn capitalized(text: &str) -> String {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .map(|c| c.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
 }
 
 /// `1240` as "1,240".
@@ -171,7 +199,7 @@ fn thousands(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);

@@ -9,16 +9,10 @@ SHALL still be made.
 - **WHEN** YouTube is connected and Clutch is open but not streaming to YouTube
 - **THEN** Clutch makes no YouTube chat, viewer or channel calls
 
-### Requirement: YouTube Chat Only When Used
-While live on YouTube, Clutch SHALL read YouTube chat only while the chat panel is open, a chat or
-alert overlay is in a scene, or a macro has a Stream event trigger, and otherwise SHALL show that
-chat is paused with a way to start it. After a chat call that brought messages, the next SHALL
-start after about 2 s; after one that brought none, after about 30 s.
-
-#### Scenario: Nothing uses chat
-- **WHEN** Clutch is live on YouTube with the chat panel closed, no chat overlay and no Stream
-  event trigger
-- **THEN** Clutch makes no chat calls, and the chat panel offers Read chat
+### Requirement: Quiet YouTube Chats Are Asked Less Often
+While live on YouTube, after a chat call that brought messages, the next SHALL start after about
+2 s; after one that brought none, after about 30 s. Messages that arrive in between SHALL NOT be
+lost: the next call continues where the last one ended.
 
 #### Scenario: Quiet chat
 - **WHEN** chat is being read and a call brings no messages

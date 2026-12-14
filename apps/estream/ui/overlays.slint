@@ -1065,6 +1065,43 @@ component DestinationEditor inherits VerticalLayout {
         font-size: Theme.font-xs;
         wrap: word-wrap;
     }
+    if root.form.account-kind == "youtube": SettingRow {
+        label: "Use my own Google project";
+        inline: true;
+        hint: "Advanced. Sign in and call YouTube through your own Google Cloud project, with its own daily limit, instead of the one every Clutch shares. YouTube connects again after a change.";
+        Toggle {
+            checked: root.form.youtube-own;
+            toggled(v) => { root.set("youtube-own", v ? 1 : 0); }
+        }
+    }
+    if root.form.account-kind == "youtube" && root.form.youtube-own: SettingRow {
+        label: "Client ID";
+        hint: "From your Google Cloud project: an OAuth client of type Desktop app, with the YouTube Data API v3 turned on.";
+        TextField {
+            text: root.form.youtube-own-id;
+            label: "Google client ID";
+            placeholder: "1234-abc.apps.googleusercontent.com";
+            edited(t) => { root.set-text("youtube-client-id", t); }
+        }
+    }
+    if root.form.account-kind == "youtube" && root.form.youtube-own: SettingRow {
+        label: "Client secret";
+        hint: "Saved encrypted on this computer, like stream keys.";
+        TextField {
+            input-type: InputType.password;
+            label: "Google client secret";
+            placeholder: root.form.youtube-own-secret-set ? "Saved — type to replace" : "Paste the client secret";
+            edited(t) => { root.set-text("youtube-client-secret", t); }
+        }
+    }
+    if root.form.account-kind == "youtube" && root.form.youtube-own: HorizontalLayout {
+        alignment: start;
+        Button {
+            text: "How to set up a Google project";
+            kind: "ghost";
+            clicked => { root.set-text("open-link", "https://clutch.destrosphere.com/docs/streaming/#your-own-google-project"); }
+        }
+    }
     if root.form.canvas-names.length > 1: SettingRow {
         label: "Canvas";
         hint: "Which canvas this destination streams";

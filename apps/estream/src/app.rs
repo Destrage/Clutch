@@ -2573,6 +2573,33 @@ impl App {
         self.refresh_settings_form();
     }
 
+    /// The own Google project was turned on or off, or its ID or secret changed: use it from now
+    /// on. A YouTube sign-in made with the other project can't be renewed, so it is let go.
+    fn youtube_client_changed(&mut self) {
+        crate::youtube::set_own_client(self.settings.youtube_client.as_ref());
+        let own = self
+            .settings
+            .youtube_client
+            .as_ref()
+            .is_some_and(crate::youtube::OwnClient::ready);
+        let mismatched = self
+            .settings
+            .youtube
+            .as_ref()
+            .is_some_and(|a| a.own_client != own);
+        if mismatched {
+            crate::youtube_quota::project_changed();
+            self.youtube_disconnect();
+            self.toast(
+                "Connect YouTube again: the sign-in belongs to the other Google project".into(),
+                false,
+            );
+            return;
+        }
+        self.settings.save(&self.paths.settings());
+        self.refresh_settings_form();
+    }
+
     fn youtube_disconnect(&mut self) {
         self.youtube_connect = None;
         self.youtube.set(None);
@@ -10451,7 +10478,26 @@ impl App {
             account_name: account.1.into(),
             account_connecting: account.2,
             account_code: account.3.into(),
-            youtube_usage: crate::youtube_quota::summary().into(),
+            youtube_usage: crate::youtube_quota::summary(
+                self.settings
+                    .youtube_client
+                    .as_ref()
+                    .is_some_and(crate::youtube::OwnClient::ready),
+            )
+            .into(),
+            youtube_own: self.settings.youtube_client.is_some(),
+            youtube_own_id: self
+                .settings
+                .youtube_client
+                .as_ref()
+                .map(|c| c.id.clone())
+                .unwrap_or_default()
+                .into(),
+            youtube_own_secret_set: self
+                .settings
+                .youtube_client
+                .as_ref()
+                .is_some_and(|c| !c.secret.is_empty()),
             ..self.update_form(self.performance_form(self.clip_settings_form(stream_form(
                 &self.settings.destinations,
                 self.dest_selected,
@@ -11405,6 +11451,14 @@ impl App {
         if let Some(action) = field.strip_prefix("account-") {
             return self.account_action(action);
         }
+        if field == "youtube-own" {
+            let on = value > 0.5;
+            if on != self.settings.youtube_client.is_some() {
+                self.settings.youtube_client = on.then(crate::youtube::OwnClient::default);
+                self.youtube_client_changed();
+            }
+            return;
+        }
         if ((field.starts_with("clip") || field.starts_with("hype"))
             && self.clip_setting(field, value))
             || (field.starts_with("perf-") && self.performance_setting(field, value))
@@ -11742,6 +11796,17 @@ impl App {
     pub fn settings_text(&mut self, field: &str, value: &str) {
         let value = value.trim();
         match field {
+            "youtube-client-id" | "youtube-client-secret" => {
+                if let Some(client) = &mut self.settings.youtube_client {
+                    if field == "youtube-client-id" {
+                        client.id = value.to_owned();
+                    } else {
+                        client.set_secret(value);
+                    }
+                    self.youtube_client_changed();
+                }
+                return;
+            }
             // A link from the settings or the Go live box (the YouTube API Services notice).
             "open-link" => {
                 if let Err(e) = crate::shell::open_url(value) {

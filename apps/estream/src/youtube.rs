@@ -37,6 +37,8 @@ pub struct YouTubeAccount {
     pub refresh: String,
     pub access_protected: String,
     pub refresh_protected: String,
+    /// Signed in with the user's own Google project ([`OwnClient`]), which renews it.
+    pub own_client: bool,
 }
 
 impl YouTubeAccount {
@@ -52,6 +54,66 @@ impl YouTubeAccount {
         self.access = crate::secret::unprotect(&self.access_protected);
         self.refresh = crate::secret::unprotect(&self.refresh_protected);
     }
+}
+
+// ---- The user's own Google project (advanced) ----
+
+/// An OAuth client ("Desktop app") from the user's own Google Cloud project. Signing in and every
+/// YouTube call then use that project and its own daily quota instead of the one every Clutch
+/// shares. The secret is saved encrypted, like stream keys.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OwnClient {
+    pub id: String,
+    #[serde(skip)]
+    pub secret: String,
+    pub secret_protected: String,
+}
+
+impl OwnClient {
+    pub fn set_secret(&mut self, secret: &str) {
+        self.secret = secret.trim().to_owned();
+        self.secret_protected = crate::secret::protect(&self.secret);
+    }
+
+    /// Decrypts the saved secret (after loading settings).
+    pub fn unprotect(&mut self) {
+        self.secret = crate::secret::unprotect(&self.secret_protected);
+    }
+
+    /// Both parts filled in.
+    pub fn ready(&self) -> bool {
+        !self.id.trim().is_empty() && !self.secret.is_empty()
+    }
+}
+
+/// The own client in use (set by the app from the settings), read by sign-in and renewals.
+static OWN_CLIENT: Mutex<Option<OwnClient>> = Mutex::new(None);
+
+/// Uses `client` for the next sign-ins and renewals (`None`, or one not filled in: Clutch's own).
+pub fn set_own_client(client: Option<&OwnClient>) {
+    if let Ok(mut own) = OWN_CLIENT.lock() {
+        *own = client.filter(|c| c.ready()).cloned();
+    }
+}
+
+fn own_client() -> Option<OwnClient> {
+    OWN_CLIENT.lock().ok().and_then(|c| c.clone())
+}
+
+/// Google's token endpoint, for the user's own client (Clutch's own goes through the relay).
+const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
+
+/// Trades a sign-in code or a refresh token with Google directly, as the user's own client.
+fn own_token(client: &OwnClient, grant: &[(&str, &str)]) -> Option<(u16, Value)> {
+    let mut form = vec![
+        ("client_id", client.id.trim()),
+        ("client_secret", client.secret.as_str()),
+    ];
+    form.extend_from_slice(grant);
+    crate::http::post_form(TOKEN_URL, &form)
+        .map_err(|e| tracing::debug!(error = %e, "Google token"))
+        .ok()
 }
 
 // ---- Connecting ----
@@ -75,9 +137,15 @@ pub struct Connecting {
 impl Connecting {
     /// Starts listening for Google's redirect; open [`Self::url`] in the browser.
     pub fn start() -> Result<Self, String> {
-        let Some(client_id) = CLIENT_ID else {
+        let own = own_client();
+        let Some(client_id) = own
+            .as_ref()
+            .map(|c| c.id.trim().to_owned())
+            .or(CLIENT_ID.map(str::to_owned))
+        else {
             return Err("Connecting YouTube isn't available in this build".into());
         };
+        let client_id = client_id.as_str();
         let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
         listener.set_nonblocking(true).map_err(|e| e.to_string())?;
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
@@ -99,7 +167,7 @@ impl Connecting {
         std::thread::Builder::new()
             .name("estream-youtube-connect".into())
             .spawn(move || {
-                let result = sign_in(&listener, &c, &csrf, &verifier, &redirect);
+                let result = sign_in(&listener, &c, &csrf, &verifier, &redirect, own.as_ref());
                 if !c.load(Ordering::Acquire)
                     && let Ok(mut state) = s.lock()
                 {
@@ -139,15 +207,30 @@ fn sign_in(
     csrf: &str,
     verifier: &str,
     redirect: &str,
+    own: Option<&OwnClient>,
 ) -> Result<YouTubeAccount, String> {
     let code = crate::oauth::wait_for_code(listener, cancel, csrf, "Google")?;
-    let request = serde_json::json!({
-        "code": code,
-        "code_verifier": verifier,
-        "redirect_uri": redirect,
-    });
-    let (status, body) = post_json(&crate::services::events_url("/google/token"), &request)
-        .ok_or("Couldn't reach Clutch's sign-in service")?;
+    let (status, body) = match own {
+        Some(client) => own_token(
+            client,
+            &[
+                ("grant_type", "authorization_code"),
+                ("code", &code),
+                ("code_verifier", verifier),
+                ("redirect_uri", redirect),
+            ],
+        )
+        .ok_or("Couldn't reach Google")?,
+        None => {
+            let request = serde_json::json!({
+                "code": code,
+                "code_verifier": verifier,
+                "redirect_uri": redirect,
+            });
+            post_json(&crate::services::events_url("/google/token"), &request)
+                .ok_or("Couldn't reach Clutch's sign-in service")?
+        }
+    };
     let access = text(&body, "access_token");
     if status != 200 || access.is_empty() {
         return Err(format!(
@@ -173,6 +256,7 @@ fn sign_in(
     let mut account = YouTubeAccount {
         channel,
         channel_id,
+        own_client: own.is_some(),
         ..Default::default()
     };
     account.set_tokens(&access, &text(&body, "refresh_token"));
@@ -216,8 +300,23 @@ impl Session {
     }
 
     fn renew(&self, old: &YouTubeAccount) -> Option<YouTubeAccount> {
-        let request = serde_json::json!({ "refresh_token": old.refresh });
-        let (status, body) = post_json(&crate::services::events_url("/google/refresh"), &request)?;
+        let (status, body) = if old.own_client {
+            // Renewed by the project it was made with; without it, signing in again is needed.
+            let Some(client) = own_client() else {
+                tracing::warn!("YouTube was connected with your own Google project, which is off");
+                return self.renewed(old, None);
+            };
+            own_token(
+                &client,
+                &[
+                    ("grant_type", "refresh_token"),
+                    ("refresh_token", &old.refresh),
+                ],
+            )?
+        } else {
+            let request = serde_json::json!({ "refresh_token": old.refresh });
+            post_json(&crate::services::events_url("/google/refresh"), &request)?
+        };
         let renewed = if status == 200 {
             let mut account = old.clone();
             // Google keeps the refresh token unless it sends a new one.
@@ -1093,6 +1192,21 @@ fn stream_with_key<'a>(streams: &'a Value, key: &str) -> Option<&'a Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_half_filled_own_client_is_not_used() {
+        let mut client = OwnClient {
+            id: "123.apps.googleusercontent.com".into(),
+            ..Default::default()
+        };
+        assert!(!client.ready());
+        client.secret = "s".into();
+        assert!(client.ready());
+        // Older settings without the field load as Clutch's own client.
+        let account: YouTubeAccount = serde_json::from_str(r#"{"channel":"x"}"#).unwrap();
+        assert!(!account.own_client);
+    }
+
     fn stream(id: &str, title: &str, key: &str, status: &str) -> Value {
         serde_json::json!({
             "id": id,
