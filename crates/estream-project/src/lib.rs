@@ -23,7 +23,7 @@ pub use mask::{
 };
 pub use model::{
     AudioConfig, AudioFilterDef, Canvas, FilterDef, ItemContent, ItemFill, Monitoring, Project,
-    ProjectAudio, Scene, SceneItem, SourceDef,
+    ProjectAudio, PushToTalk, Scene, SceneItem, SourceDef, TalkMode,
 };
 pub use persist::{CURRENT_SCHEMA, LoadWarning, Loaded, PersistError};
 pub use soundboard::{

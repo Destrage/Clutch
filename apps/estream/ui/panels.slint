@@ -4,7 +4,7 @@ import { CanvasTab, SceneRow, LayerRow, MixerStrip } from "types.slint";
 import { TourRect } from "tour.slint";
 import {
     Button, IconButton, Icon, TextField, NumberField, Slider, Select, Panel, PanelHeader, Badge,
-    EmptyState, Hint, Toggle, Segmented, StateMark, OnAirBadge,
+    EmptyState, Hint, Toggle, Segmented, StateMark, OnAirBadge, TalkButton,
 } from "widgets.slint";
 
 /// One row of a popup menu.
@@ -1037,6 +1037,7 @@ component MixerRow inherits Rectangle {
     callback fader(float);
     callback commit();
     callback toggle-mute();
+    callback talk(bool);
     callback remove();
 
     height: 52px;
@@ -1149,6 +1150,16 @@ component MixerRow inherits Rectangle {
             if !root.master: HorizontalLayout {
                 alignment: center;
                 spacing: 10px;
+                if root.strip.talk > 0: VerticalLayout {
+                    alignment: center;
+                    TalkButton {
+                        mode: root.strip.talk;
+                        open: root.strip.talk-open;
+                        key: root.strip.talk-key;
+                        name: root.strip.name;
+                        talk(down) => { root.talk(down); }
+                    }
+                }
                 IconButton {
                     icon: root.strip.muted ? Icons.volume-x : Icons.volume;
                     tooltip: root.strip.muted ? "Unmute" : "Mute";
@@ -1211,13 +1222,44 @@ export component MixerPanel inherits Panel {
     callback fader(string, float);
     callback commit();
     callback toggle-mute(string);
+    callback talk(string, bool);
     callback remove(string);
     callback add();
+    /// Every volume back to 0 dB (after a second click).
+    callback reset();
+
+    // Reset was clicked once: the next click within a few seconds resets.
+    property <bool> reset-armed;
 
     PanelHeader {
         title: "AUDIO MIXER";
         icon: Icons.volume;
+        if root.reset-armed: Text {
+            text: "Click again to reset every volume";
+            color: Theme.warn;
+            font-size: Theme.font-xs;
+            vertical-alignment: center;
+        }
+        if root.strips.length > 0: IconButton {
+            icon: Icons.rotate-ccw;
+            tooltip: root.reset-armed ? "Reset every volume to 0 dB" : "Reset the mixer: every volume to 0 dB (Ctrl+Z undoes it)";
+            toggled: root.reset-armed;
+            tint: root.reset-armed ? Theme.warn : Theme.text-muted;
+            clicked => {
+                if (root.reset-armed) {
+                    root.reset-armed = false;
+                    root.reset();
+                } else {
+                    root.reset-armed = true;
+                }
+            }
+        }
         IconButton { icon: Icons.plus; tooltip: "Add audio source"; clicked => { root.add(); } }
+    }
+    Timer {
+        interval: 4s;
+        running: root.reset-armed;
+        triggered => { root.reset-armed = false; }
     }
     VerticalLayout {
         padding-left: 6px;
@@ -1246,6 +1288,7 @@ export component MixerPanel inherits Panel {
                 commit => { root.commit(); }
                 toggle-mute => { root.toggle-mute(strip.id); }
                 remove => { root.remove(strip.id); }
+                talk(d) => { root.talk(strip.id, d); }
                 clear-clip => { root.clear-clip(strip.id); }
             }
         }

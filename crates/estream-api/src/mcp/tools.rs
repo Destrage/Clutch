@@ -188,6 +188,27 @@ const TOOLS: &[Tool] = &[
         destructive: false,
     },
     Tool {
+        name: "set_push_to_talk",
+        title: "Set push to talk",
+        description: "Turns push to talk on or off for a microphone. \"talk\": heard only while \
+                      the key is held; \"mute\": silent while it is held; \"off\": always heard. \
+                      The key is a name such as V, F13 or Space; the release delay keeps it open \
+                      a little after the key is let go (0 to 1000 ms, 200 by default).",
+        params: || {
+            (
+                json!({
+                    "source": { "type": "string", "description": "Name of a source with sound." },
+                    "mode": { "type": "string", "enum": ["off", "talk", "mute"] },
+                    "key": { "type": "string", "description": "Key to hold; keeps the current key when left out." },
+                    "release_ms": { "type": "integer", "minimum": 0, "maximum": 1000 },
+                }),
+                &["source", "mode"],
+            )
+        },
+        read_only: false,
+        destructive: false,
+    },
+    Tool {
         name: "save_replay",
         title: "Save a clip",
         description: "Saves the last moments from the replay buffer as a clip (the replay buffer \
@@ -884,7 +905,23 @@ fn has_audio(engine: &Engine, s: &SourceDef) -> bool {
 }
 
 fn audio_json(s: &SourceDef) -> Value {
-    json!({ "volume_db": (s.audio.volume_db * 10.0).round() / 10.0, "muted": s.audio.muted })
+    let mut v =
+        json!({ "volume_db": (s.audio.volume_db * 10.0).round() / 10.0, "muted": s.audio.muted });
+    if let Some(p) = &s.audio.push_to_talk {
+        v["push_to_talk"] = talk_json(p);
+    }
+    v
+}
+
+fn talk_json(p: &estream_project::PushToTalk) -> Value {
+    json!({
+        "mode": match p.mode {
+            estream_project::TalkMode::Talk => "talk",
+            estream_project::TalkMode::Mute => "mute",
+        },
+        "key": p.key,
+        "release_ms": p.release_ms,
+    })
 }
 
 fn output_json(studio: &dyn Studio, output: Output) -> Value {
@@ -1352,6 +1389,71 @@ pub fn call(studio: &mut dyn Studio, name: &str, args: &Value, allow_outputs: bo
                     s.name,
                     if audio.muted { "muted" } else { "unmuted" }
                 )
+            };
+            engine
+                .execute(Command::UpdateSourceAudio {
+                    source: s.id,
+                    audio,
+                })
+                .map_err(|e| e.to_string())?;
+            ok(message)
+        }
+        "set_push_to_talk" => {
+            use estream_project::{PushToTalk, TalkMode};
+            let engine = engine(studio)?;
+            let p = engine.snapshot();
+            let s = find_source(&p, arg_str(args, "source")?)?;
+            if !has_audio(engine, s) {
+                return Err(format!("“{}” has no sound.", s.name));
+            }
+            let mut audio = s.audio.clone();
+            let mode = match arg_str(args, "mode")? {
+                "off" => None,
+                "talk" => Some(TalkMode::Talk),
+                "mute" => Some(TalkMode::Mute),
+                other => return Err(format!("`mode` must be off, talk or mute, not “{other}”")),
+            };
+            let message = match mode {
+                None => {
+                    audio.push_to_talk = None;
+                    format!("Push to talk is off for “{}”", s.name)
+                }
+                Some(mode) => {
+                    let talk = audio.push_to_talk.get_or_insert_with(PushToTalk::default);
+                    talk.mode = mode;
+                    if let Some(key) = opt_str(args, "key").map(str::trim) {
+                        if key.is_empty() || key.len() > 16 || key.contains(['+', ' ']) {
+                            return Err("`key` is one key name, such as V, F13 or Space".into());
+                        }
+                        talk.key = if key.chars().count() == 1 {
+                            key.to_uppercase()
+                        } else {
+                            key.to_owned()
+                        };
+                    }
+                    if let Some(ms) = args.get("release_ms") {
+                        let ms = ms
+                            .as_u64()
+                            .filter(|ms| *ms <= 1000)
+                            .ok_or("`release_ms` is a whole number from 0 to 1000")?;
+                        talk.release_ms = ms as u32;
+                    }
+                    let key = if talk.key.is_empty() {
+                        "no key yet: set one in its sound settings".to_owned()
+                    } else {
+                        format!("key {}", talk.key)
+                    };
+                    format!(
+                        "“{}” uses push to {} ({key}, {} ms release)",
+                        s.name,
+                        if mode == TalkMode::Talk {
+                            "talk"
+                        } else {
+                            "mute"
+                        },
+                        talk.release_ms
+                    )
+                }
             };
             engine
                 .execute(Command::UpdateSourceAudio {

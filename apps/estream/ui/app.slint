@@ -229,6 +229,8 @@ export component AppWindow inherits Window {
     /// The microphones in the mix: 0 none, 1 on, 2 muted, 3 some muted; the toggle's hotkey.
     in property <int> mic-state;
     in property <string> mic-hotkey;
+    /// Push to talk on the microphones: 0 none, 1 closed, 2 open (heard).
+    in property <int> mic-talk;
     in property <[LiveRow]> live-rows;
     // The destinations streaming or trying to (not off), for the live view.
     in property <[LiveRow]> live-active-rows;
@@ -527,11 +529,17 @@ export component AppWindow inherits Window {
     callback prop-bind(string, string);
     callback prop-refresh();
     callback audio-set(string, float);
+    callback audio-talk-key(string);
+    callback mixer-talk(string, bool);
+    callback mixer-reset();
+    /// A key went down or up in the window (push to talk where keys aren't read system-wide).
+    callback talk-key-event(string, bool);
     callback filter-add(int);
     callback filter-remove(string);
     callback filter-toggle(string, bool);
     callback filter-param(string, string, float);
     callback filter-move(string, bool);
+    callback filter-reset(string);
     callback mixer-select(string);
     callback mixer-fader(string, float);
     callback mixer-mute(string);
@@ -585,6 +593,7 @@ export component AppWindow inherits Window {
         height: 100%;
         init => { self.focus(); }
         key-pressed(e) => {
+            root.talk-key-event(e.text, true);
             // Esc stops picking from the Preview, then closes the color picker.
             if (ColorPicking.open && e.text == Key.Escape) {
                 if (ColorPicking.from-preview) {
@@ -614,6 +623,7 @@ export component AppWindow inherits Window {
             return EventResult.reject;
         }
         key-released(e) => {
+            root.talk-key-event(e.text, false);
             if (e.text == " ") {
                 root.space-down = false;
             }
@@ -863,11 +873,13 @@ export component AppWindow inherits Window {
                             prop-refresh => { root.prop-refresh(); }
                             audio: root.audio-inspect;
                             audio-set(k, v) => { root.audio-set(k, v); }
+                            audio-talk-key(t) => { root.audio-talk-key(t); }
                             filter-add(i) => { root.filter-add(i); }
                             filter-remove(id) => { root.filter-remove(id); }
                             filter-toggle(id, v) => { root.filter-toggle(id, v); }
                             filter-param(id, k, v) => { root.filter-param(id, k, v); }
                             filter-move(id, up) => { root.filter-move(id, up); }
+                            filter-reset(id) => { root.filter-reset(id); }
                             audio-remove => { root.audio-remove(); }
                             video-filters: root.video-filters;
                             media: root.media-inspect;
@@ -950,9 +962,11 @@ export component AppWindow inherits Window {
                             fader(id, v) => { root.mixer-fader(id, v); }
                             commit => { root.inspect-commit(); }
                             toggle-mute(id) => { root.mixer-mute(id); }
+                            talk(id, d) => { root.mixer-talk(id, d); }
                             remove(id) => { root.mixer-remove(id); }
                             clear-clip(id) => { root.mixer-clear-clip(id); }
                             add => { root.action("source.add"); }
+                            reset => { root.mixer-reset(); }
                         }
                     }
                 }
@@ -982,6 +996,7 @@ export component AppWindow inherits Window {
                     remove(id) => { root.scene-remove(id); }
                     rename(id, name) => { root.scene-rename(id, name); main-keys.focus(); }
                     toggle-mute(id) => { root.mixer-mute(id); }
+                    talk(id, d) => { root.mixer-talk(id, d); }
                     toggle-mixer => { root.mixer-open = !root.mixer-open; }
                     fader(id, v) => { root.mixer-fader(id, v); }
                     commit => { root.inspect-commit(); }
@@ -1039,6 +1054,7 @@ export component AppWindow inherits Window {
             mic-state: root.mic-state;
             record-armed: root.record-armed;
             mic-hotkey: root.mic-hotkey;
+            mic-talk: root.mic-talk;
             toggle-mics => { root.action("audio.mics.toggle"); main-keys.focus(); }
             clip-ready: root.clip-ready;
             toggle-replay => { root.action("replay.toggle"); main-keys.focus(); }
@@ -1062,6 +1078,7 @@ export component AppWindow inherits Window {
             fader(id, v) => { root.mixer-fader(id, v); }
             commit => { root.inspect-commit(); main-keys.focus(); }
             toggle-mute(id) => { root.mixer-mute(id); }
+            talk(id, d) => { root.mixer-talk(id, d); }
             clip-now => { root.action("replay.save"); main-keys.focus(); }
             toggle-record => { root.action("record.toggle"); main-keys.focus(); }
             end-stream => { root.action("stream.toggle"); main-keys.focus(); }
@@ -1082,11 +1099,13 @@ export component AppWindow inherits Window {
             audio-remove => { root.audio-remove(); main-keys.focus(); }
             close-sound => { root.action("selection.clear"); main-keys.focus(); }
             audio-set(k, v) => { root.audio-set(k, v); }
+            audio-talk-key(t) => { root.audio-talk-key(t); }
             filter-add(i) => { root.filter-add(i); }
             filter-remove(id) => { root.filter-remove(id); }
             filter-toggle(id, v) => { root.filter-toggle(id, v); }
             filter-param(id, k, v) => { root.filter-param(id, k, v); }
             filter-move(id, up) => { root.filter-move(id, up); }
+            filter-reset(id) => { root.filter-reset(id); }
             chat-tabs: root.chat-tabs;
             chat-selected: root.chat-selected;
             chat-frame: root.chat-frame;

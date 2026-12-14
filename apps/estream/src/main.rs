@@ -37,6 +37,7 @@ mod share;
 mod shell;
 mod soundboard;
 mod speedtest;
+mod talk_keys;
 mod templates;
 #[cfg(test)]
 mod theme_contrast;

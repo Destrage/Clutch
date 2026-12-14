@@ -282,6 +282,9 @@ pub struct App {
     overlay: Option<crate::overlay::OverlayServer>,
     /// The Test button counts last seen per Alerts source.
     alert_tests: HashMap<SourceId, Vec<i64>>,
+    /// Push to talk keys, watched for every source that has one.
+    talk_keys: crate::talk_keys::TalkKeys,
+    talk_watched: Vec<(SourceId, String)>,
     /// The Chat overlay sources (id, settings), for routing chat lines to their pages.
     chat_overlays: Vec<(String, serde_json::Value)>,
     /// Whether any overlay source exists (the chat is then read even with its panel closed).
@@ -1454,6 +1457,8 @@ impl App {
             missing_sounds: Default::default(),
             overlay: None,
             alert_tests: HashMap::new(),
+            talk_keys: crate::talk_keys::TalkKeys::start(),
+            talk_watched: Vec::new(),
             chat_overlays: Vec::new(),
             has_overlays: false,
             overlay_synced: Instant::now(),
@@ -1934,6 +1939,19 @@ impl App {
         };
         use crate::overlay::alerts;
         let snapshot = engine.snapshot();
+        // Push to talk keys of the setup's sources.
+        let talk: Vec<(SourceId, String)> = snapshot
+            .sources
+            .iter()
+            .filter_map(|d| {
+                let p = d.audio.push_to_talk.as_ref()?;
+                (!p.key.is_empty()).then(|| (d.id, p.key.clone()))
+            })
+            .collect();
+        if talk != self.talk_watched {
+            self.talk_keys.set(talk.clone());
+            self.talk_watched = talk;
+        }
         let resolved = |def: &estream_project::SourceDef| {
             estream_project::variables::resolve(&def.settings, &def.bindings, &snapshot.variables)
         };
@@ -11967,6 +11985,8 @@ impl App {
                             choices: ModelRc::new(VecModel::from(
                                 p.choices.iter().map(|&c| c.into()).collect::<Vec<_>>(),
                             )),
+                            has_default: true,
+                            default_value: p.default,
                             note: if strong {
                                 format!(
                                     "Removes typing and clicks. Delays this sound by {} ms.",
@@ -12023,7 +12043,53 @@ impl App {
             },
             name: source.name.clone().into(),
             voice: voice_preset_index(&a.filters),
+            input: source.kind == "audio_input",
+            talk: match &a.push_to_talk {
+                None => 0,
+                Some(p) if p.mode == estream_project::TalkMode::Talk => 1,
+                Some(_) => 2,
+            },
+            talk_key: a
+                .push_to_talk
+                .as_ref()
+                .map(|p| p.key.clone())
+                .unwrap_or_default()
+                .into(),
+            talk_release_ms: a
+                .push_to_talk
+                .as_ref()
+                .map_or(estream_project::PushToTalk::default().release_ms, |p| {
+                    p.release_ms
+                }) as f32,
+            talk_conflict: a
+                .push_to_talk
+                .as_ref()
+                .map(|p| talk_key_conflict(snapshot, &self.settings.clips.hotkey, &p.key))
+                .unwrap_or_default()
+                .into(),
         }
+    }
+
+    /// A key went down or up in the window. Windows reads push to talk keys system-wide, so
+    /// this only matters elsewhere, where they work while Clutch is in front.
+    pub fn talk_key_event(&self, text: &str, down: bool) {
+        if cfg!(windows) || self.talk_watched.is_empty() {
+            return;
+        }
+        if let Some(key) = estream_automation::hotkeys::key_name_from_slint(text) {
+            self.talk_keys.app_key(&key, down);
+        }
+    }
+
+    /// Sets the push to talk key of the selected source from a key press in its settings.
+    pub fn audio_talk_key(&mut self, text: &str) {
+        let Some(key) = estream_automation::hotkeys::key_name_from_slint(text) else {
+            self.toast("That key can't be used for push to talk".into(), false);
+            return;
+        };
+        self.update_current_audio(|a| {
+            a.push_to_talk.get_or_insert_with(Default::default).key = key;
+        });
     }
 
     /// Applies `change` to a source's mixer settings (one undoable command).
@@ -12060,6 +12126,25 @@ impl App {
             "sync" => a.sync_offset_ms = value.clamp(0.0, 2000.0).round() as u32,
             "tracks" => a.tracks = (value.round() as i32).clamp(0, 63) as u8,
             "voice" => set_voice_preset(&mut a.filters, value.round() as usize),
+            // Off keeps nothing; switching modes keeps the key and the delay.
+            "talk" => match value.round() as i32 {
+                1 | 2 => {
+                    a.push_to_talk.get_or_insert_with(Default::default).mode =
+                        if value.round() == 1.0 {
+                            estream_project::TalkMode::Talk
+                        } else {
+                            estream_project::TalkMode::Mute
+                        }
+                }
+                _ => a.push_to_talk = None,
+            },
+            // The source's levels back to their defaults (mute, filters and routing stay).
+            "reset" => reset_levels(a),
+            "talk-release" => {
+                if let Some(p) = &mut a.push_to_talk {
+                    p.release_ms = value.clamp(0.0, 1000.0).round() as u32;
+                }
+            }
             "monitoring" => {
                 a.monitoring = match value.round() as i32 {
                     1 => Monitoring::MonitorOnly,
@@ -12107,6 +12192,37 @@ impl App {
                 f.settings[key] = serde_json::Value::from(value as f64);
             }
         });
+    }
+
+    /// Every setting of one audio filter back to its default (one undo step).
+    pub fn filter_reset(&mut self, id: &str) {
+        self.update_current_audio(|a| {
+            if let Some(f) = a.filters.iter_mut().find(|f| f.id == id) {
+                reset_filter(f);
+            }
+        });
+    }
+
+    /// Every volume in the mixer back to 0 dB, as one undo step (the UI asks first).
+    pub fn mixer_reset(&mut self) {
+        let Some(engine) = &self.engine else { return };
+        let snapshot = engine.snapshot();
+        let commands: Vec<Command> = (0..self.mixer_model.row_count())
+            .filter_map(|i| self.mixer_model.row_data(i))
+            .filter_map(|s| parse_id(&s.id).map(SourceId))
+            .filter_map(|id| snapshot.source(id))
+            .filter(|s| s.audio.volume_db != 0.0)
+            .map(|s| Command::UpdateSourceAudio {
+                source: s.id,
+                audio: AudioConfig {
+                    volume_db: 0.0,
+                    ..s.audio.clone()
+                },
+            })
+            .collect();
+        if !commands.is_empty() {
+            self.exec(Command::Batch { commands });
+        }
     }
 
     pub fn filter_move(&mut self, id: &str, up: bool) {
@@ -14199,6 +14315,7 @@ impl App {
                         percent: p.percent,
                         choices: ModelRc::default(),
                         note: SharedString::new(),
+                        ..Default::default()
                     })
                     .collect();
                 let file = f
@@ -14430,6 +14547,26 @@ impl App {
         }
     }
 
+    /// Holding a Talk button: opens a push to talk source like its key ("" = every microphone
+    /// with push to talk, for the Live deck). Not an edit, so nothing to undo.
+    pub fn mixer_talk(&mut self, id: &str, down: bool) {
+        use estream_engine::audio_engine::talk;
+        let ids: Vec<SourceId> = if id.is_empty() {
+            let Some(engine) = &self.engine else { return };
+            let snapshot = engine.snapshot();
+            self.mics
+                .iter()
+                .copied()
+                .filter(|m| is_push_to_talk(&snapshot, *m))
+                .collect()
+        } else {
+            parse_id(id).map(SourceId).into_iter().collect()
+        };
+        for source in ids {
+            talk::set(source, talk::Holder::Button, down);
+        }
+    }
+
     pub fn mixer_mute(&mut self, id: &str) {
         let Some(source) = parse_id(id).map(SourceId) else {
             return;
@@ -14530,6 +14667,14 @@ impl App {
                 s.muted = def.audio.muted;
                 s.global = def.audio.global;
                 s.monitoring = def.audio.monitoring != Monitoring::Off;
+                if let Some(p) = &def.audio.push_to_talk {
+                    s.talk = match p.mode {
+                        estream_project::TalkMode::Talk => 1,
+                        estream_project::TalkMode::Mute => 2,
+                    };
+                    s.talk_open = estream_engine::audio_engine::talk::is_open(*id);
+                    s.talk_key = p.key.clone().into();
+                }
                 s.selected = Some(*id) == current;
                 s.problem = status_problem(infos.get(id)).into();
                 if s.problem.is_empty() && s.monitoring && echo && def.kind != "audio_output" {
@@ -14568,6 +14713,22 @@ impl App {
             .collect();
         let muted: Vec<bool> = mics.iter().map(|(_, m)| *m).collect();
         w.set_mic_state(crate::deck_status::mic_state(&muted));
+        // Push to talk on the deck: 0 no microphone uses it, 1 closed, 2 open (heard).
+        let talking: Vec<SourceId> = mics
+            .iter()
+            .filter(|(id, muted)| !muted && is_push_to_talk(&snapshot, *id))
+            .map(|(id, _)| *id)
+            .collect();
+        w.set_mic_talk(if talking.is_empty() {
+            0
+        } else if talking
+            .iter()
+            .any(|id| estream_engine::audio_engine::talk::is_open(*id))
+        {
+            2
+        } else {
+            1
+        });
         let mic_key = snapshot
             .automation
             .macros
@@ -17172,7 +17333,7 @@ fn keep<T: Clone + PartialEq + 'static>(slot: &Rc<VecModel<T>>, rows: Vec<T>) ->
 }
 
 /// The inspector's panels, by the names their folds are saved under.
-const INSPECTOR_PANELS: [&str; 17] = [
+const INSPECTOR_PANELS: [&str; 18] = [
     "settings",
     "page",
     "playback",
@@ -17187,10 +17348,71 @@ const INSPECTOR_PANELS: [&str; 17] = [
     "motion",
     "volume",
     "hearing",
+    "talk",
     "voice",
     "filters",
     "advanced",
 ];
+
+/// A source's sound levels back to their defaults: volume, balance, sync offset and the push to
+/// talk delay. Mute, filters, tracks and who hears it stay as they are.
+fn reset_levels(a: &mut AudioConfig) {
+    let d = AudioConfig::default();
+    a.volume_db = d.volume_db;
+    a.balance = d.balance;
+    a.sync_offset_ms = d.sync_offset_ms;
+    if let Some(p) = &mut a.push_to_talk {
+        p.release_ms = estream_project::PushToTalk::default().release_ms;
+    }
+}
+
+/// An audio filter's settings back to their defaults (settings it has no slider for stay).
+fn reset_filter(f: &mut AudioFilterDef) {
+    let Some(kind) = estream_engine::audio_engine::filters::kind(&f.kind) else {
+        return;
+    };
+    if let Some(settings) = f.settings.as_object_mut() {
+        for p in kind.params {
+            settings.remove(p.key);
+        }
+    }
+}
+
+/// The source uses push to talk (not push to mute).
+fn is_push_to_talk(snapshot: &Project, id: SourceId) -> bool {
+    snapshot.source(id).is_some_and(|s| {
+        s.audio
+            .push_to_talk
+            .as_ref()
+            .is_some_and(|p| p.mode == estream_project::TalkMode::Talk)
+    })
+}
+
+/// Which hotkey already uses a push to talk key ("" when none). Pressing that hotkey would also
+/// open the microphone, since push to talk follows the key whatever else is held.
+fn talk_key_conflict(snapshot: &Project, clip_hotkey: &str, key: &str) -> String {
+    if key.is_empty() {
+        return String::new();
+    }
+    let hit = |chord: &estream_project::Chord| chord.key.eq_ignore_ascii_case(key);
+    if estream_project::Chord::parse(clip_hotkey).is_some_and(|c| hit(&c)) {
+        return format!("The clip hotkey ({clip_hotkey}) also uses {key}.");
+    }
+    snapshot
+        .automation
+        .macros
+        .iter()
+        .filter(|m| m.enabled)
+        .find_map(|m| {
+            m.triggers.iter().find_map(|t| match t {
+                estream_project::automation::Trigger::Hotkey { chord } if hit(chord) => Some(
+                    format!("The macro \"{}\" ({}) also uses {key}.", m.name, chord),
+                ),
+                _ => None,
+            })
+        })
+        .unwrap_or_default()
+}
 
 fn inspector_fold<'a>(folds: &'a mut InspectorFolds, panel: &str) -> Option<&'a mut bool> {
     Some(match panel {
@@ -17208,6 +17430,7 @@ fn inspector_fold<'a>(folds: &'a mut InspectorFolds, panel: &str) -> Option<&'a 
         "motion" => &mut folds.motion,
         "volume" => &mut folds.volume,
         "hearing" => &mut folds.hearing,
+        "talk" => &mut folds.talk,
         "voice" => &mut folds.voice,
         "filters" => &mut folds.filters,
         "advanced" => &mut folds.advanced,
@@ -17769,6 +17992,11 @@ pub fn install(app: &Shared, w: &AppWindow) -> Vec<slint::Timer> {
     on!(on_mixer_select, |a, id| a.mixer_select(&id));
     on!(on_mixer_fader, |a, id, v| a.mixer_fader(&id, v));
     on!(on_mixer_mute, |a, id| a.mixer_mute(&id));
+    on!(on_mixer_reset, |a| a.mixer_reset());
+    on!(on_talk_key_event, |a, t, down| a.talk_key_event(&t, down));
+    on!(on_filter_reset, |a, id| a.filter_reset(&id));
+    on!(on_mixer_talk, |a, id, down| a.mixer_talk(&id, down));
+    on!(on_audio_talk_key, |a, t| a.audio_talk_key(&t));
     on!(on_mixer_clear_clip, |a, id| a.mixer_clear_clip(&id));
     on!(on_mixer_remove, |a, id| a.mixer_remove(&id));
     on!(on_audio_remove, |a| a.audio_remove());
@@ -18321,5 +18549,58 @@ mod tests {
         set_voice_preset(&mut chain, 0); // Off
         assert_eq!(chain.len(), 2);
         assert_eq!(voice_preset_index(&chain), 0);
+    }
+
+    #[test]
+    fn resetting_levels_keeps_mute_filters_and_routing() {
+        let mut a = AudioConfig {
+            volume_db: -12.0,
+            balance: 0.8,
+            sync_offset_ms: 120,
+            muted: true,
+            tracks: 3,
+            push_to_talk: Some(estream_project::PushToTalk {
+                key: "V".into(),
+                release_ms: 600,
+                ..Default::default()
+            }),
+            ..AudioConfig::default()
+        };
+        reset_levels(&mut a);
+        assert_eq!((a.volume_db, a.balance, a.sync_offset_ms), (0.0, 0.5, 0));
+        assert!(a.muted);
+        assert_eq!(a.tracks, 3);
+        let p = a.push_to_talk.unwrap();
+        assert_eq!((p.key.as_str(), p.release_ms), ("V", 200));
+    }
+
+    #[test]
+    fn resetting_a_filter_clears_only_its_sliders() {
+        let mut f = AudioFilterDef {
+            id: "c".into(),
+            kind: "compressor".into(),
+            enabled: false,
+            settings: serde_json::json!({ "threshold_db": -30.0, "ratio": 8.0, "note": "kept" }),
+        };
+        reset_filter(&mut f);
+        assert_eq!(f.settings, serde_json::json!({ "note": "kept" }));
+        assert!(!f.enabled);
+    }
+
+    #[test]
+    fn talk_key_conflicts_name_the_hotkey() {
+        let mut p = Project::default();
+        assert_eq!(
+            talk_key_conflict(&p, "Ctrl+V", "V"),
+            "The clip hotkey (Ctrl+V) also uses V."
+        );
+        assert_eq!(talk_key_conflict(&p, "F9", "V"), "");
+        let mut m = estream_project::automation::Macro::new("Mute all");
+        m.triggers = vec![estream_project::automation::Trigger::Hotkey {
+            chord: estream_project::Chord::parse("Alt+V").unwrap(),
+        }];
+        p.automation.macros.push(m);
+        assert!(talk_key_conflict(&p, "", "V").contains("\"Mute all\""));
+        assert_eq!(talk_key_conflict(&p, "", ""), "");
     }
 }
