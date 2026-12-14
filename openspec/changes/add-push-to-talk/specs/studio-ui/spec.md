@@ -46,3 +46,22 @@ raise it, left and down lower it. The axis with the larger movement since the pr
 #### Scenario: A slightly diagonal drag
 - **WHEN** the user drags 60 px left and 10 px up
 - **THEN** the level falls
+
+### Requirement: Resetting Sound Levels
+Every sound level (mixer knob, volume, balance, sync offset and each audio filter setting) SHALL
+show a reset icon while its value differs from its default, and clicking it SHALL set that level
+back to its default. A source's sound settings, each audio filter and the mixer SHALL each offer a
+Reset that sets every level in the group back to its default; the mixer's SHALL ask first. Each
+reset SHALL be one undo step.
+
+#### Scenario: One level
+- **WHEN** the microphone's balance is 30% right and the user clicks its reset icon
+- **THEN** balance returns to the middle and the icon goes away
+
+#### Scenario: A whole filter
+- **WHEN** the user clicks Reset on a compressor whose threshold and ratio were changed
+- **THEN** all of the compressor's settings return to their defaults
+
+#### Scenario: Undo
+- **WHEN** the user resets the mixer and then presses Ctrl+Z
+- **THEN** every volume returns to what it was before the reset

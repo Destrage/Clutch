@@ -16,7 +16,12 @@
 - [ ] 3.2 Talk button in the mixer and on the Live deck; deck mic pill shows PUSH TO TALK and
   lights while open
 - [ ] 3.3 Knob drag: left/right as well as up/down, larger axis wins
-- [ ] 3.4 Real check: push to talk in a game while streaming and recording
+- [ ] 3.4 `ValueSlider`: optional default and a reset icon shown while the value differs
+- [ ] 3.5 Reset icons on the mixer knob, volume, balance, sync offset and every audio filter
+  setting; Reset for a source's sound settings, each filter, and the mixer (with a confirm); one
+  undo step each
+- [ ] 3.6 Tests: each reset restores the default and undoes in one step
+- [ ] 3.7 Real check: push to talk in a game while streaming and recording
 
 ## 4. Remote
 - [ ] 4.1 MCP `set_push_to_talk` and the source views; obs-websocket input settings show it
