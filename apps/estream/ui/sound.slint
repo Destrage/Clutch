@@ -4,7 +4,7 @@
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { MixerStrip, AudioInspect, InspectorFolds } from "types.slint";
-import { Button, Icon, IconButton, Toggle, Select, Hint, ValueSlider, FoldPanel, Segmented, FieldRow, ParamEditor } from "widgets.slint";
+import { Button, Icon, IconButton, Toggle, Select, Hint, ValueSlider, FoldPanel, Segmented, FieldRow, ParamEditor, TalkButton } from "widgets.slint";
 import { MenuRow } from "panels.slint";
 
 // A source's sound as a knob. The ring shows the volume (-60 dB to 0 dB) and the live level glows
@@ -24,17 +24,24 @@ export component SoundKnob inherits Rectangle {
     callback remove();
     /// Clears the clip mark (shared with the mixer's CLIP marker).
     callback clear-clip();
+    /// The Talk button is held (true) or let go (false).
+    callback talk(bool);
 
     property <float> level: root.strip.muted ? 0 : max(root.strip.level-l, root.strip.level-r);
     // Dragging: where it started, and whether the pointer moved far enough to count.
     property <float> start-fader;
+    property <length> start-x;
     property <length> start-y;
     property <bool> dragging;
+    // The drag goes mostly sideways (right raises, left lowers).
+    property <bool> sideways;
     // The release that ends a drag isn't also a click.
     property <bool> drag-ended;
     // Ctrl was held when the press began (Ctrl+click resets to 0 dB).
     property <bool> ctrl-press;
     property <bool> scrolled;
+    // The pointer is on the reset icon (which hides the knob.s own hover).
+    property <bool> reset-hover;
     // How far to drag for the whole range.
     property <length> travel: 160px;
     property <float> f: clamp(root.strip.fader, 0, 1);
@@ -115,10 +122,11 @@ export component SoundKnob inherits Rectangle {
                     background: Theme.warn;
                 }
                 ta := TouchArea {
-                    mouse-cursor: root.dragging ? MouseCursor.ns-resize : MouseCursor.pointer;
+                    mouse-cursor: !root.dragging ? MouseCursor.pointer : root.sideways ? MouseCursor.ew-resize : MouseCursor.ns-resize;
                     pointer-event(e) => {
                         if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
                             root.start-fader = root.f;
+                            root.start-x = self.mouse-x;
                             root.start-y = self.mouse-y;
                             root.dragging = false;
                             root.drag-ended = false;
@@ -134,12 +142,17 @@ export component SoundKnob inherits Rectangle {
                     }
                     moved => {
                         if (self.pressed) {
-                            if (!root.dragging && abs(self.mouse-y - root.start-y) > 3px) {
+                            // Up or right raises, down or left lowers; the direction that moved
+                            // more since the press wins, so a slightly diagonal drag doesn't fight.
+                            let dx = self.mouse-x - root.start-x;
+                            let dy = root.start-y - self.mouse-y;
+                            if (!root.dragging && max(abs(dx), abs(dy)) > 3px) {
                                 root.dragging = true;
                                 Hint.text = "";
                             }
                             if (root.dragging) {
-                                root.fader(clamp(root.start-fader + (root.start-y - self.mouse-y) / root.travel, 0, 1));
+                                root.sideways = abs(dx) > abs(dy);
+                                root.fader(clamp(root.start-fader + (root.sideways ? dx : dy) / root.travel, 0, 1));
                             }
                         }
                     }
@@ -171,6 +184,32 @@ export component SoundKnob inherits Rectangle {
                             Hint.y = root.absolute-position.y - 28px;
                         } else {
                             Hint.text = "";
+                        }
+                    }
+                }
+                // Back to 0 dB, in the ring's gap. Shown while hovering a knob that isn't at 0 dB
+                // (always there on many knobs would crowd the strip); the menu has it too.
+                if (ta.has-hover || root.reset-hover) && !root.dragging && abs(root.f - 1) > 0.004: Rectangle {
+                    x: (parent.width - self.width) / 2;
+                    y: parent.height - self.height + 2px;
+                    width: 16px;
+                    height: 16px;
+                    border-radius: 8px;
+                    background: reset-ta.has-hover ? Theme.surface-3 : Theme.surface;
+                    accessible-role: button;
+                    accessible-label: "Reset " + root.strip.name + " to 0 dB";
+                    accessible-action-default => { root.fader(1); root.commit(); }
+                    Icon { source: Icons.rotate-ccw; size: 10px; tint: reset-ta.has-hover ? Theme.text : Theme.text-muted; }
+                    reset-ta := TouchArea {
+                        mouse-cursor: MouseCursor.pointer;
+                        clicked => { root.reset-hover = false; Hint.text = ""; root.fader(1); root.commit(); }
+                        changed has-hover => {
+                            root.reset-hover = self.has-hover;
+                            if (self.has-hover) {
+                                Hint.text = "Reset " + root.strip.name + " to 0 dB";
+                                Hint.x = root.absolute-position.x + root.width / 2;
+                                Hint.y = root.absolute-position.y - 28px;
+                            }
                         }
                     }
                 }
@@ -221,11 +260,21 @@ export component SoundKnob inherits Rectangle {
                 }
             }
         }
+        if root.strip.talk > 0: HorizontalLayout {
+            alignment: center;
+            TalkButton {
+                mode: root.strip.talk;
+                open: root.strip.talk-open;
+                key: root.strip.talk-key;
+                name: root.strip.name;
+                talk(down) => { root.talk(down); }
+            }
+        }
     }
 
     menu := PopupWindow {
         x: (root.width - 180px) / 2;
-        y: -100px;
+        y: -128px;
         width: 180px;
         Rectangle {
             background: Theme.surface-3;
@@ -237,6 +286,12 @@ export component SoundKnob inherits Rectangle {
             VerticalLayout {
                 padding: 4px;
                 MenuRow { label: "Settings…"; icon: Icons.sliders-horizontal; clicked => { root.open-settings(); } }
+                MenuRow {
+                    label: "Reset to 0 dB";
+                    icon: Icons.rotate-ccw;
+                    enabled: abs(root.f - 1) > 0.004;
+                    clicked => { root.fader(1); root.commit(); }
+                }
                 MenuRow {
                     label: root.strip.muted ? "Unmute" : "Mute";
                     icon: root.strip.muted ? Icons.volume : Icons.volume-x;
@@ -270,9 +325,15 @@ export component AudioSettings inherits VerticalLayout {
     callback filter-toggle(string, bool);
     callback filter-param(string, string, float);
     callback filter-move(string, bool);
+    callback filter-reset(string);
     callback commit();
     /// Removes the source (heard in all scenes) or takes it out of the edited scene.
     callback remove-source();
+    /// A key pressed while the push to talk key is being set (Slint key text).
+    callback talk-key(string);
+
+    property <[string]> talk-modes: ["Off", "Push to talk", "Push to mute"];
+    property <bool> talk-recording;
 
     property <[string]> voices: ["Off", "Deeper", "Higher", "Robot", "Radio", "Cave", "Echo"];
     property <[string]> hearing: ["Stream only", "Stream + me", "Only me"];
@@ -315,6 +376,8 @@ export component AudioSettings inherits VerticalLayout {
             ValueSlider {
                 label: "Volume";
                 value: max(root.audio.volume-db, -60);
+                has-default: true;
+                default-value: 0;
                 minimum: -60;
                 maximum: 26;
                 step: 0.5;
@@ -342,6 +405,8 @@ export component AudioSettings inherits VerticalLayout {
         ValueSlider {
             label: "Balance";
             value: root.audio.balance;
+            has-default: true;
+            default-value: 0.5;
             minimum: 0;
             maximum: 1;
             step: 0.01;
@@ -368,6 +433,82 @@ export component AudioSettings inherits VerticalLayout {
             text: root.audio.monitoring == 1 ? "Only you hear this on your speakers; it isn't sent to the stream or recordings."
                 : root.audio.monitoring == 2 ? "Viewers hear it, and so do you on your speakers. Headphones avoid echo."
                 : "Viewers and recordings hear it; it isn't played on your speakers.";
+            color: Theme.text-faint;
+            font-size: Theme.font-xs;
+            wrap: word-wrap;
+        }
+    }
+
+    if root.audio.input: FoldPanel {
+        title: "Push to talk";
+        folded: root.folds.talk;
+        note: root.folds.talk && root.audio.talk > 0 ? root.talk-modes[root.audio.talk] + (root.audio.talk-key != "" ? " · " + root.audio.talk-key : "") : "";
+        toggle-fold => { root.folds.talk = !root.folds.talk; }
+        Segmented {
+            label: "Push to talk";
+            options: root.talk-modes;
+            current: root.audio.talk;
+            selected(i) => { root.audio-set("talk", i); }
+        }
+        if root.audio.talk > 0: FieldRow {
+            label: "Key";
+            label-width: 56px;
+            talk-keys := FocusScope {
+                width: 0px;
+                key-pressed(e) => {
+                    if (!root.talk-recording) {
+                        return EventResult.reject;
+                    }
+                    if (e.text == Key.Escape) {
+                        root.talk-recording = false;
+                        return EventResult.accept;
+                    }
+                    // A modifier on its own keeps listening.
+                    if (e.text == Key.Shift || e.text == Key.Control || e.text == Key.Alt || e.text == Key.AltGr || e.text == Key.Meta || e.text == Key.CapsLock || e.text == Key.ShiftR || e.text == Key.ControlR) {
+                        return EventResult.accept;
+                    }
+                    root.talk-recording = false;
+                    root.talk-key(e.text);
+                    return EventResult.accept;
+                }
+                focus-changed-event => {
+                    if (!self.has-focus) { root.talk-recording = false; }
+                }
+            }
+            Button {
+                horizontal-stretch: 1;
+                text: root.talk-recording ? "Press a key… (Esc cancels)" : root.audio.talk-key == "" ? "Set key" : root.audio.talk-key;
+                kind: root.talk-recording ? "primary" : "default";
+                tooltip: "Click, then press the key you'll hold. It works while a game has focus.";
+                clicked => {
+                    root.talk-recording = true;
+                    talk-keys.focus();
+                }
+            }
+        }
+        if root.audio.talk > 0: ValueSlider {
+            label: "Release delay";
+            value: root.audio.talk-release-ms;
+            has-default: true;
+            default-value: 200;
+            minimum: 0;
+            maximum: 1000;
+            step: 10;
+            decimals: 0;
+            suffix: " ms";
+            changed(v) => { root.audio-set("talk-release", v); }
+            committed => { root.commit(); }
+        }
+        if root.audio.talk-conflict != "": Text {
+            text: root.audio.talk-conflict;
+            color: Theme.warn;
+            font-size: Theme.font-xs;
+            wrap: word-wrap;
+        }
+        Text {
+            text: root.audio.talk == 1 ? "Heard only while you hold the key or the Talk button, and for the delay after. Mute still wins."
+                : root.audio.talk == 2 ? "Silent while you hold the key or the Mute button, heard the rest of the time."
+                : "Hear this microphone only while you hold a key, or silence it while you hold one.";
             color: Theme.text-faint;
             font-size: Theme.font-xs;
             wrap: word-wrap;
@@ -441,9 +582,13 @@ export component AudioSettings inherits VerticalLayout {
             folded: self.closed;
             has-switch: true;
             switch-on: filter.enabled;
+            has-action: true;
+            action-icon: Icons.rotate-ccw;
+            action-tooltip: "Reset " + filter.name + " to its defaults";
             has-moves: true;
             toggle-fold => { self.closed = !self.closed; }
             switched(v) => { root.filter-toggle(filter.id, v); }
+            action => { root.filter-reset(filter.id); }
             move(up) => { root.filter-move(filter.id, up); }
             remove => { root.filter-remove(filter.id); }
             for param in filter.params: ParamEditor {
@@ -461,6 +606,8 @@ export component AudioSettings inherits VerticalLayout {
         ValueSlider {
             label: "Sync offset";
             value: root.audio.sync-ms;
+            has-default: true;
+            default-value: 0;
             minimum: 0;
             maximum: 2000;
             step: 10;
@@ -502,6 +649,14 @@ export component AudioSettings inherits VerticalLayout {
     HorizontalLayout {
         alignment: start;
         padding-top: 4px;
+        spacing: 8px;
+        Button {
+            text: "Reset levels";
+            has-icon: true;
+            icon: Icons.rotate-ccw;
+            tooltip: "Volume, balance and sync offset back to their defaults (Ctrl+Z undoes it)";
+            clicked => { root.audio-set("reset", 0); }
+        }
         Button {
             text: root.audio.global ? "Remove source" : "Remove from scene";
             kind: "danger";

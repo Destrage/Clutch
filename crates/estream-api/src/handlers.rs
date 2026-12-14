@@ -1022,7 +1022,17 @@ pub fn handle(
         "GetInputSettings" => {
             let p = engine(studio)?.snapshot();
             let s = input(&p, &a)?;
-            Ok(json!({ "inputSettings": s.settings, "inputKind": views::obs_kind(&s.kind) }))
+            let mut v =
+                json!({ "inputSettings": s.settings, "inputKind": views::obs_kind(&s.kind) });
+            // Clutch's own push to talk, beside the settings so setting them back leaves it alone.
+            if let Some(p) = &s.audio.push_to_talk {
+                v["clutchPushToTalk"] = json!({
+                    "mode": if p.mode == estream_project::TalkMode::Talk { "talk" } else { "mute" },
+                    "key": p.key,
+                    "releaseMs": p.release_ms,
+                });
+            }
+            Ok(v)
         }
         "SetInputSettings" => {
             let engine = engine(studio)?;

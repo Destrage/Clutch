@@ -522,6 +522,7 @@ fn lists_tools_with_safety_annotations() {
         "set_text",
         "set_volume",
         "set_mute",
+        "set_push_to_talk",
         "save_replay",
         "add_marker",
         "list_sounds",
@@ -672,6 +673,46 @@ fn changes_sources_and_sound() {
     let mic = p.sources.iter().find(|x| x.name == "Mic").unwrap();
     assert!(mic.audio.muted);
     assert!((mic.audio.volume_db + 6.0).abs() < 0.01);
+    let (err, text) = tool(
+        &mut mcp,
+        &mut s,
+        false,
+        &session,
+        "set_push_to_talk",
+        json!({ "source": "Mic", "mode": "talk", "key": "v", "release_ms": 300 }),
+    );
+    assert!(!err, "{text}");
+    let p = s.engine.snapshot();
+    let talk = p
+        .sources
+        .iter()
+        .find(|x| x.name == "Mic")
+        .unwrap()
+        .audio
+        .push_to_talk
+        .clone()
+        .unwrap();
+    assert_eq!((talk.key.as_str(), talk.release_ms), ("V", 300));
+    assert_eq!(talk.mode, estream_project::TalkMode::Talk);
+    let (err, _) = tool(
+        &mut mcp,
+        &mut s,
+        false,
+        &session,
+        "set_push_to_talk",
+        json!({ "source": "Mic", "mode": "off" }),
+    );
+    assert!(!err);
+    let p = s.engine.snapshot();
+    assert!(
+        p.sources
+            .iter()
+            .find(|x| x.name == "Mic")
+            .unwrap()
+            .audio
+            .push_to_talk
+            .is_none()
+    );
     let (err, text) = tool(
         &mut mcp,
         &mut s,

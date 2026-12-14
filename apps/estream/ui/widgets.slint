@@ -630,9 +630,13 @@ export component ValueSlider inherits Rectangle {
     /// A tick at this value (0 dB on a volume); outside the range for none.
     in property <float> mark: minimum - 1;
     in property <bool> enabled: true;
+    /// The value a reset icon sets back (shown only while the value differs).
+    in property <bool> has-default;
+    in property <float> default-value;
     callback changed(float);
     callback committed();
 
+    property <bool> resettable: root.has-default && root.enabled && !root.editing && abs(root.value - root.default-value) > root.step / 2;
     property <float> span: max(root.maximum - root.minimum, 0.000001);
     property <float> ratio: clamp((root.value - root.minimum) / root.span, 0, 1);
     property <float> origin-ratio: clamp((root.origin - root.minimum) / root.span, 0, 1);
@@ -686,7 +690,7 @@ export component ValueSlider inherits Rectangle {
     }
     if !root.editing: HorizontalLayout {
         padding-left: 9px;
-        padding-right: 9px;
+        padding-right: root.resettable ? 26px : 9px;
         spacing: 8px;
         Text {
             text: root.label;
@@ -749,6 +753,38 @@ export component ValueSlider inherits Rectangle {
                     root.committed();
                 } else {
                     root.editing = true;
+                }
+            }
+        }
+    }
+    // Back to the default, as one undo step. Over the drag area so a click here isn't an edit.
+    if root.resettable: Rectangle {
+        x: parent.width - self.width - 3px;
+        y: (parent.height - self.height) / 2;
+        width: 20px;
+        height: 20px;
+        border-radius: Theme.radius-s;
+        background: reset-ta.has-hover ? Theme.hover : transparent;
+        accessible-role: button;
+        accessible-label: "Reset " + root.label;
+        accessible-action-default => {
+            root.changed(root.default-value);
+            root.committed();
+        }
+        Icon { source: Icons.rotate-ccw; size: 12px; tint: reset-ta.has-hover ? Theme.text : Theme.text-muted; }
+        reset-ta := TouchArea {
+            mouse-cursor: MouseCursor.pointer;
+            clicked => {
+                root.changed(root.default-value);
+                root.committed();
+            }
+            changed has-hover => {
+                if (self.has-hover) {
+                    Hint.text = "Reset " + root.label;
+                    Hint.x = self.absolute-position.x + self.width / 2;
+                    Hint.y = self.absolute-position.y - 28px;
+                } else {
+                    Hint.text = "";
                 }
             }
         }
@@ -1412,6 +1448,8 @@ export component ParamEditor inherits VerticalLayout {
     if root.slider: ValueSlider {
         label: root.param.label;
         value: root.param.value * root.k;
+        has-default: root.param.has-default;
+        default-value: root.param.default-value * root.k;
         minimum: root.param.minimum * root.k;
         maximum: root.param.maximum * root.k;
         step: root.param.step * root.k;
@@ -1533,6 +1571,70 @@ export component YouTubeApiNote inherits VerticalLayout {
             text: "Clutch privacy policy";
             kind: "ghost";
             clicked => { root.open("https://clutch.destrosphere.com/privacy/"); }
+        }
+    }
+}
+
+// Hold to talk: opens a push to talk source while pressed (or mutes it, for push to mute). Lit
+// while the source is heard in push to talk, or silenced in push to mute, from the key or here.
+export component TalkButton inherits Rectangle {
+    /// 1 push to talk, 2 push to mute.
+    in property <int> mode: 1;
+    /// The source is heard right now.
+    in property <bool> open;
+    /// The key that does the same ("" when none is set).
+    in property <string> key;
+    in property <string> name;
+    callback talk(bool);
+
+    property <bool> lit: root.mode == 2 ? !root.open : root.open;
+    property <string> word: root.mode == 2 ? "MUTE" : "TALK";
+
+    height: 22px * Theme.grow;
+    min-width: 52px;
+    border-radius: self.height / 2;
+    background: root.lit ? (root.mode == 2 ? Theme.live : Theme.ok) : ta.has-hover ? Theme.surface-3.mix(Theme.text, 0.92) : Theme.surface-3;
+    border-width: 1px;
+    border-color: root.lit ? transparent : Theme.border-strong;
+    accessible-role: button;
+    accessible-label: (root.mode == 2 ? "Hold to mute " : "Hold to talk on ") + root.name;
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 4px;
+        alignment: center;
+        Text {
+            text: root.word;
+            color: root.lit ? Theme.on-accent : Theme.text;
+            font-size: Theme.font-xs;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+        if root.key != "": Text {
+            text: root.key;
+            color: root.lit ? Theme.on-accent : Theme.text-muted;
+            font-size: Theme.font-xs;
+            vertical-alignment: center;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        pointer-event(e) => {
+            if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                Hint.text = "";
+                root.talk(true);
+            } else if (e.button == PointerEventButton.left && e.kind == PointerEventKind.up) {
+                root.talk(false);
+            }
+        }
+        changed has-hover => {
+            if (self.has-hover) {
+                Hint.text = (root.mode == 2 ? "Hold to mute " : "Hold to talk on ") + root.name + (root.key != "" ? " (or hold " + root.key + ")" : "");
+                Hint.x = root.absolute-position.x + root.width / 2;
+                Hint.y = root.absolute-position.y - 28px;
+            } else {
+                Hint.text = "";
+            }
         }
     }
 }

@@ -185,6 +185,7 @@ export component SceneStrip inherits Rectangle {
     callback copy-to(string, string);
     callback rename(string, string);
     callback toggle-mute(string);
+    callback talk(string, bool);
     callback fader(string, float);
     callback commit();
     /// Show a sound's settings (its name was clicked).
@@ -329,6 +330,7 @@ export component SceneStrip inherits Rectangle {
             for strip in root.strips: SoundKnob {
                 strip: strip;
                 toggle-mute => { root.toggle-mute(strip.id); }
+                talk(d) => { root.talk(strip.id, d); }
                 fader(v) => { root.fader(strip.id, v); }
                 commit => { root.commit(); }
                 open-settings => { root.open-settings(strip.id); }

@@ -66,6 +66,8 @@ pub fn equal_power(from: f32, to: f32, p: f32) -> f32 {
 
 /// Length of one block on the clock.
 const BLOCK_NS: u64 = BLOCK as u64 * 1_000_000_000 / SAMPLE_RATE as u64;
+/// Length of one block in whole milliseconds (10).
+const BLOCK_MS: u32 = (BLOCK_NS / 1_000_000) as u32;
 
 /// One source to mix.
 #[derive(Clone, Debug, PartialEq)]
@@ -175,6 +177,8 @@ struct Channel {
     /// Sound fades by bus index, and the bits of the buses that have one.
     fades: Vec<(usize, Fade)>,
     faded: u64,
+    /// Push to talk gate (made when the source turns it on).
+    talk: Option<crate::talk::Gate>,
 }
 
 /// One canvas's six track mixes.
@@ -306,6 +310,7 @@ impl AudioCore {
                         buses: 0,
                         fades: Vec::new(),
                         faded: 0,
+                        talk: None,
                     },
                 );
             }
@@ -325,6 +330,11 @@ impl AudioCore {
             }
             sync_filters(&mut ch.filters, &node.config);
             ch.config = node.config.clone();
+            match (&ch.config.push_to_talk, &ch.talk) {
+                (Some(_), None) => ch.talk = Some(crate::talk::Gate::new(node.source)),
+                (None, Some(_)) => ch.talk = None,
+                _ => {}
+            }
             if ch.canvases != node.canvases {
                 ch.canvases = node.canvases.clone();
             }
@@ -411,8 +421,18 @@ impl AudioCore {
                 db::to_gain(cfg.volume_db)
             };
             let start = ch.gain;
+            // Push to talk: a gate on top of volume and mute, ramped across the block so
+            // opening and closing don't click.
+            let (t0, t1) = match (&mut ch.talk, &cfg.push_to_talk) {
+                (Some(gate), Some(p)) => gate.step(
+                    p.mode == estream_project::TalkMode::Talk,
+                    p.release_ms.min(1000).div_ceil(BLOCK_MS),
+                ),
+                _ => (1.0, 1.0),
+            };
             for i in 0..BLOCK {
-                let g = start + (target - start) * ((i + 1) as f32 / BLOCK as f32);
+                let p = (i + 1) as f32 / BLOCK as f32;
+                let g = (start + (target - start) * p) * (t0 + (t1 - t0) * p);
                 ch.block.l[i] *= g * bl;
                 ch.block.r[i] *= g * br;
             }
@@ -644,6 +664,64 @@ mod tests {
         let reading = core.meters().sources[0].1.read();
         let peak_db = db::from_gain(reading.peak[0]);
         assert!((peak_db + 6.0).abs() < 0.1, "{peak_db}");
+    }
+
+    #[test]
+    fn push_to_talk_gates_the_source_and_never_unmutes() {
+        use crate::talk::{self, Holder};
+        use estream_project::{PushToTalk, TalkMode};
+        let mut core = AudioCore::new(factory());
+        let ptt = Some(PushToTalk {
+            key: "V".into(),
+            mode: TalkMode::Talk,
+            release_ms: 20,
+        });
+        let open = node(
+            0.0,
+            AudioConfig {
+                push_to_talk: ptt.clone(),
+                ..Default::default()
+            },
+        );
+        let muted = node(
+            0.0,
+            AudioConfig {
+                muted: true,
+                push_to_talk: ptt,
+                ..Default::default()
+            },
+        );
+        let (a, b) = (open.source, muted.source);
+        core.sync(&AudioGraph {
+            nodes: vec![open, muted],
+            ..Default::default()
+        });
+        let peak = |core: &AudioCore, id: SourceId| {
+            let m = core.meters();
+            m.sources
+                .iter()
+                .find(|(s, _)| *s == id)
+                .unwrap()
+                .1
+                .read()
+                .peak[0]
+        };
+        run(&mut core, 3);
+        assert_eq!(peak(&core, a), 0.0, "closed until the key is held");
+        talk::set(a, Holder::Key, true);
+        talk::set(b, Holder::Key, true);
+        run(&mut core, 3);
+        assert!(peak(&core, a) > 0.9, "open while held");
+        assert_eq!(peak(&core, b), 0.0, "holding the key never unmutes");
+        talk::set(a, Holder::Key, false);
+        run(&mut core, 1);
+        assert!(
+            peak(&core, a) > 0.9,
+            "the release delay keeps the end of a word"
+        );
+        run(&mut core, 4);
+        assert_eq!(peak(&core, a), 0.0, "closed after the delay");
+        assert!(!talk::is_open(a));
     }
 
     #[test]

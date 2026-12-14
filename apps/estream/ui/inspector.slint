@@ -497,11 +497,13 @@ export component InspectorPanel inherits Panel {
     in property <[PropRow]> props;
     in property <AudioInspect> audio;
     callback audio-set(string, float);
+    callback audio-talk-key(string);
     callback filter-add(int);
     callback filter-remove(string);
     callback filter-toggle(string, bool);
     callback filter-param(string, string, float);
     callback filter-move(string, bool);
+    callback filter-reset(string);
     callback audio-remove();
     in property <[VideoFilterRow]> video-filters;
     in property <MediaInspect> media;
@@ -1413,11 +1415,13 @@ export component InspectorPanel inherits Panel {
                 audio: root.audio;
                 folds <=> root.folds;
                 audio-set(k, v) => { root.audio-set(k, v); }
+                talk-key(t) => { root.audio-talk-key(t); }
                 filter-add(i) => { root.filter-add(i); }
                 filter-remove(id) => { root.filter-remove(id); }
                 filter-toggle(id, v) => { root.filter-toggle(id, v); }
                 filter-param(id, k, v) => { root.filter-param(id, k, v); }
                 filter-move(id, up) => { root.filter-move(id, up); }
+                filter-reset(id) => { root.filter-reset(id); }
                 commit => { root.commit(); }
                 remove-source => { root.audio-remove(); }
             }

@@ -237,6 +237,7 @@ export struct InspectorFolds {
     motion: bool,
     volume: bool,
     hearing: bool,
+    talk: bool,
     voice: bool,
     filters: bool,
     advanced: bool,
@@ -290,6 +291,12 @@ export struct MixerStrip {
     problem: string,
     /// A peak reached 0 dB since the CLIP marker was last cleared.
     clipped: bool,
+    /// Push to talk: 0 off, 1 push to talk, 2 push to mute.
+    talk: int,
+    /// The push to talk gate is open (heard) right now.
+    talk-open: bool,
+    /// The push to talk key's name.
+    talk-key: string,
 }
 
 export struct FilterParamRow {
@@ -306,6 +313,9 @@ export struct FilterParamRow {
     choices: [string],
     /// A line under the row ("" for none).
     note: string,
+    /// The value a reset icon sets back (audio filters; video filters have none).
+    has-default: bool,
+    default-value: float,
 }
 
 /// Playback state of a selected media source.
@@ -365,6 +375,14 @@ export struct AudioInspect {
     name: string,
     /// The voice preset: 0 off, then the presets in menu order.
     voice: int,
+    /// Push to talk: 0 off, 1 push to talk, 2 push to mute; its key and release delay.
+    talk: int,
+    talk-key: string,
+    talk-release-ms: float,
+    /// Another hotkey or macro already uses the key ("" when not).
+    talk-conflict: string,
+    /// A microphone or other input, which can use push to talk.
+    input: bool,
 }
 // Recording & app settings shown in the Settings dialog.
 /// A streaming destination in Settings.
