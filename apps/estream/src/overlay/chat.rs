@@ -61,7 +61,83 @@ fn schema(_: &Value) -> PropertySchema {
         ),
         Property::text("hide_names", "Hide these names", false, BOTS)
             .hint("Separated by commas, e.g. chat bots"),
+        Property::button("test", "", "Test").hint(
+            "Chat shows only while you stream. Test adds a few sample lines to set the style.",
+        ),
     ])
+}
+
+/// How many times the Test button was pressed.
+pub fn test_presses(settings: &Value) -> i64 {
+    settings.get("test").and_then(Value::as_i64).unwrap_or(0)
+}
+
+/// Sample lines for the Test button: two platforms, an emote, a long name and an event.
+pub fn samples(press: i64) -> Vec<Message> {
+    use crate::livechat::emotes::{Emote, EmoteSource};
+    use crate::livechat::event::{StreamEvent, StreamEventKind};
+    let line = |i: usize, platform: Platform, author: &str, color: &str, parts: Vec<Part>| {
+        let text = parts
+            .iter()
+            .map(|p| match p {
+                Part::Text(t) => t.clone(),
+                Part::Emote(e) => e.name.clone(),
+            })
+            .collect::<String>();
+        Message {
+            platform,
+            author: author.into(),
+            color: color.into(),
+            text,
+            parts,
+            time: chrono::Local::now(),
+            event: None,
+            id: format!("test-{press}-{i}"),
+            removal: None,
+        }
+    };
+    let kappa = Emote {
+        name: "Kappa".into(),
+        url: "https://static-cdn.jtvnw.net/emoticons/v2/25/default/dark/2.0".into(),
+        source: EmoteSource::Twitch,
+    };
+    let mut follow = line(
+        3,
+        Platform::Twitch,
+        "NewViewer",
+        "#bf94ff",
+        vec![Part::Text("followed".into())],
+    );
+    follow.event = Some(StreamEvent::new(StreamEventKind::Follow, "NewViewer"));
+    vec![
+        line(
+            0,
+            Platform::Twitch,
+            "PixelPilot",
+            "#8ec5ff",
+            vec![
+                Part::Text("that clutch was clean ".into()),
+                Part::Emote(kappa),
+            ],
+        ),
+        line(
+            1,
+            Platform::YouTube,
+            "A Viewer With A Really Long Display Name",
+            "",
+            vec![Part::Text(
+                "Hello from YouTube! How long have you been playing this?".into(),
+            )],
+        ),
+        line(
+            2,
+            Platform::Kick,
+            "kick_fan",
+            "#53fc18",
+            vec![Part::Text("GG".into())],
+        ),
+        follow,
+    ]
 }
 
 /// Browser source settings for a Chat overlay's page.
@@ -208,6 +284,25 @@ mod tests {
             id: "m1".into(),
             removal: None,
         }
+    }
+
+    #[test]
+    fn test_lines_cover_platforms_emotes_and_events_and_show_by_default() {
+        let lines = samples(3);
+        let platforms: std::collections::HashSet<_> = lines.iter().map(|m| m.platform).collect();
+        assert!(platforms.len() >= 2);
+        assert!(
+            lines
+                .iter()
+                .any(|m| m.parts.iter().any(|p| matches!(p, Part::Emote(_))))
+        );
+        assert!(lines.iter().any(|m| m.event.is_some()));
+        assert!(lines.iter().all(|m| shows(&Value::Null, m)));
+        // Ids differ per press, so a second Test adds new lines instead of replacing them.
+        let again = samples(4);
+        assert!(lines.iter().zip(&again).all(|(a, b)| a.id != b.id));
+        assert_eq!(test_presses(&json!({ "test": 2 })), 2);
+        assert_eq!(test_presses(&Value::Null), 0);
     }
 
     #[test]
