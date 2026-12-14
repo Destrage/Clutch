@@ -1503,3 +1503,36 @@ export component OnAirBadge inherits Rectangle {
         if root.detail != "": Text { text: root.detail; color: root.live ? Theme.on-accent : Theme.text-muted; font-size: Theme.font-m; font-weight: 600; vertical-alignment: center; }
     }
 }
+
+// Shown next to every way of connecting YouTube: the YouTube API Services terms ask apps to say
+// they use them and to point to YouTube's terms and Google's privacy policy.
+export component YouTubeApiNote inherits VerticalLayout {
+    /// Opens a web page in the default browser.
+    callback open(string);
+    spacing: 2px;
+    Text {
+        text: "Clutch uses the YouTube API Services. By connecting YouTube you agree to the YouTube Terms of Service; the Google Privacy Policy says how Google uses your data.";
+        color: Theme.text-faint;
+        font-size: Theme.font-xs;
+        wrap: word-wrap;
+    }
+    HorizontalLayout {
+        alignment: start;
+        spacing: 4px;
+        Button {
+            text: "YouTube Terms of Service";
+            kind: "ghost";
+            clicked => { root.open("https://www.youtube.com/t/terms"); }
+        }
+        Button {
+            text: "Google Privacy Policy";
+            kind: "ghost";
+            clicked => { root.open("https://policies.google.com/privacy"); }
+        }
+        Button {
+            text: "Clutch privacy policy";
+            kind: "ghost";
+            clicked => { root.open("https://clutch.destrosphere.com/privacy/"); }
+        }
+    }
+}

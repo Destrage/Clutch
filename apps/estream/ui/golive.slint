@@ -3,7 +3,7 @@
 
 import { Theme, Platform } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Button, Icon, TextField, TextArea, Toggle, Select } from "widgets.slint";
+import { Button, Icon, TextField, TextArea, Toggle, Select, YouTubeApiNote } from "widgets.slint";
 import { Modal } from "overlays.slint";
 
 /// A destination's canvas in the Go live window.
@@ -647,6 +647,8 @@ export component GoLiveDialog inherits Modal {
     callback open-key-page();
     callback go();
     callback more-options();
+    /// Opens a web page (the YouTube API Services notice).
+    callback open-link(string);
 
     card-width: 560px;
 
@@ -739,6 +741,9 @@ export component GoLiveDialog inherits Modal {
             color: Theme.text-faint;
             font-size: Theme.font-xs;
             horizontal-alignment: center;
+        }
+        if root.platform >= 0 && root.signin-label != "" && root.platforms[root.platform] == "YouTube": YouTubeApiNote {
+            open(url) => { root.open-link(url); }
         }
         HorizontalLayout {
             spacing: 6px;

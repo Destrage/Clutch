@@ -1330,6 +1330,7 @@ export component AppWindow inherits Window {
         pick(i) => { root.golive-pick(i); }
         key-edited(t) => { root.golive-key-edited(t); }
         open-key-page => { root.golive-open-key-page(); }
+        open-link(url) => { root.settings-text("open-link", url); }
         go => { root.golive-go(); }
         more-options => { root.golive-more(); }
         dismiss => {

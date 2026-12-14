@@ -43,6 +43,7 @@ pub fn get_bearer(url: &str, token: &str, headers: &[(&str, &str)]) -> Option<(u
         .body_mut()
         .read_json::<Value>()
         .unwrap_or(Value::Null);
+    crate::youtube_quota::record("GET", url, status, is_quota_error(status, &body));
     Some((status, body))
 }
 
@@ -54,6 +55,7 @@ pub fn delete_bearer(url: &str, token: &str) -> Option<u16> {
         .call()
         .map_err(|e| tracing::debug!(error = %e, url, "platform API"))
         .ok()?;
+    crate::youtube_quota::record("DELETE", url, response.status().as_u16(), false);
     Some(response.status().as_u16())
 }
 
@@ -109,6 +111,7 @@ pub fn send_json_bearer(
         .body_mut()
         .read_json::<Value>()
         .unwrap_or(Value::Null);
+    crate::youtube_quota::record(method, url, status, is_quota_error(status, &body));
     Some((status, body))
 }
 
@@ -138,18 +141,85 @@ pub fn post_bytes_bearer(
         .body_mut()
         .read_json::<Value>()
         .unwrap_or(Value::Null);
+    crate::youtube_quota::record("POST", url, status, is_quota_error(status, &body));
     Some((status, body))
+}
+
+/// Whether a reply says the YouTube quota is used up.
+pub fn is_quota_error(status: u16, body: &Value) -> bool {
+    status == 403
+        && body
+            .get("error")
+            .and_then(|e| e.get("errors"))
+            .and_then(|e| e.get(0))
+            .and_then(|e| e.get("reason"))
+            .and_then(Value::as_str)
+            == Some("quotaExceeded")
 }
 
 /// The error message in a platform's JSON reply ("" when there is none).
 pub fn error_message(body: &Value) -> String {
     let error = body.get("error");
     let nested = error.and_then(|e| e.get("message")).and_then(Value::as_str);
-    nested
+    let message = nested
         .or_else(|| body.get("message").and_then(Value::as_str))
         .or_else(|| error.and_then(Value::as_str))
-        .unwrap_or_default()
-        .to_owned()
+        .unwrap_or_default();
+    let reason = error
+        .and_then(|e| e.get("errors"))
+        .and_then(|e| e.get(0))
+        .and_then(|e| e.get("reason"))
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if reason == "quotaExceeded" || message.contains("exceeded your <a") {
+        return quota_message(chrono::Utc::now());
+    }
+    without_tags(message)
+}
+
+/// Google's "quota exceeded" in plain words. YouTube's daily API allowance is shared by everyone
+/// using Clutch and starts again at midnight Pacific time.
+pub fn quota_message(now: chrono::DateTime<chrono::Utc>) -> String {
+    let reset = pacific_midnight_after(now).with_timezone(&chrono::Local);
+    format!(
+        "YouTube's daily limit for Clutch is used up. It starts again at {} (midnight in California); until then YouTube details, chat and sign-in wait.",
+        reset.format("%-I:%M %p")
+    )
+}
+
+/// The next midnight in US Pacific time after `now` (PDT from the second Sunday of March to the
+/// first Sunday of November, PST otherwise).
+pub fn pacific_midnight_after(now: chrono::DateTime<chrono::Utc>) -> chrono::DateTime<chrono::Utc> {
+    use chrono::{Datelike, Duration, NaiveDate, TimeZone, Weekday};
+    let offset_hours = |day: NaiveDate| -> i64 {
+        let nth_sunday = |month: u32, n: u8| {
+            NaiveDate::from_weekday_of_month_opt(day.year(), month, Weekday::Sun, n)
+        };
+        match (nth_sunday(3, 2), nth_sunday(11, 1)) {
+            (Some(start), Some(end)) if day >= start && day < end => -7,
+            _ => -8,
+        }
+    };
+    // Pacific date now, then the midnight that starts the next Pacific day.
+    let today = (now + Duration::hours(offset_hours(now.date_naive()))).date_naive();
+    let tomorrow = today.succ_opt().unwrap_or(today);
+    let midnight = tomorrow.and_hms_opt(0, 0, 0).unwrap_or_default();
+    chrono::Utc.from_utc_datetime(&(midnight - Duration::hours(offset_hours(tomorrow))))
+}
+
+/// `text` without HTML tags (Google puts links in some error messages).
+fn without_tags(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_tag = false;
+    for c in text.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' if in_tag => in_tag = false,
+            c if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    out
 }
 
 /// A string field of a JSON object ("" when missing).
@@ -158,4 +228,44 @@ pub fn text(body: &Value, key: &str) -> String {
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned()
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    #[test]
+    fn quota_resets_at_pacific_midnight_in_winter_and_summer() {
+        let at = |y, m, d, h, min| chrono::Utc.with_ymd_and_hms(y, m, d, h, min, 0).unwrap();
+        // 1:31 PM PST on Dec 13 → midnight PST = 08:00 UTC on Dec 14.
+        assert_eq!(
+            pacific_midnight_after(at(2026, 12, 13, 21, 31)),
+            at(2026, 12, 14, 8, 0)
+        );
+        // 5:00 AM PDT on Jul 1 → midnight PDT = 07:00 UTC on Jul 2.
+        assert_eq!(
+            pacific_midnight_after(at(2026, 7, 1, 12, 0)),
+            at(2026, 7, 2, 7, 0)
+        );
+    }
+
+    #[test]
+    fn google_errors_are_plain_words() {
+        let quota = serde_json::json!({ "error": {
+            "code": 403,
+            "message": "The request cannot be completed because you have exceeded your <a href=\"/youtube/data/getting-started#quota\">quota</a>.",
+            "errors": [{ "reason": "quotaExceeded" }],
+        }});
+        let text = error_message(&quota);
+        assert!(
+            text.starts_with("YouTube's daily limit for Clutch is used up"),
+            "{text}"
+        );
+        assert!(!text.contains('<'));
+        let linked =
+            serde_json::json!({ "error": { "message": "See <a href=\"/x\">the docs</a>." } });
+        assert_eq!(error_message(&linked), "See the docs.");
+    }
 }

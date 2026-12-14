@@ -9,8 +9,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// How often counts are fetched while live (once at start, and when asked, otherwise).
-const EVERY: Duration = Duration::from_secs(60);
+/// How often counts are fetched while live (once at start, and when asked, otherwise). YouTube's
+/// calls come out of the daily quota every Clutch shares, so not more often than this.
+const EVERY: Duration = Duration::from_secs(300);
 
 /// The accounts the counts are fetched with.
 #[derive(Clone)]
@@ -272,7 +273,8 @@ fn fetch(accounts: &Accounts, video: Option<&str>) -> Vec<(&'static str, u64)> {
             found.push(("subscribers.twitch", n));
         }
     }
-    if accounts.youtube.account().is_some() {
+    // Not while the daily YouTube quota is used up (it starts again at the reset).
+    if accounts.youtube.account().is_some() && !crate::youtube_quota::paused() {
         if let Some(n) = accounts.youtube.subscribers() {
             found.push(("subscribers.youtube", n));
         }

@@ -47,6 +47,7 @@ mod update;
 mod variables_ui;
 mod viewers;
 mod youtube;
+mod youtube_quota;
 mod zoom;
 
 #[allow(clippy::all, clippy::unwrap_used, clippy::expect_used)]

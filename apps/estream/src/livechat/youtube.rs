@@ -2,8 +2,9 @@
 //! read (one long call that keeps sending new messages, a JSON array arriving piece by piece),
 //! and falls back to asking at the interval YouTube gives when that isn't available.
 //!
-//! YouTube's API quota is shared by everyone using Clutch: a streaming call costs as much as one
-//! poll, so streaming keeps the cost low.
+//! YouTube's API quota (10,000 units a day) is shared by everyone using Clutch, and each call costs
+//! the same whether it streams or polls. So the reader asks nothing until Clutch is live on
+//! YouTube, and waits longer between calls while the chat is quiet.
 
 use super::event::StreamEvent;
 use super::{Context, Message, Platform, State, backoff};
@@ -13,7 +14,16 @@ use std::time::Duration;
 
 const API: &str = "https://youtube.googleapis.com/youtube/v3/liveChat/messages";
 
-pub fn read(cx: &Context<'_>, session: &crate::youtube::Session) {
+/// The wait before asking again after a streaming call that brought messages, and after one that
+/// brought none.
+const QUICK_GAP: Duration = Duration::from_secs(2);
+const QUIET_GAP: Duration = Duration::from_secs(30);
+
+pub fn read(
+    cx: &Context<'_>,
+    session: &crate::youtube::Session,
+    on_air: &std::sync::atomic::AtomicBool,
+) {
     let mut failures = 0;
     while !cx.stopped() {
         if session.account().is_none() {
@@ -26,12 +36,34 @@ pub fn read(cx: &Context<'_>, session: &crate::youtube::Session) {
             }
             continue;
         }
+        // Off air, ask YouTube nothing: looking for a live broadcast costs quota every Clutch
+        // shares, and Clutch knows when it goes live.
+        if !on_air.load(std::sync::atomic::Ordering::Acquire) {
+            cx.state(State::Waiting(
+                "YouTube chat appears here when you go live on YouTube".into(),
+            ));
+            if !cx.pause(Duration::from_secs(2)) {
+                return;
+            }
+            continue;
+        }
+        // The daily quota is used up: ask nothing until it starts again.
+        if let Some(until) = crate::youtube_quota::paused_until() {
+            cx.state(State::Waiting(format!(
+                "YouTube chat is paused until {}: Clutch's daily YouTube limit is used up",
+                until.with_timezone(&chrono::Local).format("%-I:%M %p")
+            )));
+            if !cx.pause(Duration::from_secs(30)) {
+                return;
+            }
+            continue;
+        }
         cx.state(State::Connecting);
         let Some(chat) = session.live_chat_id() else {
             cx.state(State::Waiting(
                 "YouTube chat appears here when your broadcast is live".into(),
             ));
-            if !cx.pause(Duration::from_secs(20)) {
+            if !cx.pause(Duration::from_secs(15)) {
                 return;
             }
             continue;
@@ -44,12 +76,8 @@ pub fn read(cx: &Context<'_>, session: &crate::youtube::Session) {
                 }
             }
             Ended::Quota => {
-                cx.state(State::Waiting(
-                    "YouTube chat paused: Clutch's daily YouTube limit is used up".into(),
-                ));
-                if !cx.pause(Duration::from_secs(600)) {
-                    return;
-                }
+                // Pauses every YouTube poll until the reset (checked above).
+                crate::youtube_quota::used_up();
                 continue;
             }
             Ended::Dropped => {}
@@ -103,6 +131,7 @@ fn stream(cx: &Context<'_>, session: &crate::youtube::Session, chat: &str) -> En
         let Ok(mut response) = response else {
             return Ended::Dropped;
         };
+        crate::youtube_quota::record("GET", &url, response.status().as_u16(), false);
         match response.status().as_u16() {
             200 => {}
             401 if !renewed => {
@@ -130,6 +159,7 @@ fn stream(cx: &Context<'_>, session: &crate::youtube::Session, chat: &str) -> En
         let mut reader = response.into_body().into_reader();
         let mut splitter = Objects::default();
         let mut buffer = [0u8; 8192];
+        let mut heard = false;
         loop {
             if cx.stopped() {
                 return Ended::Stopped;
@@ -147,12 +177,16 @@ fn stream(cx: &Context<'_>, session: &crate::youtube::Session, chat: &str) -> En
                 }
                 for message in messages(&reply, skip_before) {
                     cx.push(message);
+                    heard = true;
                 }
                 skip_before = None;
             }
         }
-        // The call ended (YouTube closes it now and then): continue from the last page.
-        if !cx.pause(Duration::from_secs(1)) {
+        // The call ended (YouTube closes it every 10 seconds or so): continue from the last page.
+        // Each call costs part of the daily quota every Clutch shares, so a quiet chat is asked
+        // less often than a busy one.
+        let gap = if heard { QUICK_GAP } else { QUIET_GAP };
+        if !cx.pause(gap) {
             return Ended::Stopped;
         }
     }

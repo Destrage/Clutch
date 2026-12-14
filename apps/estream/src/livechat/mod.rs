@@ -227,6 +227,9 @@ pub struct LiveChat {
     feed: Feed,
     readers: Vec<Reader>,
     accounts: Accounts,
+    /// Clutch is streaming to YouTube: only then does the YouTube reader look for a live
+    /// broadcast (each look costs part of the daily API quota every Clutch shares).
+    youtube_on_air: Arc<AtomicBool>,
 }
 
 impl LiveChat {
@@ -235,11 +238,17 @@ impl LiveChat {
             feed: Feed::default(),
             readers: Vec::new(),
             accounts,
+            youtube_on_air: Arc::new(AtomicBool::new(false)),
         }
     }
 
     pub fn feed(&self) -> &Feed {
         &self.feed
+    }
+
+    /// Whether Clutch is streaming to YouTube now (connecting, live or reconnecting).
+    pub fn set_youtube_on_air(&self, on_air: bool) {
+        self.youtube_on_air.store(on_air, Ordering::Release);
     }
 
     /// The destinations being read.
@@ -283,6 +292,7 @@ impl LiveChat {
                 target.clone(),
                 stop.clone(),
             );
+            let on_air = self.youtube_on_air.clone();
             let events = target.connected
                 && target.platform != Platform::YouTube
                 && !self
@@ -323,7 +333,7 @@ impl LiveChat {
                     match t.platform {
                         Platform::Kick => kick::read(&reader, &t.channel),
                         Platform::Twitch => twitch::read(&reader, &t.channel),
-                        Platform::YouTube => youtube::read(&reader, &accounts.youtube),
+                        Platform::YouTube => youtube::read(&reader, &accounts.youtube, &on_air),
                     }
                 });
             self.readers.push(Reader {
