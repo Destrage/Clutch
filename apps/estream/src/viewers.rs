@@ -141,6 +141,8 @@ fn fetch_all(accounts: &Accounts, targets: &[Target], youtube_video: &mut Option
                     found.chatters.insert(name.clone(), list);
                 }
             }
+            // Nothing while the daily quota is used up (it starts again at the reset).
+            Service::YouTube if crate::youtube_quota::paused() => {}
             Service::YouTube => {
                 let live = accounts.youtube.live_known(youtube_video.as_deref());
                 *youtube_video = live.as_ref().map(|l| l.video_id.clone());

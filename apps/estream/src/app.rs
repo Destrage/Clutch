@@ -10451,6 +10451,7 @@ impl App {
             account_name: account.1.into(),
             account_connecting: account.2,
             account_code: account.3.into(),
+            youtube_usage: crate::youtube_quota::summary().into(),
             ..self.update_form(self.performance_form(self.clip_settings_form(stream_form(
                 &self.settings.destinations,
                 self.dest_selected,

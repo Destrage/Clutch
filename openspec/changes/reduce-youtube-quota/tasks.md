@@ -4,14 +4,14 @@
 - [x] 1.3 Viewer counts reuse the known live video
 - [x] 1.4 Plain quota message with the local reset time; no HTML in Google errors
 - [x] 1.5 Likes and subscribers every 5 minutes
-- [ ] 1.6 Pause YouTube polling until the reset after a quota error
+- [x] 1.6 Pause YouTube polling until the reset after a quota error
 
 ## 2. Chat only when used
 - [ ] 2.1 "In use": chat panel open, chat/alert overlay in a scene, Stream event trigger
 - [ ] 2.2 Paused state in the chat panel with Read chat
 
 ## 3. Usage counter
-- [ ] 3.1 Count units per Pacific day from each call's cost; log it; Settings → Stream line
+- [x] 3.1 Count units per Pacific day from each call's cost; log it; Settings → Stream line
 
 ## 4. Own Google project
 - [ ] 4.1 Settings: client ID and secret (encrypted), sign-in and calls use it

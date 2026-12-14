@@ -1059,6 +1059,12 @@ component DestinationEditor inherits VerticalLayout {
     if root.form.account-kind == "youtube": YouTubeApiNote {
         open(url) => { root.set-text("open-link", url); }
     }
+    if root.form.account-kind == "youtube" && root.form.youtube-usage != "": Text {
+        text: root.form.youtube-usage;
+        color: Theme.text-faint;
+        font-size: Theme.font-xs;
+        wrap: word-wrap;
+    }
     if root.form.canvas-names.length > 1: SettingRow {
         label: "Canvas";
         hint: "Which canvas this destination streams";

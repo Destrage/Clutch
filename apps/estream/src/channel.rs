@@ -273,7 +273,8 @@ fn fetch(accounts: &Accounts, video: Option<&str>) -> Vec<(&'static str, u64)> {
             found.push(("subscribers.twitch", n));
         }
     }
-    if accounts.youtube.account().is_some() {
+    // Not while the daily YouTube quota is used up (it starts again at the reset).
+    if accounts.youtube.account().is_some() && !crate::youtube_quota::paused() {
         if let Some(n) = accounts.youtube.subscribers() {
             found.push(("subscribers.youtube", n));
         }

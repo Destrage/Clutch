@@ -47,6 +47,17 @@ pub fn read(
             }
             continue;
         }
+        // The daily quota is used up: ask nothing until it starts again.
+        if let Some(until) = crate::youtube_quota::paused_until() {
+            cx.state(State::Waiting(format!(
+                "YouTube chat is paused until {}: Clutch's daily YouTube limit is used up",
+                until.with_timezone(&chrono::Local).format("%-I:%M %p")
+            )));
+            if !cx.pause(Duration::from_secs(30)) {
+                return;
+            }
+            continue;
+        }
         cx.state(State::Connecting);
         let Some(chat) = session.live_chat_id() else {
             cx.state(State::Waiting(
@@ -65,12 +76,8 @@ pub fn read(
                 }
             }
             Ended::Quota => {
-                cx.state(State::Waiting(
-                    "YouTube chat paused: Clutch's daily YouTube limit is used up".into(),
-                ));
-                if !cx.pause(Duration::from_secs(600)) {
-                    return;
-                }
+                // Pauses every YouTube poll until the reset (checked above).
+                crate::youtube_quota::used_up();
                 continue;
             }
             Ended::Dropped => {}
@@ -124,6 +131,7 @@ fn stream(cx: &Context<'_>, session: &crate::youtube::Session, chat: &str) -> En
         let Ok(mut response) = response else {
             return Ended::Dropped;
         };
+        crate::youtube_quota::record("GET", &url, response.status().as_u16(), false);
         match response.status().as_u16() {
             200 => {}
             401 if !renewed => {

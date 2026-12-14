@@ -43,6 +43,7 @@ pub fn get_bearer(url: &str, token: &str, headers: &[(&str, &str)]) -> Option<(u
         .body_mut()
         .read_json::<Value>()
         .unwrap_or(Value::Null);
+    crate::youtube_quota::record("GET", url, status, is_quota_error(status, &body));
     Some((status, body))
 }
 
@@ -54,6 +55,7 @@ pub fn delete_bearer(url: &str, token: &str) -> Option<u16> {
         .call()
         .map_err(|e| tracing::debug!(error = %e, url, "platform API"))
         .ok()?;
+    crate::youtube_quota::record("DELETE", url, response.status().as_u16(), false);
     Some(response.status().as_u16())
 }
 
@@ -109,6 +111,7 @@ pub fn send_json_bearer(
         .body_mut()
         .read_json::<Value>()
         .unwrap_or(Value::Null);
+    crate::youtube_quota::record(method, url, status, is_quota_error(status, &body));
     Some((status, body))
 }
 
@@ -138,7 +141,20 @@ pub fn post_bytes_bearer(
         .body_mut()
         .read_json::<Value>()
         .unwrap_or(Value::Null);
+    crate::youtube_quota::record("POST", url, status, is_quota_error(status, &body));
     Some((status, body))
+}
+
+/// Whether a reply says the YouTube quota is used up.
+pub fn is_quota_error(status: u16, body: &Value) -> bool {
+    status == 403
+        && body
+            .get("error")
+            .and_then(|e| e.get("errors"))
+            .and_then(|e| e.get(0))
+            .and_then(|e| e.get("reason"))
+            .and_then(Value::as_str)
+            == Some("quotaExceeded")
 }
 
 /// The error message in a platform's JSON reply ("" when there is none).
@@ -173,7 +189,7 @@ pub fn quota_message(now: chrono::DateTime<chrono::Utc>) -> String {
 
 /// The next midnight in US Pacific time after `now` (PDT from the second Sunday of March to the
 /// first Sunday of November, PST otherwise).
-fn pacific_midnight_after(now: chrono::DateTime<chrono::Utc>) -> chrono::DateTime<chrono::Utc> {
+pub fn pacific_midnight_after(now: chrono::DateTime<chrono::Utc>) -> chrono::DateTime<chrono::Utc> {
     use chrono::{Datelike, Duration, NaiveDate, TimeZone, Weekday};
     let offset_hours = |day: NaiveDate| -> i64 {
         let nth_sunday = |month: u32, n: u8| {
