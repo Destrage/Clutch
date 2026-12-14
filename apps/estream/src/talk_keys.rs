@@ -8,7 +8,6 @@
 use estream_core::SourceId;
 use estream_engine::audio_engine::talk::{self, Holder};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 /// The keys being watched: each source and its key's virtual-key code.
 type Watched = Arc<Mutex<Vec<(SourceId, String, u32)>>>;
@@ -48,7 +47,6 @@ impl TalkKeys {
     }
 
     /// A key went down or up inside Clutch (where keys aren't read system-wide).
-    #[cfg_attr(windows, allow(dead_code))]
     pub fn app_key(&self, key: &str, down: bool) {
         if cfg!(windows) {
             return;
@@ -78,6 +76,6 @@ fn poll(watched: Watched) {
             let down = unsafe { GetAsyncKeyState(vk as i32) } as u16 & 0x8000 != 0;
             talk::set(id, Holder::Key, down);
         }
-        std::thread::sleep(Duration::from_millis(if idle { 100 } else { 5 }));
+        std::thread::sleep(std::time::Duration::from_millis(if idle { 100 } else { 5 }));
     }
 }
