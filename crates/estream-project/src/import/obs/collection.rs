@@ -833,6 +833,7 @@ impl<'a> Importer<'a> {
             tracks: (mixers & 0x3f) as u8,
             global: false,
             filters: Vec::new(),
+            push_to_talk: None,
         }
     }
 

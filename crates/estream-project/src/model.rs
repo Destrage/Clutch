@@ -358,6 +358,42 @@ pub struct AudioConfig {
     /// Mixed in every scene (global audio devices).
     pub global: bool,
     pub filters: Vec<AudioFilterDef>,
+    /// Push to talk (or push to mute): a key that opens or closes the source. A gate on top
+    /// of volume and mute, which it never changes. Off when absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub push_to_talk: Option<PushToTalk>,
+}
+
+/// Push to talk settings of an audio source.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PushToTalk {
+    /// The key's name, as in [`Chord`] (e.g. "V", "F13", "CapsLock").
+    pub key: String,
+    pub mode: TalkMode,
+    /// How long the source stays open after the key is let go, so the end of a word isn't cut.
+    pub release_ms: u32,
+}
+
+impl Default for PushToTalk {
+    fn default() -> Self {
+        Self {
+            key: String::new(),
+            mode: TalkMode::Talk,
+            release_ms: 200,
+        }
+    }
+}
+
+/// Whether holding the key opens the source or closes it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TalkMode {
+    /// Heard only while the key is held.
+    #[default]
+    Talk,
+    /// Heard unless the key is held.
+    Mute,
 }
 
 impl Default for AudioConfig {
@@ -372,6 +408,7 @@ impl Default for AudioConfig {
             tracks: 0b11_1111,
             global: false,
             filters: Vec::new(),
+            push_to_talk: None,
         }
     }
 }
@@ -507,5 +544,30 @@ mod tests {
         let mut count = 0;
         scene.walk(&mut |_| count += 1);
         assert_eq!(count, 4);
+    }
+
+    #[test]
+    fn push_to_talk_round_trips_and_is_off_in_older_files() {
+        let off = AudioConfig::default();
+        let json = serde_json::to_value(&off).unwrap();
+        assert!(json.get("push_to_talk").is_none(), "off isn't written");
+        let back: AudioConfig = serde_json::from_value(json).unwrap();
+        assert_eq!(back.push_to_talk, None);
+
+        let on = AudioConfig {
+            push_to_talk: Some(PushToTalk {
+                key: "V".into(),
+                mode: TalkMode::Mute,
+                release_ms: 350,
+            }),
+            ..AudioConfig::default()
+        };
+        let json = serde_json::to_value(&on).unwrap();
+        assert_eq!(json["push_to_talk"]["mode"], "mute");
+        assert_eq!(serde_json::from_value::<AudioConfig>(json).unwrap(), on);
+
+        // A key alone takes the other defaults.
+        let p: PushToTalk = serde_json::from_value(serde_json::json!({ "key": "F13" })).unwrap();
+        assert_eq!((p.mode, p.release_ms), (TalkMode::Talk, 200));
     }
 }

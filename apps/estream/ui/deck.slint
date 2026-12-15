@@ -6,7 +6,7 @@ import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { SceneRow, MixerStrip, LiveRow, AudioInspect, InspectorFolds, CanvasTab, PadRow } from "types.slint";
 import { SoundboardPanel } from "soundboard.slint";
-import { Button, Icon, IconButton, Hint, StateMark, OnAirBadge } from "widgets.slint";
+import { Button, Icon, IconButton, Hint, StateMark, OnAirBadge, TalkButton } from "widgets.slint";
 import { ProgramView } from "panels.slint";
 import { ChatPanel, ChatTabRow, ChatLive, ChatLine, ChatStateRow } from "chat.slint";
 import { SoundKnob, AudioSettings } from "sound.slint";
@@ -166,6 +166,8 @@ export component LiveDeck inherits Rectangle {
     /// The microphones: 0 none, 1 on, 2 muted, 3 some muted; and the hotkey that toggles them.
     in property <int> mic-state;
     in property <string> mic-hotkey;
+    /// Push to talk on the microphones: 0 none, 1 closed, 2 open (heard).
+    in property <int> mic-talk;
     callback toggle-mics();
     callback open-stats();
     callback open-destinations();
@@ -214,11 +216,15 @@ export component LiveDeck inherits Rectangle {
     callback clear-clip(string);
     callback audio-remove();
     callback audio-set(string, float);
+    callback audio-talk-key(string);
+    /// A Talk button is held or let go ("" = every microphone with push to talk).
+    callback talk(string, bool);
     callback filter-add(int);
     callback filter-remove(string);
     callback filter-toggle(string, bool);
     callback filter-param(string, string, float);
     callback filter-move(string, bool);
+    callback filter-reset(string);
     // The chat column.
     in property <[ChatTabRow]> chat-tabs;
     in property <int> chat-selected;
@@ -397,13 +403,13 @@ export component LiveDeck inherits Rectangle {
             if root.mic-state > 0: VerticalLayout {
                 alignment: center;
                 mic-pill := Rectangle {
-                    property <color> tone: root.mic-state == 2 ? Theme.live : root.mic-state == 3 ? Theme.warn : Theme.surface-2;
-                    property <color> ink: root.mic-state == 1 ? Theme.text : Theme.on-accent;
+                    property <color> tone: root.mic-state == 2 ? Theme.live : root.mic-state == 3 ? Theme.warn : root.mic-talk == 2 ? Theme.ok : Theme.surface-2;
+                    property <color> ink: root.mic-state == 1 && root.mic-talk != 2 ? Theme.text : Theme.on-accent;
                     height: 30px * Theme.grow;
                     width: mic-row.preferred-width;
                     border-radius: 8px;
                     background: mic-ta.has-hover ? self.tone.mix(Theme.text, 0.9) : self.tone;
-                    border-width: root.mic-state == 1 ? 1px : 0px;
+                    border-width: root.mic-state == 1 && root.mic-talk != 2 ? 1px : 0px;
                     border-color: Theme.border-strong;
                     accessible-role: button;
                     accessible-label: (root.mic-state == 2 ? "Microphone muted" : root.mic-state == 3 ? "Some microphones muted" : "Microphone on") + ", click to " + (root.mic-state == 2 ? "unmute" : "mute");
@@ -414,7 +420,7 @@ export component LiveDeck inherits Rectangle {
                         spacing: 6px;
                         VerticalLayout { alignment: center; Icon { source: root.mic-state == 1 ? Icons.mic : Icons.mic-off; size: 16px; tint: mic-pill.ink; } }
                         Text {
-                            text: root.mic-state == 2 ? "MIC MUTED" : root.mic-state == 3 ? "SOME MICS MUTED" : "MIC ON";
+                            text: root.mic-state == 2 ? "MIC MUTED" : root.mic-state == 3 ? "SOME MICS MUTED" : root.mic-talk == 2 ? "TALKING" : root.mic-talk == 1 ? "PUSH TO TALK" : "MIC ON";
                             color: mic-pill.ink;
                             font-size: Theme.font-s;
                             font-weight: 800;
@@ -437,6 +443,16 @@ export component LiveDeck inherits Rectangle {
                         mouse-cursor: MouseCursor.pointer;
                         clicked => { root.toggle-mics(); }
                     }
+                }
+            }
+            // Hold to talk on every push to talk microphone, like holding its key.
+            if root.mic-talk > 0 && root.mic-state != 2: VerticalLayout {
+                alignment: center;
+                TalkButton {
+                    mode: 1;
+                    open: root.mic-talk == 2;
+                    name: "your microphone";
+                    talk(down) => { root.talk("", down); }
                 }
             }
             // Which canvas the deck shows (switching scenes still moves every following canvas).
@@ -697,6 +713,7 @@ export component LiveDeck inherits Rectangle {
                                 fader(v) => { root.fader(strip.id, v); }
                                 commit => { root.commit(); }
                                 toggle-mute => { root.toggle-mute(strip.id); }
+                                talk(d) => { root.talk(strip.id, d); }
                                 open-settings => {
                                     root.open-sound(strip.id);
                                     root.sound-open = true;
@@ -843,11 +860,13 @@ export component LiveDeck inherits Rectangle {
                         audio: root.audio;
                         folds <=> root.folds;
                         audio-set(k, v) => { root.audio-set(k, v); }
+                        talk-key(t) => { root.audio-talk-key(t); }
                         filter-add(i) => { root.filter-add(i); }
                         filter-remove(id) => { root.filter-remove(id); }
                         filter-toggle(id, v) => { root.filter-toggle(id, v); }
                         filter-param(id, k, v) => { root.filter-param(id, k, v); }
                         filter-move(id, up) => { root.filter-move(id, up); }
+                        filter-reset(id) => { root.filter-reset(id); }
                         commit => { root.commit(); }
                         remove-source => {
                             root.audio-remove();
