@@ -122,7 +122,10 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
+      # The app and its tests are checked one at a time: side by side they need about 18 GB,
+      # and even with swap the runner then loses contact with GitHub.
+      - run: cargo clippy --workspace --exclude estream --all-targets -- -D warnings
+      - run: cargo clippy -p estream --all-targets -j 1 -- -D warnings
       # The browser test launches the helper binary, which `cargo test` doesn't build.
       - run: cargo build -p estream-browser
       - run: cargo test --workspace --no-fail-fast
