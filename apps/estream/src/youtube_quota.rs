@@ -179,6 +179,7 @@ pub fn summary(own: bool) -> String {
     };
     match today() {
         0 => String::new(),
+        1 => format!("YouTube API use today from this PC: 1 unit ({limit})."),
         units => format!(
             "YouTube API use today from this PC: about {} units ({limit}).",
             thousands(units)

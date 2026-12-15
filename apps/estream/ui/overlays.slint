@@ -16,6 +16,9 @@ export component Modal inherits Rectangle {
     /// Shown as a panel at the right edge, without a scrim: the studio stays visible and
     /// usable beside it.
     in property <bool> docked: false;
+    /// The dialog lays out its own fixed header and footer around one `ModalBody`, which is
+    /// the only part that scrolls; the card itself never does, so buttons stay on screen.
+    in property <bool> fixed-frame: false;
     out property <length> inner-width: card.width;
     callback dismiss();
 
@@ -42,11 +45,11 @@ export component Modal inherits Rectangle {
         scroller := Flickable {
             // Wheel only: dragging stays with sliders and fields inside the card.
             interactive: false;
-            content-height: root.as-page ? self.height : max(self.height, content.preferred-height);
+            content-height: root.as-page || root.fixed-frame ? self.height : max(self.height, content.preferred-height);
             content := VerticalLayout {
                 width: scroller.width;
                 height: scroller.content-height;
-                alignment: start;
+                alignment: root.fixed-frame ? stretch : start;
                 @children
             }
         }
@@ -62,6 +65,38 @@ export component Modal inherits Rectangle {
     }
     /// The height a card can use: the window less margins (and less `card-top`).
     property <length> room: root.card-top >= 0 ? root.height - root.card-top - 20px : root.docked ? root.height - 24px : root.height - 40px;
+}
+
+// The one scrolling part of a `fixed-frame` dialog: as tall as its content, and shorter (down to
+// `min-height`) when the window is, the header and buttons around it staying in place.
+export component ModalBody inherits Rectangle {
+    in property <length> spacing: 12px;
+    in property <length> gutter: 0px;
+    vertical-stretch: 1;
+    min-height: 80px;
+    preferred-height: body.preferred-height;
+    body-scroll := Flickable {
+        width: 100%;
+        height: 100%;
+        // Wheel only: dragging stays with the sliders and fields inside.
+        interactive: false;
+        content-height: max(self.height, body.preferred-height);
+        body := VerticalLayout {
+            width: body-scroll.width - root.gutter;
+            spacing: root.spacing;
+            alignment: start;
+            @children
+        }
+    }
+    // Shows that the body scrolls, and how far.
+    if body-scroll.content-height > body-scroll.height + 1px: Rectangle {
+        x: parent.width - 4px;
+        width: 4px;
+        border-radius: 2px;
+        background: Theme.text-faint.with-alpha(0.6);
+        height: max(16px, body-scroll.height * body-scroll.height / body-scroll.content-height);
+        y: -body-scroll.content-y * (body-scroll.height - self.height) / max(1px, body-scroll.content-height - body-scroll.height);
+    }
 }
 
 export component CommandPalette inherits Modal {
@@ -192,6 +227,7 @@ export component AddSourceDialog inherits Modal {
     callback pick(string);
 
     card-width: 560px;
+    fixed-frame: true;
 
     FocusScope {
         height: 0px;
@@ -222,10 +258,8 @@ export component AddSourceDialog inherits Modal {
         color: Theme.text-muted;
         font-size: Theme.font-s;
     }
-    // Scrolls once the list is taller than the window allows.
-    Flickable {
-        height: min(list.preferred-height, root.height - 140px);
-        content-height: list.preferred-height;
+    // The only part that scrolls, once the list is taller than the window allows.
+    ModalBody {
         list := VerticalLayout {
             padding: 12px;
             spacing: 4px;
@@ -350,6 +384,7 @@ export component SetupWizard inherits Modal {
     callback use-template();
 
     card-width: 640px;
+    fixed-frame: true;
     dismissable: false;
 
     VerticalLayout {
@@ -367,124 +402,127 @@ export component SetupWizard inherits Modal {
         }
 
         // Purpose cards: Basic setup across the first row, the others two per row.
-        PurposeCard {
-            index: 0;
-            purposes: root.purposes;
-            purpose <=> root.purpose;
-            picked(i) => { root.purpose-changed(i); }
-            chosen => { root.create(); }
-        }
-        for row in [1, 3]: HorizontalLayout {
-            spacing: 10px;
-            for k in [0, 1]: PurposeCard {
-                index: row + k;
-                // Equal halves whatever the text length.
-                horizontal-stretch: 1;
-                min-width: 0px;
-                preferred-width: 0px;
+        ModalBody {
+            spacing: 16px;
+            PurposeCard {
+                index: 0;
                 purposes: root.purposes;
                 purpose <=> root.purpose;
                 picked(i) => { root.purpose-changed(i); }
                 chosen => { root.create(); }
             }
-        }
-        HorizontalLayout {
-            alignment: start;
-            spacing: 4px;
-            Button {
-                text: "Start from a stream template";
-                kind: "ghost";
-                has-icon: true;
-                icon: Icons.sparkles;
-                clicked => { root.use-template(); }
+            for row in [1, 3]: HorizontalLayout {
+                spacing: 10px;
+                for k in [0, 1]: PurposeCard {
+                    index: row + k;
+                    // Equal halves whatever the text length.
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    preferred-width: 0px;
+                    purposes: root.purposes;
+                    purpose <=> root.purpose;
+                    picked(i) => { root.purpose-changed(i); }
+                    chosen => { root.create(); }
+                }
             }
-            Button {
-                text: "Coming from OBS? Import your scenes and settings";
-                kind: "ghost";
-                has-icon: true;
-                icon: Icons.folder-open;
-                clicked => { root.import-obs(); }
+            HorizontalLayout {
+                alignment: start;
+                spacing: 4px;
+                Button {
+                    text: "Start from a stream template";
+                    kind: "ghost";
+                    has-icon: true;
+                    icon: Icons.sparkles;
+                    clicked => { root.use-template(); }
+                }
+                Button {
+                    text: "Coming from OBS? Import your scenes and settings";
+                    kind: "ghost";
+                    has-icon: true;
+                    icon: Icons.folder-open;
+                    clicked => { root.import-obs(); }
+                }
             }
-        }
 
-        // What will be set up.
-        Rectangle {
-            height: found.preferred-height;
-            border-radius: Theme.radius-m;
-            background: Theme.surface-2;
-            found := VerticalLayout {
-                padding: 12px;
-                padding-left: 14px;
-                spacing: 5px;
-                Text { text: "WE'LL SET UP"; color: Theme.text-faint; font-size: Theme.font-xs; font-weight: 700; }
-                for line in root.summary: Rectangle {
-                    property <bool> optional: line.key != "";
-                    height: 20px * Theme.grow;
-                    if optional: TouchArea {
-                        accessible-role: checkbox;
-                        accessible-label: line.text;
-                        accessible-checked: line.on;
+            // What will be set up.
+            Rectangle {
+                height: found.preferred-height;
+                border-radius: Theme.radius-m;
+                background: Theme.surface-2;
+                found := VerticalLayout {
+                    padding: 12px;
+                    padding-left: 14px;
+                    spacing: 5px;
+                    Text { text: "WE'LL SET UP"; color: Theme.text-faint; font-size: Theme.font-xs; font-weight: 700; }
+                    for line in root.summary: Rectangle {
+                        property <bool> optional: line.key != "";
+                        height: 20px * Theme.grow;
+                        if optional: TouchArea {
+                            accessible-role: checkbox;
+                            accessible-label: line.text;
+                            accessible-checked: line.on;
+                            mouse-cursor: MouseCursor.pointer;
+                            clicked => { root.toggled(line.key); }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            VerticalLayout {
+                                alignment: center;
+                                if !optional: Rectangle {
+                                    width: 15px;
+                                    height: 15px;
+                                    Icon { source: Icons.check; size: 13px; tint: Theme.ok; }
+                                }
+                                if optional: Rectangle {
+                                    width: 15px;
+                                    height: 15px;
+                                    border-radius: 4px;
+                                    border-width: line.on ? 0px : 1px;
+                                    border-color: Theme.text-faint;
+                                    background: line.on ? Theme.accent : transparent;
+                                    if line.on: Icon { source: Icons.check; size: 11px; tint: Theme.on-accent; }
+                                }
+                            }
+                            Text {
+                                text: line.text;
+                                color: line.on ? Theme.text : Theme.text-faint;
+                                font-size: Theme.font-s;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if root.custom: VerticalLayout {
+                spacing: 4px;
+                Text { text: "Resolution"; color: Theme.text-muted; font-size: Theme.font-s; }
+                for preset[i] in root.presets: Rectangle {
+                    height: 36px * Theme.grow;
+                    border-radius: Theme.radius-s;
+                    border-width: 1px;
+                    border-color: i == root.current ? Theme.accent : Theme.border;
+                    background: i == root.current ? Theme.accent-soft : preset-ta.has-hover ? Theme.hover : transparent;
+                    accessible-role: radio-button;
+                    accessible-label: preset.label;
+                    accessible-checked: i == root.current;
+                    preset-ta := TouchArea {
                         mouse-cursor: MouseCursor.pointer;
-                        clicked => { root.toggled(line.key); }
+                        clicked => { root.current = i; }
                     }
                     HorizontalLayout {
-                        spacing: 8px;
-                        VerticalLayout {
-                            alignment: center;
-                            if !optional: Rectangle {
-                                width: 15px;
-                                height: 15px;
-                                Icon { source: Icons.check; size: 13px; tint: Theme.ok; }
-                            }
-                            if optional: Rectangle {
-                                width: 15px;
-                                height: 15px;
-                                border-radius: 4px;
-                                border-width: line.on ? 0px : 1px;
-                                border-color: Theme.text-faint;
-                                background: line.on ? Theme.accent : transparent;
-                                if line.on: Icon { source: Icons.check; size: 11px; tint: Theme.on-accent; }
-                            }
-                        }
-                        Text {
-                            text: line.text;
-                            color: line.on ? Theme.text : Theme.text-faint;
-                            font-size: Theme.font-s;
-                            vertical-alignment: center;
-                            overflow: elide;
-                            horizontal-stretch: 1;
-                        }
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        spacing: 10px;
+                        Text { text: preset.label; color: Theme.text; font-size: Theme.font-s; font-weight: 600; vertical-alignment: center; }
+                        Text { text: preset.detail; color: Theme.text-muted; font-size: Theme.font-xs; vertical-alignment: center; horizontal-stretch: 1; horizontal-alignment: right; }
                     }
                 }
             }
-        }
 
-        if root.custom: VerticalLayout {
-            spacing: 4px;
-            Text { text: "Resolution"; color: Theme.text-muted; font-size: Theme.font-s; }
-            for preset[i] in root.presets: Rectangle {
-                height: 36px * Theme.grow;
-                border-radius: Theme.radius-s;
-                border-width: 1px;
-                border-color: i == root.current ? Theme.accent : Theme.border;
-                background: i == root.current ? Theme.accent-soft : preset-ta.has-hover ? Theme.hover : transparent;
-                accessible-role: radio-button;
-                accessible-label: preset.label;
-                accessible-checked: i == root.current;
-                preset-ta := TouchArea {
-                    mouse-cursor: MouseCursor.pointer;
-                    clicked => { root.current = i; }
-                }
-                HorizontalLayout {
-                    padding-left: 12px;
-                    padding-right: 12px;
-                    spacing: 10px;
-                    Text { text: preset.label; color: Theme.text; font-size: Theme.font-s; font-weight: 600; vertical-alignment: center; }
-                    Text { text: preset.detail; color: Theme.text-muted; font-size: Theme.font-xs; vertical-alignment: center; horizontal-stretch: 1; horizontal-alignment: right; }
-                }
-            }
         }
-
         HorizontalLayout {
             spacing: 8px;
             Button {
@@ -515,6 +553,7 @@ export component SetupDialog inherits Modal {
     callback cancel();
 
     card-width: 420px;
+    fixed-frame: true;
     dismiss => { root.cancel(); }
     // Focus after the setup menu has closed (closing it gives focus back to the window).
     Timer {
@@ -534,24 +573,27 @@ export component SetupDialog inherits Modal {
             font-size: Theme.font-l;
             font-weight: 700;
         }
-        Text {
-            text: root.mode == "new"
-                ? "A setup holds its own scenes, sources and audio. Give it a name, then pick what it's for."
-                : root.mode == "rename" ? "The new name for “" + root.current-name + "”."
-                : "Its scenes and sources go to the " + Platform.trash + ". Your recordings and clips are kept.";
-            color: Theme.text-muted;
-            font-size: Theme.font-m;
-            wrap: word-wrap;
+        ModalBody {
+            spacing: 12px;
+            Text {
+                text: root.mode == "new"
+                    ? "A setup holds its own scenes, sources and audio. Give it a name, then pick what it's for."
+                    : root.mode == "rename" ? "The new name for “" + root.current-name + "”."
+                    : "Its scenes and sources go to the " + Platform.trash + ". Your recordings and clips are kept.";
+                color: Theme.text-muted;
+                font-size: Theme.font-m;
+                wrap: word-wrap;
+            }
+            field := TextField {
+                visible: root.mode != "delete";
+                height: self.visible ? 28px : 0px;
+                text <=> root.name;
+                placeholder: "For example: Valorant, Just chatting";
+                label: "Setup name";
+                accepted(t) => { root.confirm(t); }
+            }
+            if root.error != "": Text { text: root.error; color: Theme.live; font-size: Theme.font-s; wrap: word-wrap; }
         }
-        field := TextField {
-            visible: root.mode != "delete";
-            height: self.visible ? 28px : 0px;
-            text <=> root.name;
-            placeholder: "For example: Valorant, Just chatting";
-            label: "Setup name";
-            accepted(t) => { root.confirm(t); }
-        }
-        if root.error != "": Text { text: root.error; color: Theme.live; font-size: Theme.font-s; wrap: word-wrap; }
         HorizontalLayout {
             alignment: end;
             spacing: 8px;
@@ -573,6 +615,7 @@ export component ObsImportDialog inherits Modal {
     callback act(string, int);
 
     card-width: 520px;
+    fixed-frame: true;
     // Wrapped text needs a set width to report its height (else the card cuts off the buttons).
     property <length> text-width: root.inner-width - 44px;
     dismiss => { root.act("close", 0); }
@@ -589,78 +632,81 @@ export component ObsImportDialog inherits Modal {
         }
         if root.form.stage != "report": VerticalLayout {
             spacing: 12px;
-            Text {
-                text: "Your OBS scenes come over as a new setup. Nothing you already have in Clutch is changed.";
-                color: Theme.text-muted;
-                font-size: Theme.font-m;
-                wrap: word-wrap;
-                width: root.text-width;
-            }
-            Text {
-                text: root.form.found;
-                color: Theme.text-faint;
-                font-size: Theme.font-s;
-                wrap: word-wrap;
-                width: root.text-width;
-            }
-            HorizontalLayout {
-                spacing: 8px;
-                VerticalLayout {
-                    spacing: 4px;
-                    horizontal-stretch: 1;
-                    Text { text: "Scene collection"; color: Theme.text; font-size: Theme.font-m; }
-                    Select {
-                        label: "Scene collection";
-                        options: root.form.collections;
-                        current-index: root.form.collection;
-                        selected(i) => { root.act("collection", i); }
-                    }
-                }
-                VerticalLayout {
-                    alignment: end;
-                    Button {
-                        text: "Choose file…";
-                        tooltip: "An exported scene collection (.json)";
-                        clicked => { root.act("file", 0); }
-                    }
-                }
-            }
-            VerticalLayout {
-                spacing: 4px;
-                Text { text: "Settings"; color: Theme.text; font-size: Theme.font-m; }
-                Select {
-                    label: "Settings";
-                    options: root.form.profiles;
-                    current-index: root.form.profile;
-                    selected(i) => { root.act("profile", i); }
+            ModalBody {
+                spacing: 12px;
+                Text {
+                    text: "Your OBS scenes come over as a new setup. Nothing you already have in Clutch is changed.";
+                    color: Theme.text-muted;
+                    font-size: Theme.font-m;
+                    wrap: word-wrap;
+                    width: root.text-width;
                 }
                 Text {
-                    text: "A profile's canvas size, recording folder and format, encoder and stream service. Recording and stream settings apply to all your setups.";
+                    text: root.form.found;
                     color: Theme.text-faint;
                     font-size: Theme.font-s;
                     wrap: word-wrap;
                     width: root.text-width;
                 }
-            }
-            if root.form.profile > 0 && root.form.has-key: HorizontalLayout {
-                spacing: 10px;
-                VerticalLayout {
-                    alignment: center;
-                    Toggle {
-                        checked: root.form.key;
-                        toggled(v) => { root.act("key", v ? 1 : 0); }
+                HorizontalLayout {
+                    spacing: 8px;
+                    VerticalLayout {
+                        spacing: 4px;
+                        horizontal-stretch: 1;
+                        Text { text: "Scene collection"; color: Theme.text; font-size: Theme.font-m; }
+                        Select {
+                            label: "Scene collection";
+                            options: root.form.collections;
+                            current-index: root.form.collection;
+                            selected(i) => { root.act("collection", i); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: end;
+                        Button {
+                            text: "Choose file…";
+                            tooltip: "An exported scene collection (.json)";
+                            clicked => { root.act("file", 0); }
+                        }
                     }
                 }
                 VerticalLayout {
-                    alignment: center;
-                    spacing: 2px;
-                    Text { text: "Import my stream key"; color: Theme.text; font-size: Theme.font-m; }
+                    spacing: 4px;
+                    Text { text: "Settings"; color: Theme.text; font-size: Theme.font-m; }
+                    Select {
+                        label: "Settings";
+                        options: root.form.profiles;
+                        current-index: root.form.profile;
+                        selected(i) => { root.act("profile", i); }
+                    }
                     Text {
-                        text: "Saved encrypted, like a key you type in. Off: Clutch asks for it when you first go live.";
+                        text: "A profile's canvas size, recording folder and format, encoder and stream service. Recording and stream settings apply to all your setups.";
                         color: Theme.text-faint;
                         font-size: Theme.font-s;
                         wrap: word-wrap;
-                        width: root.text-width - 60px;
+                        width: root.text-width;
+                    }
+                }
+                if root.form.profile > 0 && root.form.has-key: HorizontalLayout {
+                    spacing: 10px;
+                    VerticalLayout {
+                        alignment: center;
+                        Toggle {
+                            checked: root.form.key;
+                            toggled(v) => { root.act("key", v ? 1 : 0); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 2px;
+                        Text { text: "Import my stream key"; color: Theme.text; font-size: Theme.font-m; }
+                        Text {
+                            text: "Saved encrypted, like a key you type in. Off: Clutch asks for it when you first go live.";
+                            color: Theme.text-faint;
+                            font-size: Theme.font-s;
+                            wrap: word-wrap;
+                            width: root.text-width - 60px;
+                        }
                     }
                 }
             }
@@ -685,35 +731,38 @@ export component ObsImportDialog inherits Modal {
         }
         if root.form.stage == "report": VerticalLayout {
             spacing: 10px;
-            for line in root.form.imported: Text {
-                text: "✓  " + line;
-                color: Theme.text;
-                font-size: Theme.font-m;
-                wrap: word-wrap;
-                width: root.text-width;
-            }
-            if root.form.changed.length > 0: SectionTitle { text: "CHANGED ON THE WAY"; }
-            for line in root.form.changed: Text {
-                text: "•  " + line;
-                color: Theme.text-muted;
-                font-size: Theme.font-s;
-                wrap: word-wrap;
-                width: root.text-width;
-            }
-            if root.form.skipped.length > 0: SectionTitle { text: "NOT IMPORTED"; }
-            if root.form.skipped.length > 0: Text {
-                text: "Sources that couldn't come over keep their place in your scenes as placeholders. Replace or delete them.";
-                color: Theme.text-faint;
-                font-size: Theme.font-s;
-                wrap: word-wrap;
-                width: root.text-width;
-            }
-            for line in root.form.skipped: Text {
-                text: "•  " + line;
-                color: Theme.text-muted;
-                font-size: Theme.font-s;
-                wrap: word-wrap;
-                width: root.text-width;
+            ModalBody {
+                spacing: 10px;
+                for line in root.form.imported: Text {
+                    text: "✓  " + line;
+                    color: Theme.text;
+                    font-size: Theme.font-m;
+                    wrap: word-wrap;
+                    width: root.text-width;
+                }
+                if root.form.changed.length > 0: SectionTitle { text: "CHANGED ON THE WAY"; }
+                for line in root.form.changed: Text {
+                    text: "•  " + line;
+                    color: Theme.text-muted;
+                    font-size: Theme.font-s;
+                    wrap: word-wrap;
+                    width: root.text-width;
+                }
+                if root.form.skipped.length > 0: SectionTitle { text: "NOT IMPORTED"; }
+                if root.form.skipped.length > 0: Text {
+                    text: "Sources that couldn't come over keep their place in your scenes as placeholders. Replace or delete them.";
+                    color: Theme.text-faint;
+                    font-size: Theme.font-s;
+                    wrap: word-wrap;
+                    width: root.text-width;
+                }
+                for line in root.form.skipped: Text {
+                    text: "•  " + line;
+                    color: Theme.text-muted;
+                    font-size: Theme.font-s;
+                    wrap: word-wrap;
+                    width: root.text-width;
+                }
             }
             HorizontalLayout {
                 alignment: end;
@@ -728,30 +777,34 @@ export component RecoveryPrompt inherits Modal {
     callback discard();
 
     card-width: 460px;
+    fixed-frame: true;
     dismissable: false;
     VerticalLayout {
         padding: 24px;
         spacing: 14px;
-        HorizontalLayout {
-            spacing: 12px;
-            VerticalLayout {
-                alignment: start;
-                Rectangle {
-                    width: 36px;
-                    height: 36px;
-                    border-radius: 18px;
-                    background: Theme.warn.with-alpha(0.16);
-                    Icon { source: Icons.triangle-alert; size: 18px; tint: Theme.warn; }
+        ModalBody {
+            spacing: 14px;
+            HorizontalLayout {
+                spacing: 12px;
+                VerticalLayout {
+                    alignment: start;
+                    Rectangle {
+                        width: 36px;
+                        height: 36px;
+                        border-radius: 18px;
+                        background: Theme.warn.with-alpha(0.16);
+                        Icon { source: Icons.triangle-alert; size: 18px; tint: Theme.warn; }
+                    }
                 }
-            }
-            VerticalLayout {
-                spacing: 6px;
-                Text { text: "Restore unsaved changes?"; color: Theme.text; font-size: Theme.font-l; font-weight: 700; }
-                Text {
-                    text: "Clutch didn't shut down cleanly last time. Your most recent autosave can be restored.";
-                    color: Theme.text-muted;
-                    font-size: Theme.font-m;
-                    wrap: word-wrap;
+                VerticalLayout {
+                    spacing: 6px;
+                    Text { text: "Restore unsaved changes?"; color: Theme.text; font-size: Theme.font-l; font-weight: 700; }
+                    Text {
+                        text: "Clutch didn't shut down cleanly last time. Your most recent autosave can be restored.";
+                        color: Theme.text-muted;
+                        font-size: Theme.font-m;
+                        wrap: word-wrap;
+                    }
                 }
             }
         }
@@ -772,30 +825,34 @@ export component GameAudioPrompt inherits Modal {
     callback answer(bool /* capture */, bool /* remember */);
 
     card-width: 460px;
+    fixed-frame: true;
     dismissable: false;
     VerticalLayout {
         padding: 24px;
         spacing: 14px;
-        HorizontalLayout {
-            spacing: 12px;
-            VerticalLayout {
-                alignment: start;
-                Rectangle {
-                    width: 36px;
-                    height: 36px;
-                    border-radius: 18px;
-                    background: Theme.accent-soft;
-                    Icon { source: Icons.gamepad; size: 18px; tint: Theme.accent; }
+        ModalBody {
+            spacing: 14px;
+            HorizontalLayout {
+                spacing: 12px;
+                VerticalLayout {
+                    alignment: start;
+                    Rectangle {
+                        width: 36px;
+                        height: 36px;
+                        border-radius: 18px;
+                        background: Theme.accent-soft;
+                        Icon { source: Icons.gamepad; size: 18px; tint: Theme.accent; }
+                    }
                 }
-            }
-            VerticalLayout {
-                spacing: 6px;
-                Text { text: "Capture the game's sound too?"; color: Theme.text; font-size: Theme.font-l; font-weight: 700; }
-                Text {
-                    text: root.heard-by + " already plays the game's sound. Capture it here as well to give the game its own fader; it's still heard only once.";
-                    color: Theme.text-muted;
-                    font-size: Theme.font-m;
-                    wrap: word-wrap;
+                VerticalLayout {
+                    spacing: 6px;
+                    Text { text: "Capture the game's sound too?"; color: Theme.text; font-size: Theme.font-l; font-weight: 700; }
+                    Text {
+                        text: root.heard-by + " already plays the game's sound. Capture it here as well to give the game its own fader; it's still heard only once.";
+                        color: Theme.text-muted;
+                        font-size: Theme.font-m;
+                        wrap: word-wrap;
+                    }
                 }
             }
         }
@@ -2728,6 +2785,7 @@ export component ShareDialog inherits Modal {
     callback post-discord(int, string);
 
     card-width: 520px;
+    fixed-frame: true;
     VerticalLayout {
         padding: 22px;
         spacing: 12px;
@@ -2735,59 +2793,62 @@ export component ShareDialog inherits Modal {
             Text { text: "Share your stream"; color: Theme.text; font-size: Theme.font-l; font-weight: 700; horizontal-stretch: 1; vertical-alignment: center; }
             Button { text: "Done"; kind: "ghost"; clicked => { root.dismiss(); } }
         }
-        for l[i] in root.form.links: HorizontalLayout {
-            spacing: 8px;
-            VerticalLayout {
-                alignment: center;
-                horizontal-stretch: 1;
-                Text { text: l.label; color: Theme.text-muted; font-size: Theme.font-xs; }
-                Text { text: l.url; color: Theme.text; font-size: Theme.font-m; overflow: elide; }
+        ModalBody {
+            spacing: 12px;
+            for l[i] in root.form.links: HorizontalLayout {
+                spacing: 8px;
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    Text { text: l.label; color: Theme.text-muted; font-size: Theme.font-xs; }
+                    Text { text: l.url; color: Theme.text; font-size: Theme.font-m; overflow: elide; }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Button { text: "Copy"; kind: "ghost"; has-icon: true; icon: Icons.copy; tooltip: "Copy " + l.url; clicked => { root.copy-link(i); } }
+                }
             }
-            VerticalLayout {
-                alignment: center;
-                Button { text: "Copy"; kind: "ghost"; has-icon: true; icon: Icons.copy; tooltip: "Copy " + l.url; clicked => { root.copy-link(i); } }
+            for n in root.form.notes: Text {
+                text: n;
+                color: Theme.text-faint;
+                font-size: Theme.font-s;
+                wrap: word-wrap;
             }
-        }
-        for n in root.form.notes: Text {
-            text: n;
-            color: Theme.text-faint;
-            font-size: Theme.font-s;
-            wrap: word-wrap;
-        }
-        Text { text: "Message"; color: Theme.text; font-size: Theme.font-m; font-weight: 700; }
-        TextArea {
-            label: "Message";
-            text <=> root.message;
-        }
-        HorizontalLayout {
-            spacing: 8px;
-            alignment: start;
-            Button { text: "Copy message"; kind: "primary"; has-icon: true; icon: Icons.copy; clicked => { root.copy-message(root.message); } }
-        }
-        Text { text: "Post on"; color: Theme.text-muted; font-size: Theme.font-s; }
-        HorizontalLayout {
-            spacing: 8px;
-            alignment: start;
-            Button { text: "X"; kind: "ghost"; tooltip: "Opens X with the message filled in"; clicked => { root.open-site("x", root.message); } }
-            Button { text: "Bluesky"; kind: "ghost"; tooltip: "Opens Bluesky with the message filled in"; clicked => { root.open-site("bluesky", root.message); } }
-            Button { text: "Reddit"; kind: "ghost"; tooltip: "Opens Reddit with your link and title filled in"; clicked => { root.open-site("reddit", root.message); } }
-            Button { text: "WhatsApp"; kind: "ghost"; tooltip: "Opens WhatsApp with the message filled in"; clicked => { root.open-site("whatsapp", root.message); } }
-        }
-        if root.form.webhooks.length > 0: HorizontalLayout {
-            spacing: 8px;
-            alignment: start;
-            for w[i] in root.form.webhooks: Button {
-                text: root.form.webhooks.length == 1 ? "Post to Discord" : "Post to " + w;
-                kind: "ghost";
-                tooltip: "Post the message to " + w + " on Discord";
-                clicked => { root.post-discord(i, root.message); }
+            Text { text: "Message"; color: Theme.text; font-size: Theme.font-m; font-weight: 700; }
+            TextArea {
+                label: "Message";
+                text <=> root.message;
             }
-        }
-        if root.form.webhooks.length == 0: Text {
-            text: "Add a Discord channel in Settings → Stream → Sharing to post there, or have Clutch post when you go live.";
-            color: Theme.text-faint;
-            font-size: Theme.font-xs;
-            wrap: word-wrap;
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                Button { text: "Copy message"; kind: "primary"; has-icon: true; icon: Icons.copy; clicked => { root.copy-message(root.message); } }
+            }
+            Text { text: "Post on"; color: Theme.text-muted; font-size: Theme.font-s; }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                Button { text: "X"; kind: "ghost"; tooltip: "Opens X with the message filled in"; clicked => { root.open-site("x", root.message); } }
+                Button { text: "Bluesky"; kind: "ghost"; tooltip: "Opens Bluesky with the message filled in"; clicked => { root.open-site("bluesky", root.message); } }
+                Button { text: "Reddit"; kind: "ghost"; tooltip: "Opens Reddit with your link and title filled in"; clicked => { root.open-site("reddit", root.message); } }
+                Button { text: "WhatsApp"; kind: "ghost"; tooltip: "Opens WhatsApp with the message filled in"; clicked => { root.open-site("whatsapp", root.message); } }
+            }
+            if root.form.webhooks.length > 0: HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                for w[i] in root.form.webhooks: Button {
+                    text: root.form.webhooks.length == 1 ? "Post to Discord" : "Post to " + w;
+                    kind: "ghost";
+                    tooltip: "Post the message to " + w + " on Discord";
+                    clicked => { root.post-discord(i, root.message); }
+                }
+            }
+            if root.form.webhooks.length == 0: Text {
+                text: "Add a Discord channel in Settings → Stream → Sharing to post there, or have Clutch post when you go live.";
+                color: Theme.text-faint;
+                font-size: Theme.font-xs;
+                wrap: word-wrap;
+            }
         }
     }
 }
@@ -2815,120 +2876,124 @@ export component CanvasSettingsDialog inherits Modal {
     property <bool> resized: root.form.width != root.form.old-width || root.form.height != root.form.old-height;
 
     card-width: 460px;
+    fixed-frame: true;
     dismiss => { root.cancel(); }
     VerticalLayout {
         padding: 22px;
         spacing: 12px;
         Text { text: "Canvas settings"; color: Theme.text; font-size: Theme.font-l; font-weight: 700; }
-        TextField {
-            label: "Name";
-            text: root.form.name;
-            edited(t) => { root.form.name = t; }
-            accepted => { root.apply(); }
-        }
-        HorizontalLayout {
-            spacing: 8px;
-            Text { text: "Size"; width: 84px; color: Theme.text-muted; font-size: Theme.font-m; vertical-alignment: center; }
-            Select {
-                horizontal-stretch: 1;
-                label: "Size";
-                enabled: !root.form.locked;
-                options: root.size-labels;
-                current-index: root.size-index;
-                selected(i) => {
-                    if (i < root.sizes.length) {
-                        root.form.width = root.sizes[i].width;
-                        root.form.height = root.sizes[i].height;
-                        root.size-changed();
+        ModalBody {
+            spacing: 12px;
+            TextField {
+                label: "Name";
+                text: root.form.name;
+                edited(t) => { root.form.name = t; }
+                accepted => { root.apply(); }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: "Size"; width: 84px; color: Theme.text-muted; font-size: Theme.font-m; vertical-alignment: center; }
+                Select {
+                    horizontal-stretch: 1;
+                    label: "Size";
+                    enabled: !root.form.locked;
+                    options: root.size-labels;
+                    current-index: root.size-index;
+                    selected(i) => {
+                        if (i < root.sizes.length) {
+                            root.form.width = root.sizes[i].width;
+                            root.form.height = root.sizes[i].height;
+                            root.size-changed();
+                        }
                     }
                 }
             }
-        }
-        HorizontalLayout {
-            spacing: 8px;
-            Rectangle { width: 84px; }
-            NumberField {
-                label: "W";
-                value: root.form.width;
-                minimum: 128;
-                maximum: 4096;
-                step: 2;
-                suffix: " px";
-                enabled: !root.form.locked;
-                changed(v) => { root.form.width = round(v / 2) * 2; root.size-changed(); }
+            HorizontalLayout {
+                spacing: 8px;
+                Rectangle { width: 84px; }
+                NumberField {
+                    label: "W";
+                    value: root.form.width;
+                    minimum: 128;
+                    maximum: 4096;
+                    step: 2;
+                    suffix: " px";
+                    enabled: !root.form.locked;
+                    changed(v) => { root.form.width = round(v / 2) * 2; root.size-changed(); }
+                }
+                Text { text: "×"; color: Theme.text-muted; vertical-alignment: center; }
+                NumberField {
+                    label: "H";
+                    value: root.form.height;
+                    minimum: 128;
+                    maximum: 4096;
+                    step: 2;
+                    suffix: " px";
+                    enabled: !root.form.locked;
+                    changed(v) => { root.form.height = round(v / 2) * 2; root.size-changed(); }
+                }
             }
-            Text { text: "×"; color: Theme.text-muted; vertical-alignment: center; }
-            NumberField {
-                label: "H";
-                value: root.form.height;
-                minimum: 128;
-                maximum: 4096;
-                step: 2;
-                suffix: " px";
-                enabled: !root.form.locked;
-                changed(v) => { root.form.height = round(v / 2) * 2; root.size-changed(); }
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: "Frame rate"; width: 84px; color: Theme.text-muted; font-size: Theme.font-m; vertical-alignment: center; }
+                Select {
+                    horizontal-stretch: 1;
+                    label: "Frame rate";
+                    enabled: !root.form.locked;
+                    options: root.rates;
+                    current-index: root.form.fps-index;
+                    selected(i) => { root.form.fps-index = i; }
+                }
             }
-        }
-        HorizontalLayout {
-            spacing: 8px;
-            Text { text: "Frame rate"; width: 84px; color: Theme.text-muted; font-size: Theme.font-m; vertical-alignment: center; }
-            Select {
-                horizontal-stretch: 1;
-                label: "Frame rate";
-                enabled: !root.form.locked;
-                options: root.rates;
-                current-index: root.form.fps-index;
-                selected(i) => { root.form.fps-index = i; }
+            if root.form.locked: Text {
+                text: "Stop the stream, recording, replay buffer and virtual camera on this canvas to change its size or frame rate.";
+                color: Theme.warn;
+                font-size: Theme.font-s;
+                wrap: word-wrap;
             }
-        }
-        if root.form.locked: Text {
-            text: "Stop the stream, recording, replay buffer and virtual camera on this canvas to change its size or frame rate.";
-            color: Theme.warn;
-            font-size: Theme.font-s;
-            wrap: word-wrap;
-        }
-        if root.resized: Toggle {
-            label: "Scale items to the new size";
-            checked: root.form.scale-items;
-            toggled(v) => { root.form.scale-items = v; }
-        }
-        HorizontalLayout {
-            spacing: 8px;
-            Text { text: "Background"; width: 84px; color: Theme.text-muted; font-size: Theme.font-m; vertical-alignment: center; }
-            Select {
-                horizontal-stretch: 1;
-                label: "Background";
-                options: ["Solid color", "Linear gradient", "Radial gradient"];
-                current-index: root.form.background-style;
-                selected(i) => { root.background-style(i); }
+            if root.resized: Toggle {
+                label: "Scale items to the new size";
+                checked: root.form.scale-items;
+                toggled(v) => { root.form.scale-items = v; }
             }
-        }
-        if root.form.background-style == 0: HorizontalLayout {
-            spacing: 8px;
-            Rectangle { width: 84px; }
-            ColorSwatch {
-                value: root.form.background;
-                target: "canvas-bg";
-                label: "Background color";
-                alpha: false;
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: "Background"; width: 84px; color: Theme.text-muted; font-size: Theme.font-m; vertical-alignment: center; }
+                Select {
+                    horizontal-stretch: 1;
+                    label: "Background";
+                    options: ["Solid color", "Linear gradient", "Radial gradient"];
+                    current-index: root.form.background-style;
+                    selected(i) => { root.background-style(i); }
+                }
             }
-            TextField {
-                label: "Background color";
-                text: root.form.background-hex;
-                placeholder: "#rrggbb";
-                accepted(t) => { root.background-text(t); }
-                edited(t) => { root.form.background-hex = t; }
+            if root.form.background-style == 0: HorizontalLayout {
+                spacing: 8px;
+                Rectangle { width: 84px; }
+                ColorSwatch {
+                    value: root.form.background;
+                    target: "canvas-bg";
+                    label: "Background color";
+                    alpha: false;
+                }
+                TextField {
+                    label: "Background color";
+                    text: root.form.background-hex;
+                    placeholder: "#rrggbb";
+                    accepted(t) => { root.background-text(t); }
+                    edited(t) => { root.form.background-hex = t; }
+                }
             }
-        }
-        if root.form.background-style != 0: HorizontalLayout {
-            spacing: 8px;
-            Rectangle { width: 84px; }
-            PropEditor {
-                horizontal-stretch: 1;
-                prop: root.form.background-gradient;
-                gradient(a, i, v) => { root.background-gradient(a, i, v); }
-                gradient-color(i, c) => { root.background-gradient-color(i, c); }
-                gradient-text(i, t) => { root.background-gradient-text(i, t); }
+            if root.form.background-style != 0: HorizontalLayout {
+                spacing: 8px;
+                Rectangle { width: 84px; }
+                PropEditor {
+                    horizontal-stretch: 1;
+                    prop: root.form.background-gradient;
+                    gradient(a, i, v) => { root.background-gradient(a, i, v); }
+                    gradient-color(i, c) => { root.background-gradient-color(i, c); }
+                    gradient-text(i, t) => { root.background-gradient-text(i, t); }
+                }
             }
         }
         HorizontalLayout {
@@ -2953,6 +3018,7 @@ export component ShaderDialog inherits Modal {
     changed code => { editor.text = root.code; }
 
     card-width: 720px;
+    fixed-frame: true;
     card-top: 60px;
 
     HorizontalLayout {
@@ -2966,28 +3032,32 @@ export component ShaderDialog inherits Modal {
         padding: 18px;
         padding-top: 4px;
         spacing: 10px;
-        Text {
-            text: root.help;
-            color: Theme.text-muted;
-            font-size: Theme.font-s;
-            wrap: word-wrap;
-        }
-        editor := TextArea {
-            height: 300px;
-            label: "Shader code";
-            text: root.code;
-        }
-        if root.error != "": Rectangle {
-            border-radius: Theme.radius-s;
-            background: Theme.live.with-alpha(0.12);
-            height: err.preferred-height + 16px;
-            err := Text {
-                x: 8px;
-                width: parent.width - 16px;
-                text: root.error;
-                color: Theme.live;
+        ModalBody {
+            spacing: 10px;
+            Text {
+                text: root.help;
+                color: Theme.text-muted;
                 font-size: Theme.font-s;
                 wrap: word-wrap;
+            }
+            editor := TextArea {
+                // Grows with the code; the dialog body scrolls, so every line can be reached.
+                base-height: 300px;
+                label: "Shader code";
+                text: root.code;
+            }
+            if root.error != "": Rectangle {
+                border-radius: Theme.radius-s;
+                background: Theme.live.with-alpha(0.12);
+                height: err.preferred-height + 16px;
+                err := Text {
+                    x: 8px;
+                    width: parent.width - 16px;
+                    text: root.error;
+                    color: Theme.live;
+                    font-size: Theme.font-s;
+                    wrap: word-wrap;
+                }
             }
         }
         HorizontalLayout {
@@ -3109,6 +3179,7 @@ export component TemplateDialog inherits Modal {
     callback act(string, int);
 
     card-width: 780px;
+    fixed-frame: true;
     card-top: 40px;
     property <length> text-width: root.inner-width - 48px;
     dismiss => { root.act("close", 0); }
@@ -3128,141 +3199,144 @@ export component TemplateDialog inherits Modal {
             wrap: word-wrap;
             width: root.text-width;
         }
-        HorizontalLayout {
-            spacing: 12px;
-            for card[i] in root.form.templates: VerticalLayout {
-                horizontal-stretch: 1;
-                min-width: 0px;
-                preferred-width: 0px;
-                spacing: 6px;
-                accessible-role: radio-button;
-                accessible-label: card.name;
-                accessible-checked: i == root.form.picked;
-                accessible-action-default => { root.act("pick", i); }
-                TemplatePreview {
-                    height: self.width * 9 / 16;
-                    card: card;
-                    on: i == root.form.picked;
-                    hovered: pick-ta.has-hover;
-                    pick-ta := TouchArea {
-                        mouse-cursor: MouseCursor.pointer;
-                        clicked => { root.act("pick", i); }
-                        double-clicked => { root.act("pick", i); root.act("apply", 0); }
+        ModalBody {
+            spacing: 14px;
+            HorizontalLayout {
+                spacing: 12px;
+                for card[i] in root.form.templates: VerticalLayout {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    preferred-width: 0px;
+                    spacing: 6px;
+                    accessible-role: radio-button;
+                    accessible-label: card.name;
+                    accessible-checked: i == root.form.picked;
+                    accessible-action-default => { root.act("pick", i); }
+                    TemplatePreview {
+                        height: self.width * 9 / 16;
+                        card: card;
+                        on: i == root.form.picked;
+                        hovered: pick-ta.has-hover;
+                        pick-ta := TouchArea {
+                            mouse-cursor: MouseCursor.pointer;
+                            clicked => { root.act("pick", i); }
+                            double-clicked => { root.act("pick", i); root.act("apply", 0); }
+                        }
+                    }
+                    Text { text: card.name; color: Theme.text; font-size: Theme.font-m; font-weight: 700; }
+                    // A set width, so the wrapped height is measured at the card's width.
+                    Text {
+                        text: card.description;
+                        color: Theme.text-muted;
+                        font-size: Theme.font-s;
+                        wrap: word-wrap;
+                        width: (root.text-width - 12px * (root.form.templates.length - 1)) / max(1, root.form.templates.length);
                     }
                 }
-                Text { text: card.name; color: Theme.text; font-size: Theme.font-m; font-weight: 700; }
-                // A set width, so the wrapped height is measured at the card's width.
+            }
+            HorizontalLayout {
+                spacing: 12px;
+                LabeledField {
+                    label: "Channel name";
+                    hint: "Your name as the scenes show it.";
+                    TextField {
+                        label: "Channel name";
+                        placeholder: "e.g. DestrageX";
+                        text <=> root.channel;
+                    }
+                }
+                LabeledField {
+                    label: "Stream topic";
+                    hint: "A short line under your name about today's stream. Leave it empty to show your stream title.";
+                    TextField {
+                        label: "Stream topic";
+                        placeholder: "e.g. Ranked grind to Diamond";
+                        text <=> root.topic;
+                    }
+                }
+            }
+            FoldPanel {
+                title: "More details (optional)";
+                note: root.details-open ? "" : "Game, color, logo and more";
+                folded: !root.details-open;
+                toggle-fold => { root.details-open = !root.details-open; }
                 Text {
-                    text: card.description;
-                    color: Theme.text-muted;
+                    text: "Fill these in now, or skip them: every one is a variable you can change any time on the Variables page (Automation → Variables).";
+                    color: Theme.text-faint;
                     font-size: Theme.font-s;
                     wrap: word-wrap;
-                    width: (root.text-width - 12px * (root.form.templates.length - 1)) / max(1, root.form.templates.length);
+                    width: root.text-width - 20px;
                 }
-            }
-        }
-        HorizontalLayout {
-            spacing: 12px;
-            LabeledField {
-                label: "Channel name";
-                hint: "Your name as the scenes show it.";
-                TextField {
-                    label: "Channel name";
-                    placeholder: "e.g. DestrageX";
-                    text <=> root.channel;
-                }
-            }
-            LabeledField {
-                label: "Stream topic";
-                hint: "A short line under your name about today's stream. Leave it empty to show your stream title.";
-                TextField {
-                    label: "Stream topic";
-                    placeholder: "e.g. Ranked grind to Diamond";
-                    text <=> root.topic;
-                }
-            }
-        }
-        FoldPanel {
-            title: "More details (optional)";
-            note: root.details-open ? "" : "Game, color, logo and more";
-            folded: !root.details-open;
-            toggle-fold => { root.details-open = !root.details-open; }
-            Text {
-                text: "Fill these in now, or skip them: every one is a variable you can change any time on the Variables page (Automation → Variables).";
-                color: Theme.text-faint;
-                font-size: Theme.font-s;
-                wrap: word-wrap;
-                width: root.text-width - 20px;
-            }
-            HorizontalLayout {
-                spacing: 12px;
-                LabeledField {
-                    label: "Game";
-                    hint: "Leave it empty to show your stream category.";
-                    TextField { label: "Game"; placeholder: "e.g. Apex Legends"; text <=> root.game; }
-                }
-                LabeledField {
-                    label: "Accent color";
-                    hint: "A color code for the highlights. Empty keeps the look's own.";
-                    TextField { label: "Accent color"; placeholder: "e.g. #8ec5ff"; text <=> root.accent; }
-                }
-            }
-            LabeledField {
-                label: "Logo";
-                hint: "A picture shown on Starting Soon, Be Right Back and Ending.";
                 HorizontalLayout {
-                    spacing: 8px;
-                    TextField { label: "Logo"; placeholder: "No file chosen"; text <=> root.logo; }
-                    Button { text: "Browse…"; clicked => { root.act("logo", 0); } }
+                    spacing: 12px;
+                    LabeledField {
+                        label: "Game";
+                        hint: "Leave it empty to show your stream category.";
+                        TextField { label: "Game"; placeholder: "e.g. Apex Legends"; text <=> root.game; }
+                    }
+                    LabeledField {
+                        label: "Accent color";
+                        hint: "A color code for the highlights. Empty keeps the look's own.";
+                        TextField { label: "Accent color"; placeholder: "e.g. #8ec5ff"; text <=> root.accent; }
+                    }
+                }
+                LabeledField {
+                    label: "Logo";
+                    hint: "A picture shown on Starting Soon, Be Right Back and Ending.";
+                    HorizontalLayout {
+                        spacing: 8px;
+                        TextField { label: "Logo"; placeholder: "No file chosen"; text <=> root.logo; }
+                        Button { text: "Browse…"; clicked => { root.act("logo", 0); } }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 12px;
+                    LabeledField {
+                        label: "Rotating lines";
+                        hint: "One per line; they take turns at the bottom of the scenes.";
+                        TextArea { label: "Rotating lines"; text <=> root.lines; }
+                    }
+                    LabeledField {
+                        label: "Socials";
+                        hint: "One per line, shown on the Ending scene.";
+                        TextArea { label: "Socials"; text <=> root.socials; }
+                    }
+                }
+                LabeledField {
+                    label: "Next stream";
+                    hint: "When you're back, shown on the Ending scene.";
+                    TextField { label: "Next stream"; placeholder: "e.g. Friday, 8 PM"; text <=> root.next-stream; }
+                }
+            }
+            if root.form.mode == "add": HorizontalLayout {
+                spacing: 10px;
+                Text { text: "Add to"; color: Theme.text-muted; font-size: Theme.font-s; vertical-alignment: center; }
+                Select {
+                    label: "Add to";
+                    options: root.form.canvases;
+                    current-index: root.form.canvas;
+                    selected(i) => { root.act("canvas", i); }
+                }
+            }
+            if root.form.mode == "wizard": HorizontalLayout {
+                spacing: 10px;
+                Text { text: "Canvas"; color: Theme.text-muted; font-size: Theme.font-s; vertical-alignment: center; }
+                Segmented {
+                    label: "Canvas";
+                    options: ["Horizontal 16:9", "Vertical 9:16", "Both, switching together"];
+                    current: root.form.layout;
+                    selected(i) => { root.act("layout", i); }
                 }
             }
             HorizontalLayout {
-                spacing: 12px;
-                LabeledField {
-                    label: "Rotating lines";
-                    hint: "One per line; they take turns at the bottom of the scenes.";
-                    TextArea { label: "Rotating lines"; text <=> root.lines; }
+                spacing: 10px;
+                Text { text: "Camera"; color: Theme.text-muted; font-size: Theme.font-s; vertical-alignment: center; }
+                Segmented {
+                    label: "Camera";
+                    options: ["With my camera", "No camera"];
+                    current: root.form.camera;
+                    selected(i) => { root.act("camera", i); }
                 }
-                LabeledField {
-                    label: "Socials";
-                    hint: "One per line, shown on the Ending scene.";
-                    TextArea { label: "Socials"; text <=> root.socials; }
-                }
-            }
-            LabeledField {
-                label: "Next stream";
-                hint: "When you're back, shown on the Ending scene.";
-                TextField { label: "Next stream"; placeholder: "e.g. Friday, 8 PM"; text <=> root.next-stream; }
-            }
-        }
-        if root.form.mode == "add": HorizontalLayout {
-            spacing: 10px;
-            Text { text: "Add to"; color: Theme.text-muted; font-size: Theme.font-s; vertical-alignment: center; }
-            Select {
-                label: "Add to";
-                options: root.form.canvases;
-                current-index: root.form.canvas;
-                selected(i) => { root.act("canvas", i); }
-            }
-        }
-        if root.form.mode == "wizard": HorizontalLayout {
-            spacing: 10px;
-            Text { text: "Canvas"; color: Theme.text-muted; font-size: Theme.font-s; vertical-alignment: center; }
-            Segmented {
-                label: "Canvas";
-                options: ["Horizontal 16:9", "Vertical 9:16", "Both, switching together"];
-                current: root.form.layout;
-                selected(i) => { root.act("layout", i); }
-            }
-        }
-        HorizontalLayout {
-            spacing: 10px;
-            Text { text: "Camera"; color: Theme.text-muted; font-size: Theme.font-s; vertical-alignment: center; }
-            Segmented {
-                label: "Camera";
-                options: ["With my camera", "No camera"];
-                current: root.form.camera;
-                selected(i) => { root.act("camera", i); }
             }
         }
         if root.form.error != "": Text { text: root.form.error; color: Theme.live; font-size: Theme.font-s; wrap: word-wrap; width: root.text-width; }

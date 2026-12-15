@@ -4,7 +4,7 @@ import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { StatsForm, StatTile, StatRow, AlertRow } from "types.slint";
 import { Button, Icon, SectionTitle } from "widgets.slint";
-import { Modal } from "overlays.slint";
+import { Modal, ModalBody } from "overlays.slint";
 
 component Tile inherits Rectangle {
     in property <StatTile> tile;
@@ -64,6 +64,7 @@ export component StatsDialog inherits Modal {
 
     card-width: 900px;
     card-top: 40px;
+    fixed-frame: true;
 
     FocusScope {
         height: 0px;
@@ -82,13 +83,9 @@ export component StatsDialog inherits Modal {
         Text { text: "Stats"; color: Theme.text; font-size: Theme.font-xl; font-weight: 700; horizontal-stretch: 1; }
         Button { text: "Done"; kind: "primary"; clicked => { root.dismiss(); } }
     }
-    Flickable {
-        height: min(content.preferred-height, 660px);
-        width: root.inner-width;
-        content-width: root.inner-width;
-        content-height: content.preferred-height;
+    // The only part that scrolls: the title and Done stay in place.
+    ModalBody {
         content := VerticalLayout {
-            width: root.inner-width;
             padding: 18px;
             padding-top: 8px;
             spacing: 12px;
