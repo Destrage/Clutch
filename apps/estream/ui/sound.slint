@@ -479,7 +479,7 @@ export component AudioSettings inherits VerticalLayout {
                 horizontal-stretch: 1;
                 text: root.talk-recording ? "Press a key… (Esc cancels)" : root.audio.talk-key == "" ? "Set key" : root.audio.talk-key;
                 kind: root.talk-recording ? "primary" : "default";
-                tooltip: "Click, then press the key you'll hold. It works while a game has focus.";
+                tooltip: "Click, then press the key or mouse button you'll hold. It works while a game has focus.";
                 clicked => {
                     root.talk-recording = true;
                     talk-keys.focus();

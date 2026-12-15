@@ -43,7 +43,7 @@ component TriggerEditor inherits HorizontalLayout {
         Button {
             text: root.recording ? "Press the keys… (Esc cancels)" : entry.text == "" ? "Set hotkey" : entry.text;
             kind: root.recording ? "primary" : "default";
-            tooltip: "Click, then press the key combination";
+            tooltip: "Click, then press the key combination or a mouse button";
             clicked => { root.record(root.index); }
         }
         if entry.conflict: Text {

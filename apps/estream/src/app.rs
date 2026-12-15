@@ -13912,7 +13912,9 @@ impl App {
         let special = chord.key.starts_with('F') && chord.key.len() > 1
             || chord.key.starts_with("Num")
             || chord.key.starts_with("Media")
-            || matches!(chord.key.as_str(), "Pause" | "ScrollLock" | "Insert");
+            || matches!(chord.key.as_str(), "Pause" | "ScrollLock" | "Insert")
+            // Mouse buttons don't block typing.
+            || estream_automation::hotkeys::is_mouse(&chord.key);
         if !(ctrl || alt || meta || special) {
             self.toast(
                 "Use Ctrl, Alt or Win with that key (it would block typing everywhere)".into(),
@@ -18063,13 +18065,42 @@ pub fn install(app: &Shared, w: &AppWindow) -> Vec<slint::Timer> {
     on!(on_board_key, |a, t, c, al, s, m| a
         .board_key(&t, c, al, s, m));
     // Files dropped on the window become soundboard pads while the soundboard is open.
+    // The middle, back and forward mouse buttons reach the key handlers as keys of their own,
+    // so they can be set as hotkeys and push to talk keys.
     {
         use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
         let app = app.clone();
+        let weak = w.as_weak();
         w.window().on_winit_window_event(move |_, event| {
-            if let winit::event::WindowEvent::DroppedFile(path) = event {
-                let path = path.clone();
-                with(&app, move |a| a.dropped_file(path));
+            match event {
+                winit::event::WindowEvent::DroppedFile(path) => {
+                    let path = path.clone();
+                    with(&app, move |a| a.dropped_file(path));
+                }
+                winit::event::WindowEvent::MouseInput { state, button, .. } => {
+                    use winit::event::MouseButton;
+                    let i = match button {
+                        MouseButton::Middle => 0,
+                        MouseButton::Back => 1,
+                        MouseButton::Forward => 2,
+                        _ => return EventResult::Propagate,
+                    };
+                    let c = estream_automation::hotkeys::MOUSE_BUTTONS[i].1;
+                    let text = slint::SharedString::from(c.to_string());
+                    let event = if state.is_pressed() {
+                        slint::platform::WindowEvent::KeyPressed { text }
+                    } else {
+                        slint::platform::WindowEvent::KeyReleased { text }
+                    };
+                    // After winit's event is handled, not inside it.
+                    let weak = weak.clone();
+                    slint::Timer::single_shot(Duration::ZERO, move || {
+                        if let Some(w) = weak.upgrade() {
+                            w.window().dispatch_event(event);
+                        }
+                    });
+                }
+                _ => {}
             }
             EventResult::Propagate
         });
