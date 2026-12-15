@@ -122,7 +122,10 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
+      # The app and its tests are checked one at a time: side by side they need about 18 GB,
+      # and even with swap the runner then loses contact with GitHub.
+      - run: cargo clippy --workspace --exclude estream --all-targets -- -D warnings
+      - run: cargo clippy -p estream --all-targets -j 1 -- -D warnings
       # The browser test launches the helper binary, which `cargo test` doesn't build.
       - run: cargo build -p estream-browser
       - run: cargo test --workspace --no-fail-fast
@@ -158,9 +161,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Two compilers at a time: more starve the runner of memory even with swap.
       # Platform app IDs (public by design, kept out of the repo): Music and Connect YouTube.
       - run: cargo xtask package
         env:
+          CARGO_BUILD_JOBS: 2
           CLUTCH_JAMENDO_CLIENT_ID: ${{ secrets.CLUTCH_JAMENDO_CLIENT_ID }}
           CLUTCH_YOUTUBE_CLIENT_ID: ${{ secrets.CLUTCH_YOUTUBE_CLIENT_ID }}
           CLUTCH_KICK_CLIENT_ID: ${{ secrets.CLUTCH_KICK_CLIENT_ID }}
