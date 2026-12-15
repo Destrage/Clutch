@@ -161,9 +161,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Two compilers at a time: more starve the runner of memory even with swap.
       # Platform app IDs (public by design, kept out of the repo): Music and Connect YouTube.
       - run: cargo xtask package
         env:
+          CARGO_BUILD_JOBS: 2
           CLUTCH_JAMENDO_CLIENT_ID: ${{ secrets.CLUTCH_JAMENDO_CLIENT_ID }}
           CLUTCH_YOUTUBE_CLIENT_ID: ${{ secrets.CLUTCH_YOUTUBE_CLIENT_ID }}
           CLUTCH_KICK_CLIENT_ID: ${{ secrets.CLUTCH_KICK_CLIENT_ID }}
