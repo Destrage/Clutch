@@ -39,6 +39,10 @@ pub fn start() -> Option<Box<dyn GlobalHotkeys>> {
 /// themselves (the GlobalShortcuts portal) may leave one unassigned until the user sets it.
 pub fn unavailable_message(key: &str) -> String {
     #[cfg(target_os = "linux")]
+    if MOUSE_BUTTONS.iter().any(|(n, _)| key.ends_with(n)) {
+        return format!("{key} can't be a global shortcut here; pick a keyboard key");
+    }
+    #[cfg(target_os = "linux")]
     if linux::desktop_managed() {
         return format!(
             "{key} isn't set as a global shortcut: assign it to Clutch in your desktop's \
@@ -112,6 +116,10 @@ pub fn key_vk(name: &str) -> Option<u32> {
         "VOLUMEMUTE" => 0xAD,
         "VOLUMEDOWN" => 0xAE,
         "VOLUMEUP" => 0xAF,
+        // Mouse buttons: middle, back and forward (VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2).
+        "MOUSE3" => 0x04,
+        "MOUSE4" => 0x05,
+        "MOUSE5" => 0x06,
         ";" => 0xBA,
         "=" => 0xBB,
         "," => 0xBC,
@@ -125,6 +133,21 @@ pub fn key_vk(name: &str) -> Option<u32> {
         "'" => 0xDE,
         _ => return None,
     })
+}
+
+/// Mouse buttons that can be bound, by name, with the key text the window gives their presses
+/// (in the range Slint keeps for special keys, so text fields never type them).
+pub const MOUSE_BUTTONS: [(&str, char); 3] = [
+    ("Mouse3", '\u{F7E3}'),
+    ("Mouse4", '\u{F7E4}'),
+    ("Mouse5", '\u{F7E5}'),
+];
+
+/// The key names a mouse button (see [`MOUSE_BUTTONS`]).
+pub fn is_mouse(name: &str) -> bool {
+    MOUSE_BUTTONS
+        .iter()
+        .any(|(n, _)| n.eq_ignore_ascii_case(name))
 }
 
 #[cfg(windows)]
@@ -151,18 +174,18 @@ impl GlobalHotkeys for HotkeyListener {
 
 #[cfg(windows)]
 mod imp {
-    use super::key_vk;
+    use super::{is_mouse, key_vk};
     use crossbeam_channel::{Receiver, Sender};
     use estream_project::Chord;
     use windows::Win32::Foundation::{LPARAM, WPARAM};
     use windows::Win32::System::Threading::GetCurrentThreadId;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey,
-        UnregisterHotKey,
+        GetAsyncKeyState, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT,
+        MOD_WIN, RegisterHotKey, UnregisterHotKey, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetMessageW, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, WM_APP, WM_HOTKEY,
-        WM_QUIT, WM_USER,
+        GetMessageW, KillTimer, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SetTimer,
+        WM_APP, WM_HOTKEY, WM_QUIT, WM_TIMER, WM_USER,
     };
 
     enum Cmd {
@@ -248,6 +271,40 @@ mod imp {
         m
     }
 
+    /// A hotkey on a mouse button. `RegisterHotKey` takes keyboard keys only, so these are
+    /// watched by the button's state, which also leaves the click to the game.
+    struct MouseHotkey {
+        id: u32,
+        chord: Chord,
+        vk: i32,
+        /// The button was down at the last look (a press fires once, when it goes down).
+        down: bool,
+    }
+
+    /// How often mouse-button hotkeys are looked at, in milliseconds.
+    const MOUSE_POLL_MS: u32 = 8;
+
+    fn held(vk: i32) -> bool {
+        // SAFETY: reads a key's state; no pointers involved.
+        unsafe { GetAsyncKeyState(vk) as u16 & 0x8000 != 0 }
+    }
+
+    /// Sends the mouse-button hotkeys that were just pressed with exactly their modifiers.
+    fn poll_mouse(hotkeys: &mut [MouseHotkey], presses: &Sender<u32>) {
+        let ctrl = held(VK_CONTROL.0 as i32);
+        let alt = held(VK_MENU.0 as i32);
+        let shift = held(VK_SHIFT.0 as i32);
+        let win = held(VK_LWIN.0 as i32) || held(VK_RWIN.0 as i32);
+        for h in hotkeys {
+            let down = held(h.vk);
+            let c = &h.chord;
+            if down && !h.down && (c.ctrl, c.alt, c.shift, c.win) == (ctrl, alt, shift, win) {
+                let _ = presses.send(h.id);
+            }
+            h.down = down;
+        }
+    }
+
     fn run(commands: Receiver<Cmd>, presses: Sender<u32>, ready: Sender<u32>) {
         let mut msg = MSG::default();
         // SAFETY: creates this thread's message queue before anyone posts to it.
@@ -256,12 +313,16 @@ mod imp {
             let _ = ready.send(GetCurrentThreadId());
         }
         let mut registered: Vec<i32> = Vec::new();
+        let mut mouse: Vec<MouseHotkey> = Vec::new();
+        // The thread timer that wakes the loop to look at mouse buttons (0 = none).
+        let mut timer = 0usize;
         // SAFETY: standard message loop on our own queue.
         while unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {
             match msg.message {
                 WM_HOTKEY => {
                     let _ = presses.send(msg.wParam.0 as u32);
                 }
+                WM_TIMER => poll_mouse(&mut mouse, &presses),
                 WM_COMMANDS => {
                     while let Ok(Cmd::Set(list, reply)) = commands.try_recv() {
                         for id in registered.drain(..) {
@@ -270,8 +331,22 @@ mod imp {
                                 let _ = UnregisterHotKey(None, id);
                             }
                         }
+                        mouse.clear();
                         let mut failed = Vec::new();
                         for (id, chord) in list {
+                            if is_mouse(&chord.key)
+                                && let Some(vk) = key_vk(&chord.key)
+                            {
+                                let vk = vk as i32;
+                                let down = held(vk);
+                                mouse.push(MouseHotkey {
+                                    id,
+                                    chord,
+                                    vk,
+                                    down,
+                                });
+                                continue;
+                            }
                             let ok = key_vk(&chord.key).is_some_and(|vk| {
                                 // SAFETY: registers for this thread (no window).
                                 unsafe { RegisterHotKey(None, id as i32, modifiers(&chord), vk) }
@@ -281,6 +356,15 @@ mod imp {
                                 registered.push(id as i32);
                             } else {
                                 failed.push(id);
+                            }
+                        }
+                        // SAFETY: a thread timer (no window): WM_TIMER comes to this queue.
+                        unsafe {
+                            if mouse.is_empty() && timer != 0 {
+                                let _ = KillTimer(None, timer);
+                                timer = 0;
+                            } else if !mouse.is_empty() && timer == 0 {
+                                timer = SetTimer(None, 0, MOUSE_POLL_MS, None);
                             }
                         }
                         let _ = reply.send(failed);
@@ -303,6 +387,10 @@ pub fn key_name_from_slint(text: &str) -> Option<String> {
     let c = text.chars().next()?;
     if text.chars().count() != 1 {
         return None;
+    }
+    // Mouse buttons, as the app passes their presses on (see [`MOUSE_BUTTONS`]).
+    if let Some((name, _)) = MOUSE_BUTTONS.iter().find(|(_, t)| *t == c) {
+        return Some((*name).into());
     }
     let name = match c as u32 {
         0xF704..=0xF71B => format!("F{}", c as u32 - 0xF704 + 1), // F1–F24
@@ -379,6 +467,8 @@ mod tests {
         assert_eq!(key_vk("MediaPlayPause"), Some(0xB3));
         assert_eq!(key_vk("["), Some(0xDB));
         assert_eq!(key_vk("Nope"), None);
+        assert_eq!(key_vk("Mouse4"), Some(0x05));
+        assert!(is_mouse("mouse5") && !is_mouse("M"));
     }
 
     #[test]
@@ -389,6 +479,11 @@ mod tests {
         assert_eq!(key_name_from_slint("\u{F72C}").as_deref(), Some("PageUp"));
         assert_eq!(key_name_from_slint("\u{0010}"), None, "shift alone");
         assert_eq!(key_name_from_slint("\u{001B}"), None, "escape cancels");
+        assert_eq!(key_name_from_slint("\u{F7E4}").as_deref(), Some("Mouse4"));
+        assert_eq!(
+            chord_from_slint("\u{F7E5}", false, false, true, false).map(|c| c.to_string()),
+            Some("Shift+Mouse5".into())
+        );
         let chord = chord_from_slint("\u{F70C}", true, false, true, false).unwrap();
         assert_eq!(chord.to_string(), "Ctrl+Shift+F9");
         // Holding Ctrl alone arrives as U+0011: not a chord (it used to read as Ctrl+Q).
