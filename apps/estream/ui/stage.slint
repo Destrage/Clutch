@@ -313,7 +313,11 @@ export component SceneStrip inherits Rectangle {
                                     sound: root.transition-sound;
                                     sound-ms: root.transition-sound-ms;
                                     set(k, v) => { root.transition-set(k, v); }
-                                    edit-shader => { root.edit-shader(); }
+                                    // Close the menu first: a popup draws over the shader window.
+                                    edit-shader => {
+                                        tr-popup.close();
+                                        root.edit-shader();
+                                    }
                                 }
                             }
                         }
