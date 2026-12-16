@@ -413,6 +413,10 @@ export component AudioSettings inherits VerticalLayout {
             origin: 0.5;
             mark: 0.5;
             display: root.balance-text();
+            // Typed as shown: -100 full left, 0 center, 100 full right.
+            edit-scale: 200;
+            edit-offset: -100;
+            edit-decimals: 0;
             changed(v) => { root.audio-set("balance", v); }
             committed => { root.commit(); }
         }

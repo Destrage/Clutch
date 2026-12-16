@@ -852,6 +852,8 @@ export component LiveDeck inherits Rectangle {
             Rectangle { height: 1px; background: Theme.border; }
             Flickable {
                 vertical-stretch: 1;
+                // Fits the width, so sideways drags stay with the sliders (see the inspector).
+                content-width: self.width;
                 content-height: sound-body.preferred-height;
                 sound-body := VerticalLayout {
                     padding: 14px;

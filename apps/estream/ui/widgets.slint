@@ -633,6 +633,11 @@ export component ValueSlider inherits Rectangle {
     /// The value a reset icon sets back (shown only while the value differs).
     in property <bool> has-default;
     in property <float> default-value;
+    /// The typed number is `value * edit-scale + edit-offset`, so a field shown in other
+    /// units than it stores (balance 0..1 shown as left/right) types in the shown units.
+    in property <float> edit-scale: 1;
+    in property <float> edit-offset: 0;
+    in property <int> edit-decimals: root.decimals;
     callback changed(float);
     callback committed();
 
@@ -651,6 +656,12 @@ export component ValueSlider inherits Rectangle {
     }
     pure function value-text() -> string {
         return root.display != "" ? root.display : root.value.to-fixed(root.decimals) + root.suffix;
+    }
+    pure function edit-text() -> string {
+        return (root.value * root.edit-scale + root.edit-offset).to-fixed(root.edit-decimals);
+    }
+    pure function from-edit(t: float) -> float {
+        return clamp((t - root.edit-offset) / root.edit-scale, root.minimum, root.maximum);
     }
     function nudge(steps: float) {
         root.changed(root.snap(root.value + steps * root.step));
@@ -733,6 +744,8 @@ export component ValueSlider inherits Rectangle {
         mouse-cursor: MouseCursor.ew-resize;
         pointer-event(e) => {
             if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                // Takes focus, so another slider's open edit box commits and closes.
+                keys.focus();
                 root.dragging = false;
                 root.drag-value = root.value;
                 root.last-x = self.mouse-x;
@@ -806,22 +819,22 @@ export component ValueSlider inherits Rectangle {
             font-size: Theme.font-s;
             selection-background-color: Theme.accent.with-alpha(0.35);
             selection-foreground-color: Theme.text;
-            text: root.value.to-fixed(root.decimals);
+            text: root.edit-text();
             init => {
                 self.focus();
                 self.select-all();
             }
             accepted => {
                 if (self.text.is-float()) {
-                    root.changed(clamp(self.text.to-float(), root.minimum, root.maximum));
+                    root.changed(root.from-edit(self.text.to-float()));
                     root.committed();
                 }
                 root.editing = false;
             }
             changed has-focus => {
                 if (!self.has-focus && root.editing) {
-                    if (self.text.is-float() && self.text.to-float() != root.value) {
-                        root.changed(clamp(self.text.to-float(), root.minimum, root.maximum));
+                    if (self.text.is-float() && self.text != root.edit-text()) {
+                        root.changed(root.from-edit(self.text.to-float()));
                         root.committed();
                     }
                     root.editing = false;
