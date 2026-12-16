@@ -650,6 +650,9 @@ export component InspectorPanel inherits Panel {
 
     flick := Flickable {
         vertical-stretch: 1;
+        // Fits the width: content a pixel wider would let the panel pan sideways, and the
+        // Flickable would then take every sideways drag from the sliders after 8 px.
+        content-width: self.width;
         content-height: body.preferred-height;
         body := VerticalLayout {
             padding: 10px;
