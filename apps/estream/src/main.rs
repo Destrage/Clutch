@@ -45,6 +45,7 @@ mod thumbnail;
 mod tour;
 mod twitch;
 mod update;
+mod var_hints;
 mod variables_ui;
 mod viewers;
 mod youtube;

@@ -38,4 +38,4 @@ can change.
 
 #### Scenario: Channel variable in an If condition
 - **WHEN** the user opens the variable picker of an If condition
-- **THEN** `followers.twitch` is listed as read-only, and Set variable's picker doesn't list it
+- **THEN** `followers.twitch` is listed, and Set variable's picker doesn't list it

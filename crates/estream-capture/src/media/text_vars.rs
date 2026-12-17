@@ -7,7 +7,7 @@
 
 use estream_engine::project::{
     Variable,
-    variables::{clock, named},
+    variables::{clock, is_channel, named},
 };
 use std::sync::RwLock;
 
@@ -103,7 +103,8 @@ fn value(name: &str, vars: &Vars, now_ms: i64) -> Option<String> {
         "time" => Some(vars.time.clone()),
         "title" => Some(vars.title.clone()),
         "category" => Some(vars.category.clone()),
-        _ if vars.channel.contains_key(name) => vars.channel.get(name).cloned(),
+        // Every channel name is known, empty until its first value arrives.
+        _ if is_channel(name) => Some(vars.channel.get(name).cloned().unwrap_or_default()),
         _ => {
             let key = name.strip_prefix("countdown:").unwrap_or(name).trim();
             named(&vars.variables, key).map(|v| v.value.display(now_ms))
@@ -153,6 +154,8 @@ mod tests {
             fill_with("Thanks {latest.follower}!", &v, 0),
             "Thanks Destro!"
         );
+        // A channel value that hasn't arrived yet is empty, not left as typed.
+        assert_eq!(fill_with("[{followers.kick}]", &v, 0), "[]");
     }
 
     #[test]

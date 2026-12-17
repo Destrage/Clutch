@@ -6,7 +6,7 @@ import { Icons } from "icons.slint";
 import { Inspect, PropRow, GradientStopRow, AudioInspect, VideoFilterRow, MediaInspect, InspectorFolds, MaskInspect } from "types.slint";
 import {
     Button, IconButton, Icon, TextField, TextArea, NumberField, Toggle, Select, Panel, Badge,
-    EmptyState, Hint, ValueSlider, FoldPanel, FieldRow, ParamEditor, Segmented,
+    EmptyState, Hint, ValueSlider, FoldPanel, FieldRow, ParamEditor, Segmented, VarHintList,
 } from "widgets.slint";
 import { AudioSettings } from "sound.slint";
 import { KindIcon } from "panels.slint";
@@ -112,6 +112,8 @@ export component PropEditor inherits VerticalLayout {
     callback set-flag(bool);
     callback set-number(float);
     callback set-text(string);
+    /// A suggested variable name was put in the text: the whole new text, as its own undo step.
+    callback pick-text(string);
     callback set-color(color);
     callback set-index(int);
     callback browse();
@@ -235,16 +237,38 @@ export component PropEditor inherits VerticalLayout {
         changed(v) => { root.set-number(v); }
         committed => { root.commit(); }
     }
-    if root.free && prop.kind == "text": TextField {
-        text: root.prop.text;
-        label: root.prop.label;
-        edited(t) => { root.set-text(t); }
-        accepted => { root.commit(); }
+    if root.free && prop.kind == "text": VerticalLayout {
+        spacing: 4px;
+        line := TextField {
+            text: root.prop.text;
+            label: root.prop.label;
+            suggest-variables: root.prop.placeholders;
+            edited(t) => { root.set-text(t); }
+            picked(t) => { root.pick-text(t); }
+            accepted => { root.commit(); }
+        }
+        if root.prop.placeholders: VarHintList {
+            hints: line.hints;
+            highlight: line.highlight;
+            unknown: line.unknown;
+            pick(name) => { line.pick(name); }
+        }
     }
-    if root.free && prop.kind == "multiline": TextArea {
-        text: root.prop.text;
-        label: root.prop.label;
-        edited(t) => { root.set-text(t); }
+    if root.free && prop.kind == "multiline": VerticalLayout {
+        spacing: 4px;
+        area := TextArea {
+            text: root.prop.text;
+            label: root.prop.label;
+            suggest-variables: root.prop.placeholders;
+            edited(t) => { root.set-text(t); }
+            picked(t) => { root.pick-text(t); }
+        }
+        if root.prop.placeholders: VarHintList {
+            hints: area.hints;
+            highlight: area.highlight;
+            unknown: area.unknown;
+            pick(name) => { area.pick(name); }
+        }
     }
     if root.free && prop.kind == "select": Select {
         label: root.prop.label;
@@ -528,6 +552,7 @@ export component InspectorPanel inherits Panel {
     callback prop-flag(string, bool);
     callback prop-number(string, float);
     callback prop-text(string, string);
+    callback prop-pick-text(string, string);
     callback prop-color(string, color);
     callback prop-gradient(string, string, int, float);
     callback prop-gradient-color(string, int, color);
@@ -702,6 +727,7 @@ export component InspectorPanel inherits Panel {
                         set-flag(v) => { root.prop-flag(prop.key, v); }
                         set-number(v) => { root.prop-number(prop.key, v); }
                         set-text(v) => { root.prop-text(prop.key, v); }
+                        pick-text(v) => { root.prop-pick-text(prop.key, v); }
                         set-color(v) => { root.prop-color(prop.key, v); }
                         set-index(i) => { root.prop-index(prop.key, i); }
                         gradient(a, i, v) => { root.prop-gradient(prop.key, a, i, v); }

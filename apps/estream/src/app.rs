@@ -12,7 +12,7 @@ use crate::ui::{
     DestCanvas, DestinationRow, FilterParamRow, FilterRow, GradientStopRow, Guide, Inspect,
     InspectorFolds, LayerRow, LiveRow, Matching, MediaInspect, MixerStrip, ObsImportForm,
     PaletteEntry, Platform, Preset, PropRow, SceneRow, SettingsForm, SetupLine, SourceType,
-    TemplateCard, TemplateForm, Theme, VarRow, VideoFilterRow,
+    TemplateCard, TemplateForm, Theme, VarFill, VarHint, VarHints, VarRow, VideoFilterRow,
 };
 use estream_core::{BlendMode, BoundsMode, CanvasId, ItemId, Rational, Rgba8, SceneId, SourceId};
 use estream_engine::{
@@ -354,6 +354,9 @@ pub struct App {
     viewers: crate::viewers::ViewerCounts,
     /// The channel variables (counts, latest supporters, this stream's totals).
     channel: crate::channel::Channel,
+    /// The names text sources' placeholders can use, with their values now (the suggestion
+    /// list reads them).
+    var_hints: Rc<RefCell<Vec<crate::var_hints::Hint>>>,
     /// The connected Twitch account, shared with the viewer counts (which renew its token).
     twitch: crate::twitch::Session,
     /// A Twitch sign-in in progress, and the code whose page was opened.
@@ -1468,6 +1471,7 @@ impl App {
             chat_shown: None,
             chat_reply_to: Vec::new(),
             chat_sending: None,
+            var_hints: Rc::default(),
             channel: crate::channel::Channel::start(crate::channel::Accounts {
                 twitch: twitch.clone(),
                 youtube: youtube.clone(),
@@ -2033,7 +2037,7 @@ impl App {
         self.has_overlays = !keep.is_empty();
         // Text sources' placeholders ({game}, {uptime}, {time}…).
         let now = crate::variables_ui::now_ms();
-        estream_capture::media::text_vars::set(estream_capture::media::text_vars::Vars {
+        let text_vars = estream_capture::media::text_vars::Vars {
             variables: snapshot.variables.clone(),
             title: title.clone(),
             category: category.clone(),
@@ -2043,7 +2047,10 @@ impl App {
                 .map(|s| (now - s.elapsed().as_millis() as i64) / 1000 * 1000),
             time: chrono::Local::now().format("%-I:%M %p").to_string(),
             channel: self.channel.values().clone(),
-        });
+        };
+        // The suggestion list shows the same values.
+        *self.var_hints.borrow_mut() = crate::var_hints::hints(&text_vars, now);
+        estream_capture::media::text_vars::set(text_vars);
         // Every variable, for pages: the setup's own, the built-in title and category, and the
         // channel's (counts as numbers).
         let mut vars = estream_project::variables::to_page(&snapshot.variables);
@@ -14840,6 +14847,8 @@ impl App {
                 let mut row = prop_row(p, &settings[&p.key]);
                 row.stop = self.gradient_stop as i32;
                 bind_fields(&mut row, p, source, &snapshot.variables);
+                // A text source's text fills `{placeholders}`: suggest names while typing.
+                row.placeholders = source.kind == "text" && p.key == "text";
                 row
             })
             .collect();
@@ -14893,6 +14902,18 @@ impl App {
             },
             Some(_) => self.set_setting(key, value.into()),
             None => {}
+        }
+    }
+
+    /// A suggested variable name was put in a text setting: its own undo step, not part of the
+    /// typing around it.
+    pub fn prop_pick_text(&mut self, key: &str, value: &str) {
+        if let Some(engine) = &self.engine {
+            engine.seal_history();
+        }
+        self.prop_text(key, value);
+        if let Some(engine) = &self.engine {
+            engine.seal_history();
         }
     }
 
@@ -17860,6 +17881,43 @@ pub fn install(app: &Shared, w: &AppWindow) -> Vec<slint::Timer> {
         ModelRc::new(VecModel::from(found))
     });
 
+    // Variable suggestions in text sources' text, from the names and values the overlay tick
+    // keeps (a shared list, so they answer even while the controller is busy).
+    {
+        let g = w.global::<VarHints>();
+        let hints = app.borrow().var_hints.clone();
+        let list = hints.clone();
+        g.on_suggest(move |text, cursor| {
+            let list = list.borrow();
+            let rows: Vec<VarHint> =
+                crate::var_hints::suggest(&list, &text, cursor.max(0) as usize)
+                    .into_iter()
+                    .map(|h| VarHint {
+                        name: h.name.as_str().into(),
+                        group: h.group.into(),
+                        value: h.value.as_str().into(),
+                    })
+                    .collect();
+            ModelRc::new(VecModel::from(rows))
+        });
+        g.on_fill(|text, cursor, name| {
+            let (text, cursor) = crate::var_hints::insert(&text, cursor.max(0) as usize, &name);
+            VarFill {
+                text: text.into(),
+                cursor: cursor as i32,
+            }
+        });
+        g.on_unknown(move |text| {
+            let list = hints.borrow();
+            let unknown = crate::var_hints::unknown(&text, |n| crate::var_hints::known(&list, n));
+            if unknown.is_empty() {
+                SharedString::new()
+            } else {
+                format!("No variable named {}", unknown.join(", ")).into()
+            }
+        });
+    }
+
     // The color picker (a global, so any swatch can open it).
     {
         let g = w.global::<ColorPicking>();
@@ -18010,6 +18068,7 @@ pub fn install(app: &Shared, w: &AppWindow) -> Vec<slint::Timer> {
     on!(on_prop_flag, |a, k, v| a.prop_flag(&k, v));
     on!(on_prop_number, |a, k, v| a.prop_number(&k, v));
     on!(on_prop_text, |a, k, v| a.prop_text(&k, &v));
+    on!(on_prop_pick_text, |a, k, v| a.prop_pick_text(&k, &v));
     on!(on_prop_color, |a, k, v| a.prop_color(&k, v));
     on!(on_prop_gradient, |a, k, act, i, v| a
         .prop_gradient(&k, &act, i, v));

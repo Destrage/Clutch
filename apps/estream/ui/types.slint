@@ -171,6 +171,8 @@ export struct PropRow {
     bound-value: string,
     /// The variables that fit this setting.
     bind-choices: [string],
+    /// The text fills `{placeholders}`: suggest variable names while typing.
+    placeholders: bool,
 }
 export struct Inspect {
     has: bool,
