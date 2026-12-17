@@ -108,6 +108,11 @@ pub struct App {
     /// The Variables panel's rows, and edits waiting for Apply (as typed or picked).
     var_model: Rc<VecModel<VarRow>>,
     var_pending: std::collections::BTreeMap<estream_core::VariableId, serde_json::Value>,
+    /// The Studio Variables panel lists every variable, not only the selected scene's.
+    var_all: bool,
+    /// Variables added in the panel while it lists one scene's: kept in view though nothing
+    /// uses them yet.
+    var_kept: std::collections::HashSet<String>,
     /// Browser sources: on air or not, and their frame rate cap off air.
     page_air: HashMap<SourceId, PageAir>,
     /// Countdowns whose end has fired "Countdown ends" (variable, end).
@@ -1362,6 +1367,8 @@ impl App {
             live_model: Rc::new(VecModel::default()),
             var_model: Rc::new(VecModel::default()),
             var_pending: Default::default(),
+            var_all: false,
+            var_kept: Default::default(),
             page_air: HashMap::new(),
             countdowns_done: Default::default(),
             page_audio: HashMap::new(),
@@ -5438,6 +5445,21 @@ impl App {
                 ..Default::default()
             });
         }
+        // The Studio panel lists the selected scene's variables unless asked for all; the
+        // Automation page always lists all. Edits waiting for Apply stay in view.
+        let scene = (!self.var_all && !w.get_automation_open())
+            .then(|| self.canvas_and_scene().and_then(|(_, _, scene)| scene))
+            .flatten();
+        let total = rows.len();
+        if let Some(scene) = scene {
+            let used = crate::variables_ui::used_in_scene(&snapshot, scene);
+            rows.retain(|r| {
+                let name = r.name.as_str();
+                r.pending || used.contains(name) || self.var_kept.contains(name)
+            });
+        }
+        w.set_var_scene_only(scene.is_some());
+        w.set_var_hidden((total - rows.len()) as i32);
         w.set_var_pending(self.var_pending.len() as i32);
         if reset {
             self.var_model.set_vec(rows);
@@ -5585,6 +5607,13 @@ impl App {
             "stop" => var.as_ref().map(|v| Command::SetVariables {
                 set: vec![(v.id, VarValue::Countdown(Default::default()))],
             }),
+            // The Studio panel: this scene's variables ("scene") or all of them ("all").
+            "scope" => {
+                self.var_all = value == "all";
+                self.var_kept.clear();
+                self.sync_variables(true);
+                return;
+            }
             "add" => {
                 let name = id.trim();
                 if let Err(e) = crate::variables_ui::check_new_name(&snapshot, name, None) {
@@ -5597,6 +5626,7 @@ impl App {
                     .and_then(|i| VarKind::ALL.get(i).copied())
                     .unwrap_or(VarKind::Text);
                 reset = true;
+                self.var_kept.insert(name.to_owned());
                 Some(Command::AddVariable {
                     variable: Variable::new(name, VarValue::empty(kind)),
                     index: usize::MAX,
@@ -5613,6 +5643,8 @@ impl App {
                     self.sync_variables(true); // back to the old name in the field
                     return;
                 }
+                // `{placeholders}` still use the old name: keep it in a one-scene list.
+                self.var_kept.insert(name.to_owned());
                 update(&|v| v.name = name.to_owned())
             }
             "retype" => {

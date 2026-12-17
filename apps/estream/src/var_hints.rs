@@ -107,10 +107,10 @@ pub fn insert(text: &str, cursor: usize, name: &str) -> (String, usize) {
     (out, p.start + filled.len())
 }
 
-/// The placeholders in `text` that match no name (`known` says which names exist), each as
-/// typed and once.
-pub fn unknown(text: &str, known: impl Fn(&str) -> bool) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
+/// The closed placeholders in `text`, as text sources read them: each as typed (`{ game }`) and
+/// the name it asks for (`game`).
+pub fn placeholders(text: &str) -> Vec<(&str, &str)> {
+    let mut out = Vec::new();
     let mut rest = text;
     while let Some(i) = rest.find(['{', '}']) {
         let tail = &rest[i..];
@@ -123,13 +123,25 @@ pub fn unknown(text: &str, known: impl Fn(&str) -> bool) -> Vec<String> {
             continue;
         }
         let Some(end) = tail.find('}') else { break };
-        let name = tail[1..end].trim();
-        let key = name.strip_prefix("countdown:").map_or(name, str::trim);
-        let typed = &tail[..=end];
-        if !known(name) && !known(key) && !out.iter().any(|u| u == typed) {
+        out.push((&tail[..=end], tail[1..end].trim()));
+        rest = &tail[end + 1..];
+    }
+    out
+}
+
+/// The variable a placeholder's name reads: `countdown:start` reads `start`.
+pub fn variable_name(name: &str) -> &str {
+    name.strip_prefix("countdown:").map_or(name, str::trim)
+}
+
+/// The placeholders in `text` that match no name (`known` says which names exist), each as
+/// typed and once.
+pub fn unknown(text: &str, known: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for (typed, name) in placeholders(text) {
+        if !known(name) && !known(variable_name(name)) && !out.iter().any(|u| u == typed) {
             out.push(typed.to_owned());
         }
-        rest = &tail[end + 1..];
     }
     out
 }

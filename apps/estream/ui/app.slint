@@ -419,6 +419,8 @@ export component AppWindow inherits Window {
     in property <[VarRow]> var-rows;
     in property <[string]> var-kinds;
     in property <int> var-pending;
+    in property <bool> var-scene-only;
+    in property <int> var-hidden;
     /// A Variables panel action: (kind, variable id or name, value).
     callback var-act(string, string, string);
     in property <BoardForm> board-form;
@@ -926,6 +928,8 @@ export component AppWindow inherits Window {
                         vars: root.var-rows;
                         kinds: root.var-kinds;
                         pending: root.var-pending;
+                        scene-only: root.var-scene-only;
+                        hidden: root.var-hidden;
                         act(k, id, v) => {
                             root.var-act(k, id, v);
                             if (k == "hide") { root.variables-open = false; main-keys.focus(); }
