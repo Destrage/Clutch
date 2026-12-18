@@ -8,8 +8,8 @@ Only in text properties whose text fills placeholders (a text source's text, kin
 ## Finding the placeholder being typed
 On every edit and cursor move, Rust gets the text and the cursor's byte offset and looks back from
 the cursor for an unclosed `{`:
-- The characters between that `{` and the cursor must all be name characters (letters, digits,
-  `.`, `_`, `-`, `:`). Otherwise there's no placeholder and the list closes.
+- The text between that `{` and the cursor may not cross a line or another brace. Names may
+  hold spaces, so the list stays open while some name still matches.
 - A `{` that is part of `{{` doesn't count.
 - The query is the text between `{` and the cursor; the replaced range is from the `{` to the
   cursor, plus a `}` right after the cursor if there is one, so picking a name never doubles the
@@ -29,7 +29,7 @@ cursor turns out not to be possible in Slint 1.18, the fallback is to set the wh
 ## The list
 - A `PopupWindow` under the field, at most 8 rows, closed when the field loses focus.
 - Names come from one Rust function shared with the macro picker: setup and shared variables,
-  countdowns (`countdown:<name>`), `variables::BUILT_IN`, `variables::CHANNEL`. Ordering uses the
+  `variables::BUILT_IN`, `variables::CHANNEL`. Ordering uses the
   existing `Matching::names`.
 - Values are shortened to one line (about 24 characters). Countdowns show their time left, empty
   values show a dash.
@@ -41,5 +41,5 @@ The same scan finds every closed `{name}` in the text; any name that `text_vars:
 leave as typed is listed under the field. The check runs on edit, not every frame.
 
 ## Macro picker
-`NameField` takes an optional second list of read-only names shown under a "Channel and built-in"
-heading. The If condition picker passes it; Set variable and Next option don't.
+The If condition picker already lists the Channel and built-in variables (`check_names`), so it
+needs no change.

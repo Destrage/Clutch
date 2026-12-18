@@ -6,7 +6,7 @@ import "fonts/Jost.ttf";
 import { Theme, Platform } from "theme.slint";
 import { Icons } from "icons.slint";
 import { CanvasTab, SceneRow, LayerRow, CanvasBox, Guide, Inspect, PaletteEntry, Preset, SetupLine, SourceType, PropRow, MixerStrip, AudioInspect, SettingsForm, LiveRow, DestinationRow, VideoFilterRow, MediaInspect, AutomationForm, MacroRow, TriggerRow, StepRow, ClipsForm, ClipRow, ClipPlayerState, ClipScrub, MontageForm, StatsForm, StatTile, StatRow, AlertRow, InspectorFolds, CanvasForm, CanvasSize, ShareForm, MaskEditView, MaskInspect, ObsImportForm, PadRow, BoardForm, VarRow, TemplateForm } from "types.slint";
-import { VSplitter, HSplitter, TooltipLayer, Hint, Matching, Icon } from "widgets.slint";
+import { VSplitter, HSplitter, TooltipLayer, Hint, Matching, VarHints, Icon } from "widgets.slint";
 import { Preview } from "preview.slint";
 import { InspectorPanel } from "inspector.slint";
 import { TopBar, ScenesPanel, SourcesPanel, MixerPanel, StatusBar, TransitionColumn, ProgramView, CanvasTabs } from "panels.slint";
@@ -25,7 +25,7 @@ import { GoLiveDialog, GoLiveCheckDialog, StreamDetailsDialog, DetailsSection, D
 import { ColorPicking, ColorPickerPanel } from "color.slint";
 import { TourOverlay, TourStep, TourRect } from "tour.slint";
 
-export { Theme, Platform, ColorPicking, Matching }
+export { Theme, Platform, ColorPicking, Matching, VarHints }
 
 export component AppWindow inherits Window {
     in property <string> window-title: "Clutch";
@@ -419,6 +419,8 @@ export component AppWindow inherits Window {
     in property <[VarRow]> var-rows;
     in property <[string]> var-kinds;
     in property <int> var-pending;
+    in property <bool> var-scene-only;
+    in property <int> var-hidden;
     /// A Variables panel action: (kind, variable id or name, value).
     callback var-act(string, string, string);
     in property <BoardForm> board-form;
@@ -515,6 +517,7 @@ export component AppWindow inherits Window {
     callback prop-flag(string, bool);
     callback prop-number(string, float);
     callback prop-text(string, string);
+    callback prop-pick-text(string, string);
     callback prop-color(string, color);
     callback prop-gradient(string, string, int, float);
     callback prop-gradient-color(string, int, color);
@@ -858,6 +861,7 @@ export component AppWindow inherits Window {
                             prop-flag(k, v) => { root.prop-flag(k, v); }
                             prop-number(k, v) => { root.prop-number(k, v); }
                             prop-text(k, v) => { root.prop-text(k, v); }
+                            prop-pick-text(k, v) => { root.prop-pick-text(k, v); }
                             prop-color(k, v) => { root.prop-color(k, v); }
                             prop-gradient(k, a, i, v) => { root.prop-gradient(k, a, i, v); }
                             prop-gradient-color(k, i, c) => { root.prop-gradient-color(k, i, c); }
@@ -924,6 +928,8 @@ export component AppWindow inherits Window {
                         vars: root.var-rows;
                         kinds: root.var-kinds;
                         pending: root.var-pending;
+                        scene-only: root.var-scene-only;
+                        hidden: root.var-hidden;
                         act(k, id, v) => {
                             root.var-act(k, id, v);
                             if (k == "hide") { root.variables-open = false; main-keys.focus(); }

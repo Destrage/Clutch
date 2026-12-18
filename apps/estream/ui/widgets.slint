@@ -208,6 +208,99 @@ export component TooltipLayer inherits Rectangle {
     }
 }
 
+/// A name a text source's placeholder can use, as the suggestion list shows it.
+export struct VarHint {
+    name: string,
+    group: string,
+    value: string,
+}
+
+/// Text with a placeholder completed, and where the cursor goes (a UTF-8 byte offset).
+export struct VarFill {
+    text: string,
+    cursor: int,
+}
+
+/// Variable suggestions for placeholders, done in Rust.
+export global VarHints {
+    /// The names fitting the placeholder at byte offset `cursor` in `text`; empty outside one.
+    pure callback suggest(string, int) -> [VarHint];
+    /// `text` with the placeholder at `cursor` completed to the given name.
+    pure callback fill(string, int, string) -> VarFill;
+    /// "No variable named {a}, {b}" for placeholders that name nothing, or "".
+    pure callback unknown(string) -> string;
+}
+
+/// The suggestion list under a text field (`hints` from the field), and its note on unknown
+/// placeholders.
+export component VarHintList inherits VerticalLayout {
+    in property <[VarHint]> hints;
+    in property <int> highlight;
+    in property <string> unknown;
+    callback pick(string);
+    spacing: 4px;
+
+    if root.hints.length > 0: Rectangle {
+        height: rows.preferred-height;
+        background: Theme.surface-3;
+        border-radius: Theme.radius-m;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        accessible-role: list;
+        accessible-label: "Variables";
+        rows := VerticalLayout {
+            padding: 4px;
+            for hint[i] in root.hints: Rectangle {
+                height: 26px * Theme.grow;
+                border-radius: Theme.radius-s;
+                background: i == root.highlight ? Theme.accent-soft : row-ta.has-hover ? Theme.hover : transparent;
+                accessible-role: list-item;
+                accessible-label: hint.name + ", " + hint.group + ", " + hint.value;
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    spacing: 8px;
+                    Text {
+                        text: hint.name;
+                        color: Theme.text;
+                        font-size: Theme.font-m;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    Text {
+                        text: hint.value;
+                        color: Theme.text-muted;
+                        font-size: Theme.font-s;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                        horizontal-alignment: right;
+                    }
+                    Text {
+                        text: hint.group;
+                        color: Theme.text-faint;
+                        font-size: Theme.font-s;
+                        vertical-alignment: center;
+                        width: 52px;
+                        horizontal-alignment: right;
+                    }
+                }
+                row-ta := TouchArea {
+                    mouse-cursor: MouseCursor.pointer;
+                    clicked => { root.pick(hint.name); }
+                }
+            }
+        }
+    }
+    if root.unknown != "": Text {
+        text: root.unknown;
+        color: Theme.warn;
+        font-size: Theme.font-s;
+        wrap: word-wrap;
+    }
+}
+
 export component TextField inherits Rectangle {
     in-out property <string> text <=> input.text;
     in property <string> placeholder;
@@ -215,9 +308,29 @@ export component TextField inherits Rectangle {
     in property <bool> enabled: true;
     in property <string> label;
     out property <bool> has-focus: input.has-focus;
+    /// Suggest variable names while a `{placeholder}` is typed (show them with `VarHintList`).
+    in property <bool> suggest-variables: false;
+    out property <[VarHint]> hints: root.suggest-variables && input.has-focus && !root.dismissed
+        ? VarHints.suggest(input.text, input.cursor-position-byte-offset) : [];
+    out property <int> highlight;
+    out property <string> unknown: root.suggest-variables ? VarHints.unknown(input.text) : "";
+    property <bool> dismissed;
     callback edited(string);
     callback accepted(string);
+    /// A suggested name was put in: the whole new text.
+    callback picked(string);
     forward-focus: input;
+
+    /// Completes the placeholder at the cursor to `{name}`.
+    public function pick(name: string) {
+        let fill = VarHints.fill(input.text, input.cursor-position-byte-offset, name);
+        input.text = fill.text;
+        input.set-selection-offsets(fill.cursor, fill.cursor);
+        root.highlight = 0;
+        root.picked(input.text);
+        input.focus();
+    }
+    changed hints => { root.highlight = 0; }
 
     height: 28px * Theme.grow;
     clip: true;
@@ -260,7 +373,27 @@ export component TextField inherits Rectangle {
             font-size: Theme.font-m;
             selection-background-color: Theme.accent.with-alpha(0.35);
             selection-foreground-color: Theme.text;
-            edited => { root.edited(self.text); }
+            key-pressed(e) => {
+                if (root.hints.length == 0) {
+                    return EventResult.reject;
+                }
+                if (e.text == Key.DownArrow) {
+                    root.highlight = Math.mod(root.highlight + 1, root.hints.length);
+                } else if (e.text == Key.UpArrow) {
+                    root.highlight = Math.mod(root.highlight + root.hints.length - 1, root.hints.length);
+                } else if (e.text == Key.Return || e.text == Key.Tab) {
+                    root.pick(root.hints[root.highlight].name);
+                } else if (e.text == Key.Escape) {
+                    root.dismissed = true;
+                } else {
+                    return EventResult.reject;
+                }
+                return EventResult.accept;
+            }
+            edited => {
+                root.dismissed = false;
+                root.edited(self.text);
+            }
             accepted => { root.accepted(self.text); }
         }
     }
@@ -282,6 +415,26 @@ export component TextArea inherits Rectangle {
     /// The height with little or no text (it grows with the text).
     in property <length> base-height: 64px;
     callback edited(string);
+    /// Suggest variable names while a `{placeholder}` is typed (show them with `VarHintList`).
+    in property <bool> suggest-variables: false;
+    out property <[VarHint]> hints: root.suggest-variables && input.has-focus && !root.dismissed
+        ? VarHints.suggest(input.text, input.cursor-position-byte-offset) : [];
+    out property <int> highlight;
+    out property <string> unknown: root.suggest-variables ? VarHints.unknown(input.text) : "";
+    property <bool> dismissed;
+    /// A suggested name was put in: the whole new text.
+    callback picked(string);
+
+    /// Completes the placeholder at the cursor to `{name}`.
+    public function pick(name: string) {
+        let fill = VarHints.fill(input.text, input.cursor-position-byte-offset, name);
+        input.text = fill.text;
+        input.set-selection-offsets(fill.cursor, fill.cursor);
+        root.highlight = 0;
+        root.picked(input.text);
+        input.focus();
+    }
+    changed hints => { root.highlight = 0; }
 
     height: max(root.base-height, input.preferred-height + 16px);
     border-radius: Theme.radius-s;
@@ -300,7 +453,28 @@ export component TextArea inherits Rectangle {
         color: Theme.text;
         font-size: Theme.font-m;
         selection-background-color: Theme.accent.with-alpha(0.35);
-        edited => { root.edited(self.text); }
+        // While suggestions show, Enter and Tab take one instead of adding a line.
+        key-pressed(e) => {
+            if (root.hints.length == 0) {
+                return EventResult.reject;
+            }
+            if (e.text == Key.DownArrow) {
+                root.highlight = Math.mod(root.highlight + 1, root.hints.length);
+            } else if (e.text == Key.UpArrow) {
+                root.highlight = Math.mod(root.highlight + root.hints.length - 1, root.hints.length);
+            } else if (e.text == Key.Return || e.text == Key.Tab) {
+                root.pick(root.hints[root.highlight].name);
+            } else if (e.text == Key.Escape) {
+                root.dismissed = true;
+            } else {
+                return EventResult.reject;
+            }
+            return EventResult.accept;
+        }
+        edited => {
+            root.dismissed = false;
+            root.edited(self.text);
+        }
     }
 }
 

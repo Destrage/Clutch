@@ -4,7 +4,7 @@
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { VarRow } from "types.slint";
-import { Button, IconButton, Icon, TextField, TextArea, Toggle, Select } from "widgets.slint";
+import { Button, IconButton, Icon, TextField, TextArea, Toggle, Select, Segmented } from "widgets.slint";
 import { ColorSwatch } from "color.slint";
 
 // A variable's name, type, options and sharing; moving and removing it.
@@ -92,6 +92,9 @@ export component VariablesPanel inherits Rectangle {
     callback act(string, string, string);
     /// The studio dock: it can be closed, and opens the Automation page for more room.
     in property <bool> docked: true;
+    /// The studio dock lists the selected scene's variables (`hidden` others aren't shown).
+    in property <bool> scene-only;
+    in property <int> hidden;
 
     /// The height that fits every row (the studio panel uses it, up to the space it has).
     out property <length> fit-height: body.preferred-height;
@@ -117,6 +120,14 @@ export component VariablesPanel inherits Rectangle {
                 font-size: Theme.font-m;
                 font-weight: 700;
                 vertical-alignment: center;
+            }
+            if root.docked: Segmented {
+                width: 150px;
+                horizontal-stretch: 0;
+                label: "Show";
+                options: ["This scene", "All"];
+                current: root.scene-only ? 0 : 1;
+                selected(i) => { root.act("scope", "", i == 0 ? "scene" : "all"); }
             }
             Rectangle { horizontal-stretch: 1; }
             if root.pending > 0: Button {
@@ -149,7 +160,13 @@ export component VariablesPanel inherits Rectangle {
                 }
             }
         }
-        if root.vars.length == 0: Text {
+        if root.vars.length == 0 && root.hidden > 0: Text {
+            text: "This scene doesn't use any variables. All shows the other " + root.hidden + ".";
+            color: Theme.text-muted;
+            font-size: Theme.font-s;
+            wrap: word-wrap;
+        }
+        if root.vars.length == 0 && root.hidden == 0: Text {
             text: "Values your scenes show: tonight's game, a logo, a countdown. Add one here, or use a setting's link button in the Inspector.";
             color: Theme.text-muted;
             font-size: Theme.font-s;

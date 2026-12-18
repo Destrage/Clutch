@@ -13,22 +13,22 @@ setup's own variables. If conditions can already read the Channel and built-in v
 
 ## What Changes
 - **Suggestions in text:** in a text source's text field (single-line and multi-line), typing `{`
-  opens a list of the names a placeholder can use: the setup's and shared variables, countdowns
-  as `countdown:<name>`, the built-ins (`uptime`, `time`, `title`, `category`) and the Channel
+  opens a list of the names a placeholder can use: the setup's and shared variables (countdowns
+  among them), the built-ins (`uptime`, `time`, `title`, `category`) and the Channel
   variables.
   - Typing more narrows the list: exact matches first, then names that start with the text, then
     names that contain it (the existing `Matching` rules).
   - Each row shows the name, its group (Setup, Shared, Built-in, Channel) and its current value,
     so `subscribers.youtube  1170` shows what will appear before it's picked.
   - Up and Down move through the list. Enter, Tab or a click inserts the name and its closing `}`
-    and puts the cursor after it. Escape, a space, or moving the cursor out of the placeholder
-    closes the list.
+    and puts the cursor after it. Escape, or moving the cursor out of the placeholder, closes
+    the list (names may hold spaces, so a space doesn't).
   - `{{` (a literal brace) opens nothing.
 - **Unknown names pointed out:** under the field, a short line lists placeholders that match no
-  name ("Unknown: `{folowers.twitch}`"), so a typo is caught before it reaches the stream.
-- **Macro picker lists everything readable:** the variable picker in If conditions also lists the
-  Channel and built-in variables, marked read-only. Set variable and Next option keep listing only
-  the variables they can change.
+  name ("No variable named `{folowers.twitch}`"), so a typo is caught before it reaches the stream.
+- **Macro picker lists everything readable:** the variable picker in If conditions lists the
+  Channel and built-in variables (it already does). Set variable and Next option keep listing
+  only the variables they can change.
 
 ## Impact
 - Affected specs: automation (variables).

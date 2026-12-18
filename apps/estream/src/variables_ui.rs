@@ -145,6 +145,36 @@ pub fn option_label(option: &str) -> String {
     }
 }
 
+/// The variable names scene `scene` uses: settings of its sources bound to a variable, and
+/// `{placeholders}` in its text sources' text (built-in and channel names included).
+pub fn used_in_scene(
+    project: &Project,
+    scene: estream_core::SceneId,
+) -> std::collections::HashSet<String> {
+    let mut used = std::collections::HashSet::new();
+    let Some(scene) = project.scene(scene) else {
+        return used;
+    };
+    scene.walk(&mut |item| {
+        let Some(source) = item.source_id().and_then(|id| project.source(id)) else {
+            return;
+        };
+        for id in source.bindings.values() {
+            if let Some(v) = estream_project::variables::by_id(&project.variables, *id) {
+                used.insert(v.name.clone());
+            }
+        }
+        if source.kind == "text"
+            && let Some(text) = source.settings.get("text").and_then(Value::as_str)
+        {
+            for (_, name) in crate::var_hints::placeholders(text) {
+                used.insert(crate::var_hints::variable_name(name).to_owned());
+            }
+        }
+    });
+    used
+}
+
 /// How many source settings are bound to `id`.
 pub fn uses(project: &Project, id: VariableId) -> usize {
     project
@@ -315,5 +345,33 @@ mod tests {
         assert_eq!(option_label("game.exe\u{1f}Cls\u{1f} "), "game.exe");
         assert_eq!(option_label("\u{1f}Cls\u{1f}Title"), "Title");
         assert_eq!(option_label("Apex Legends"), "Apex Legends");
+    }
+
+    #[test]
+    fn scene_uses_bound_and_placeholder_names() {
+        use estream_project::{SceneItem, SourceDef};
+        let mut p = Project::new_default(1920, 1080, estream_core::Rational::fps(60));
+        let logo = Variable::new("logo", VarValue::Text(String::new()));
+        let (logo_id, scene) = (logo.id, p.scenes[0].id);
+        p.variables = vec![
+            logo,
+            Variable::new("game", VarValue::Text("Apex".into())),
+            Variable::new("unused", VarValue::Text(String::new())),
+        ];
+        let text = SourceDef::new(
+            "Title",
+            "text",
+            serde_json::json!({ "text": "{game} · {followers.twitch} {{x}}" }),
+        );
+        let mut image = SourceDef::new("Logo", "image", serde_json::json!({}));
+        image.bindings.insert("file".into(), logo_id);
+        p.scenes[0].items = vec![
+            SceneItem::source(text.id),
+            SceneItem::group("Group", vec![SceneItem::source(image.id)]),
+        ];
+        p.sources = vec![text, image];
+        let mut used: Vec<_> = used_in_scene(&p, scene).into_iter().collect();
+        used.sort();
+        assert_eq!(used, ["followers.twitch", "game", "logo"]);
     }
 }
