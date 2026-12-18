@@ -8,4 +8,4 @@
 - [x] 1.4 Empty note with the count All would show
 
 ## 2. Checks
-- [ ] 2.1 In the app: switch scenes with the panel open; add a variable while on This scene
+- [x] 2.1 In the app: switch scenes with the panel open; add a variable while on This scene
