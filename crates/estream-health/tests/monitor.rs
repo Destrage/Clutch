@@ -22,6 +22,7 @@ struct Sim {
     reconnecting: bool,
     recording: bool,
     audio_gap_ms: u64,
+    hardware: bool,
 }
 
 impl Sim {
@@ -47,6 +48,7 @@ impl Sim {
             reconnecting: false,
             recording: true,
             audio_gap_ms: 0,
+            hardware: false,
         }
     }
 
@@ -74,6 +76,7 @@ impl Sim {
                 key: "record".into(),
                 name: "Recording".into(),
                 encoder: "x264".into(),
+                hardware: self.hardware,
                 frames: self.frames,
                 dropped: self.dropped,
                 bytes: self.bytes,
@@ -167,6 +170,21 @@ fn encoder_overload_raises_after_a_delay_and_clears_after_calm() {
         s.step(&mut m, 0, 0, 0);
     }
     assert_eq!(m.health(), Severity::Ok, "{:?}", m.alerts());
+}
+
+#[test]
+fn a_hardware_encoder_is_not_advised_to_those_who_have_one() {
+    let mut m = Monitor::new();
+    let mut s = Sim {
+        hardware: true,
+        ..Sim::new()
+    };
+    for _ in 0..8 {
+        s.step(&mut m, 0, 6, 0);
+    }
+    let advice = &m.alerts()[0].advice;
+    assert!(!advice.contains("hardware encoder"), "{advice}");
+    assert!(advice.contains("faster preset"), "{advice}");
 }
 
 #[test]

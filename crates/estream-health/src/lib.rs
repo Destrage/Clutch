@@ -27,6 +27,8 @@ pub struct OutputCounters {
     pub key: String,
     pub name: String,
     pub encoder: String,
+    /// The encoder runs on a GPU (decides what to advise when it can't keep up).
+    pub hardware: bool,
     pub frames: u64,
     pub dropped: u64,
     pub bytes: u64,
@@ -172,6 +174,20 @@ pub struct Monitor {
     latest_system: SystemSample,
 }
 
+/// What helps an overloaded encoder in this setup: `encodes` run at once.
+fn overload_advice(hardware: bool, encodes: usize) -> String {
+    match (hardware, encodes) {
+        (false, _) => {
+            "Use a hardware encoder (NVENC, AMF, Quick Sync) or a faster preset, or lower the resolution."
+        }
+        (true, 0..=1) => "Use a faster preset, or a smaller size or half the frame rate for this output.",
+        (true, _) => {
+            "Your graphics card is running several encodes at once. Give outputs of the same canvas the same size, preset and bitrate so they share one, use a faster preset, or lower the size or frame rate of the largest."
+        }
+    }
+    .to_owned()
+}
+
 /// Per-second delta of a counter (0 after a reset).
 fn delta(now: u64, before: Option<u64>) -> f64 {
     match before {
@@ -309,8 +325,11 @@ impl Monitor {
                         Severity::Warning
                     },
                     format!("The {} encoder is overloaded", o.name.to_lowercase()),
-                    format!("{pct:.1}% of frames dropped before encoding ({})", o.encoder),
-                    "Use a hardware encoder (NVENC, AMF, Quick Sync) or a faster preset, or lower the resolution.".to_owned(),
+                    format!(
+                        "{pct:.1}% of frames dropped before encoding ({})",
+                        o.encoder
+                    ),
+                    overload_advice(o.hardware, sample.outputs.len()),
                 )
             });
             conditions.push((format!("encoder:{}", o.key), condition, 5, 10));
@@ -331,7 +350,12 @@ impl Monitor {
                         "{recent_ms:.0} ms of audio was missing in the last 10 s and was replaced \
                          with silence to keep sound in sync with the picture"
                     ),
-                    "Close CPU-heavy apps, use a hardware encoder (NVENC, AMF, Quick Sync) or a faster preset.".to_owned(),
+                    if o.hardware {
+                        "Close CPU-heavy apps, or use a faster preset."
+                    } else {
+                        "Close CPU-heavy apps, use a hardware encoder (NVENC, AMF, Quick Sync) or a faster preset."
+                    }
+                    .to_owned(),
                 )
             });
             conditions.push((format!("audio-gap:{}", o.key), condition, 0, 10));

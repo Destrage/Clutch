@@ -53,17 +53,7 @@ impl VideoKey {
         format: estream_engine::FrameFormat,
         s: &RecordingSettings,
     ) -> Self {
-        // Only the fields the video encoder reads; the rest (paths, audio) may differ.
-        let settings = RecordingSettings {
-            codec: s.codec,
-            encoder: encoder.into(),
-            rate_control: s.rate_control,
-            bitrate_kbps: s.bitrate_kbps,
-            quality: s.quality,
-            keyframe_seconds: s.keyframe_seconds,
-            preset: s.preset,
-            ..RecordingSettings::default()
-        };
+        let settings = video_settings(s, encoder);
         Self {
             engine: engine.id(),
             canvas,
@@ -72,6 +62,21 @@ impl VideoKey {
             step: format.step,
             settings,
         }
+    }
+}
+
+/// The part of `s` the video encoder reads, with `encoder` resolved; the rest (paths, audio) may
+/// differ. Outputs of one canvas, size and frame rate share an encode when these are equal.
+pub fn video_settings(s: &RecordingSettings, encoder: &str) -> RecordingSettings {
+    RecordingSettings {
+        codec: s.codec,
+        encoder: encoder.into(),
+        rate_control: s.rate_control,
+        bitrate_kbps: s.bitrate_kbps,
+        quality: s.quality,
+        keyframe_seconds: s.keyframe_seconds,
+        preset: s.preset,
+        ..RecordingSettings::default()
     }
 }
 
@@ -306,7 +311,18 @@ impl Subscription {
             sink_closed.store(true, Ordering::Release);
             return Err(MediaError::Io(e.to_string()));
         }
-        tracing::info!(session, encoder = encoder.name, "encoder session started");
+        tracing::info!(
+            session,
+            encoder = encoder.name,
+            canvas = %canvas.name,
+            width = w,
+            height = h,
+            fps = fps.num as f64 / fps.den.max(1) as f64,
+            preset = ?settings.preset,
+            rate_control = ?settings.rate_control,
+            kbps = settings.bitrate_kbps,
+            "encoder session started"
+        );
         list.push(SessionEntry {
             id: session,
             key,

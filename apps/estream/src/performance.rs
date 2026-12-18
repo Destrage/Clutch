@@ -3,6 +3,7 @@
 
 use crate::settings::Settings;
 use estream_core::SourceId;
+use estream_media::speed::EncoderSpeed;
 use estream_media::{OutputSize, Preset, RateControl, VideoCodec, encode};
 use estream_project::SourceDef;
 
@@ -66,6 +67,10 @@ pub struct Simulated {
     pub no_hw_encoders: bool,
     /// Report the GPU as integrated.
     pub igpu: bool,
+    /// The hardware encoder's speed at the Balanced preset (1080p frames a second, one session)
+    /// instead of a measured one, and how many encoder engines the GPU has.
+    pub encoder_fps: Option<u32>,
+    pub engines: Option<u32>,
 }
 
 impl Simulated {
@@ -77,6 +82,10 @@ impl Simulated {
             match part.split_once('=') {
                 Some(("cores", v)) => s.cores = v.trim().parse().ok().filter(|n| *n > 0),
                 Some(("memory", v)) => s.memory_gb = v.trim().parse().ok().filter(|g| *g > 0.0),
+                Some(("encoder-fps", v)) => {
+                    s.encoder_fps = v.trim().parse().ok().filter(|f| *f > 0);
+                }
+                Some(("engines", v)) => s.engines = v.trim().parse().ok().filter(|n| *n > 0),
                 None if part == "no-hw-encoders" => s.no_hw_encoders = true,
                 None if part == "igpu" => s.igpu = true,
                 _ => tracing::warn!(part, "unknown {SIMULATE_VAR} entry"),
@@ -87,6 +96,24 @@ impl Simulated {
 
     pub fn from_env() -> Option<Self> {
         Self::parse(&std::env::var(SIMULATE_VAR).ok()?)
+    }
+
+    /// The simulated speeds of `encoder` (`None` without `encoder-fps`), with the presets as far
+    /// apart as NVIDIA's are.
+    pub fn speeds(&self, encoder: &str) -> Option<Vec<EncoderSpeed>> {
+        let balanced = self.encoder_fps?;
+        let engines = self.engines.unwrap_or(1);
+        let speed = |preset, single: u32| EncoderSpeed {
+            encoder: encoder.to_owned(),
+            preset,
+            single,
+            pair: single * engines.min(2),
+        };
+        Some(vec![
+            speed(Preset::Performance, balanced * 5 / 2),
+            speed(Preset::Balanced, balanced),
+            speed(Preset::Quality, (balanced * 4 / 5).max(1)),
+        ])
     }
 }
 
@@ -101,6 +128,7 @@ pub struct Hardware {
     pub memory_bytes: Option<u64>,
     /// The hardware H.264 encoder that opens, e.g. "NVIDIA NVENC H.264".
     pub hw_h264: Option<String>,
+    /// Whether the GPU of `hw_h264` also encodes HEVC and AV1 (another GPU in the PC may).
     pub hw_hevc: bool,
     pub hw_av1: bool,
     /// On a hybrid laptop (the integrated GPU drives the screen and a discrete GPU is there):
@@ -124,14 +152,16 @@ impl Hardware {
                 .find(|e| e.hardware && encode::vendor(e.name) == Some(vendor))
                 .map(|e| e.name)
         };
+        let h264 = hardware(VideoCodec::H264);
+        let same_gpu = |codec| on_same_gpu(h264.as_ref(), &encode::available(codec));
         let probed = Self {
             gpu: gpu.to_owned(),
             integrated,
             cores: std::thread::available_parallelism().map_or(1, |n| n.get()),
             memory_bytes: estream_health::system::total_memory(),
-            hw_h264: hardware(VideoCodec::H264).map(|e| e.label.to_owned()),
-            hw_hevc: hardware(VideoCodec::Hevc).is_some(),
-            hw_av1: hardware(VideoCodec::Av1).is_some(),
+            hw_h264: h264.as_ref().map(|e| e.label.to_owned()),
+            hw_hevc: same_gpu(VideoCodec::Hevc),
+            hw_av1: same_gpu(VideoCodec::Av1),
             igpu_h264: on_igpu(VideoCodec::H264),
             igpu_hevc: on_igpu(VideoCodec::Hevc),
             simulated: false,
@@ -218,6 +248,15 @@ impl Hardware {
         }
         None
     }
+}
+
+/// Whether one of `others` runs on the same GPU as the hardware encoder `first`.
+fn on_same_gpu(first: Option<&encode::EncoderInfo>, others: &[encode::EncoderInfo]) -> bool {
+    first.is_some_and(|f| {
+        others
+            .iter()
+            .any(|e| e.hardware && encode::vendor(e.name) == encode::vendor(f.name))
+    })
 }
 
 /// On a hybrid laptop, the vendor id of the integrated GPU that drives the main screen.
@@ -494,6 +533,15 @@ impl Covered {
                 && self.replay_half_fps == t.replay_half_fps
                 && self.preview_live_fps == t.preview_live_fps
         })
+    }
+
+    /// Whether only the stream bitrates differ, if anything.
+    pub fn same_but_bitrates(&self, other: &Covered) -> bool {
+        let mut other = other.clone();
+        for (o, s) in other.streams.iter_mut().zip(&self.streams) {
+            o.kbps = s.kbps;
+        }
+        *self == other
     }
 
     /// What changes from `self` to `to`, one line each ("Recording quality: 22 → 20").
@@ -902,6 +950,42 @@ mod tests {
         // Only what is given changes.
         let hw = pc(true, 16, 32).simulate(&Simulated::parse("memory=6").unwrap());
         assert_eq!((hw.cores, hw.hw_hevc), (16, true));
+    }
+
+    #[test]
+    fn simulated_encoder_speeds() {
+        let sim = Simulated::parse("encoder-fps=270,engines=2").unwrap();
+        let speeds = sim.speeds("h264_nvenc").unwrap();
+        let balanced = speeds
+            .iter()
+            .find(|s| s.preset == Preset::Balanced)
+            .unwrap();
+        assert_eq!((balanced.single, balanced.pair), (270, 540));
+        assert_eq!(
+            Simulated::parse("cores=2").unwrap().speeds("h264_nvenc"),
+            None
+        );
+    }
+
+    #[test]
+    fn codecs_belong_to_the_gpu_that_encodes_them() {
+        let info = |name: &'static str| encode::EncoderInfo {
+            name,
+            label: encode::label(name).unwrap(),
+            codec: encode::codec(name).unwrap(),
+            hardware: encode::is_hardware(name),
+        };
+        // An RTX 3080 next to Intel graphics: only the Intel GPU encodes AV1.
+        let nvenc = info("h264_nvenc");
+        assert!(on_same_gpu(
+            Some(&nvenc),
+            &[info("hevc_nvenc"), info("hevc_qsv")]
+        ));
+        assert!(!on_same_gpu(
+            Some(&nvenc),
+            &[info("av1_qsv"), info("libsvtav1")]
+        ));
+        assert!(!on_same_gpu(None, &[info("av1_qsv")]));
     }
 
     fn source(name: &str, kind: &str, settings: serde_json::Value) -> SourceDef {

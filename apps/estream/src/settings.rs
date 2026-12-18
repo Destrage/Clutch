@@ -268,6 +268,15 @@ impl EncoderProbe {
     }
 }
 
+/// How fast the hardware encoders are, measured by Optimize, and what they were measured with
+/// (as [`EncoderProbe::key`]): another driver or Clutch version is measured again.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EncoderSpeeds {
+    pub key: String,
+    pub speeds: Vec<estream_media::speed::EncoderSpeed>,
+}
+
 /// The graphics card the user picked on Settings → Performance, by name and PCI ids.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GraphicsCard {
@@ -457,6 +466,8 @@ pub struct Settings {
     pub graphics_card: Option<GraphicsCard>,
     /// The last encoder probe (see [`EncoderProbe`]).
     pub encoder_probe: Option<EncoderProbe>,
+    /// The last encoder speed test (see [`EncoderSpeeds`]).
+    pub encoder_speeds: Option<EncoderSpeeds>,
     /// The share message and the Discord webhooks that announce the stream.
     pub share: ShareSettings,
     /// Single-stream settings from before multistream; read once, migrated, never written.
@@ -991,6 +1002,7 @@ impl Default for Settings {
             preview_live_fps: 0,
             graphics_card: None,
             encoder_probe: None,
+            encoder_speeds: None,
             share: ShareSettings::default(),
             legacy_stream: None,
             legacy_key: None,

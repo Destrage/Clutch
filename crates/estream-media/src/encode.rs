@@ -178,6 +178,21 @@ pub fn label(name: &str) -> Option<&'static str> {
         .map(|(_, label, ..)| *label)
 }
 
+/// The codec an encoder writes.
+pub fn codec(name: &str) -> Option<VideoCodec> {
+    CANDIDATES
+        .iter()
+        .find(|(n, ..)| *n == name)
+        .map(|(_, _, codec, _)| *codec)
+}
+
+/// Whether an encoder, by its name or display name, runs on a GPU.
+pub fn is_hardware(name: &str) -> bool {
+    CANDIDATES
+        .iter()
+        .any(|(n, label, _, hardware)| *hardware && (*n == name || *label == name))
+}
+
 /// Resolves `"auto"` (best available) or a named encoder.
 pub fn choose(settings: &RecordingSettings) -> Result<EncoderInfo, MediaError> {
     let list = available(settings.codec);
