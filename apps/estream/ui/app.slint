@@ -359,6 +359,9 @@ export component AppWindow inherits Window {
     in-out property <bool> prelive-open;
     in property <[string]> prelive-problems;
     callback prelive-answer(bool);
+    /// The encodes don't fit the graphics card: offer Optimize.
+    in property <bool> prelive-optimize;
+    callback prelive-optimize-clicked();
     callback golive-key-edited(string);
     // The Go live window (stream details per connected platform).
     in-out property <bool> details-open;
@@ -1324,6 +1327,11 @@ export component AppWindow inherits Window {
 
     if root.prelive-open: GoLiveCheckDialog {
         problems: root.prelive-problems;
+        optimize: root.prelive-optimize;
+        optimize-clicked => {
+            root.prelive-optimize-clicked();
+            main-keys.focus();
+        }
         answer(go) => {
             root.prelive-answer(go);
             main-keys.focus();

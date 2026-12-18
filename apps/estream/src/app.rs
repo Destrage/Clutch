@@ -383,6 +383,9 @@ pub struct App {
     /// A new encoder probe result waiting to be saved in settings.
     encoder_probe: Arc<Mutex<Option<crate::settings::EncoderProbe>>>,
     perf_pending: Option<crate::performance::Profile>,
+    /// The encoder speed test, while it runs, and what its end (and the upload test's) leads to.
+    speed_test: Option<crate::encoder_probe::Measurement>,
+    speed_for: Option<SpeedFor>,
     perf_revert: Option<crate::performance::Covered>,
     /// Low-end PC's optional changes the user ticked, by position in the list.
     perf_ticked: Vec<bool>,
@@ -1222,6 +1225,15 @@ fn preview_notice(missing: &[(String, String, String)]) -> String {
     text
 }
 
+/// What waits for the encoder speed test.
+#[derive(Clone, Debug, PartialEq)]
+enum SpeedFor {
+    /// Optimize shows its recommendation.
+    Optimize,
+    /// First run applied these settings; they are fitted to the encoder if still unchanged.
+    FirstRun(Box<crate::performance::Covered>),
+}
+
 /// A stream start held back by "Go live anyway?".
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PendingStart {
@@ -1524,6 +1536,8 @@ impl App {
             hardware: Arc::default(),
             encoder_probe: Arc::default(),
             perf_pending: None,
+            speed_test: None,
+            speed_for: None,
             perf_ticked: Vec::new(),
             perf_revert: None,
             gpu_card_started,
@@ -4373,6 +4387,7 @@ impl App {
         self.tick_details();
         self.poll_share();
         self.tick_upload_test();
+        self.tick_speed_test();
         if self.visibility_at.elapsed() >= Duration::from_millis(250) {
             self.visibility_at = Instant::now();
             let now = window_visibility(w.window());
@@ -7699,7 +7714,10 @@ impl App {
         let check = origin != crate::confirm::Origin::Now
             && !self.settings.enabled_destinations().is_empty();
         if check && let Some(w) = self.window() {
-            let problems = prelive_problems(&self.program_problems(), w.get_mic_state());
+            let mut problems = prelive_problems(&self.program_problems(), w.get_mic_state());
+            let overload = self.encode_context().warning(&self.settings);
+            w.set_prelive_optimize(overload.is_some());
+            problems.extend(overload);
             if !problems.is_empty() {
                 w.set_prelive_problems(ModelRc::new(VecModel::from(
                     problems
@@ -7732,6 +7750,18 @@ impl App {
             && self.stream.is_none()
         {
             self.run_start(start);
+        }
+    }
+
+    /// The check's Optimize button: shows what would make the encodes fit, instead of going live.
+    pub fn prelive_optimize(&mut self) {
+        self.prelive_answer(false);
+        self.finish_optimize();
+        self.perf_ticked.clear();
+        self.refresh_settings_form();
+        if let Some(w) = self.window() {
+            w.set_settings_page(0);
+            w.set_settings_open(true);
         }
     }
 
@@ -11038,11 +11068,157 @@ impl App {
             .into_iter()
             .map(|p| p.0)
             .collect();
-        crate::performance::Covered::read(&self.settings).with_profile(
-            profile,
-            &self.hardware(),
-            &bitrates,
-        )
+        let hw = self.hardware();
+        let target =
+            crate::performance::Covered::read(&self.settings).with_profile(profile, &hw, &bitrates);
+        // A heavier profile than the recommended one is the user's own choice: it stays as it
+        // is, and going live warns when it doesn't fit.
+        if profile.index() > crate::performance::recommend(&hw).index() {
+            return target;
+        }
+        let mut fitted = self.settings.clone();
+        target.write(&mut fitted);
+        match self.encode_context().fit(&mut fitted) {
+            Some(_) => crate::performance::Covered::read(&fitted),
+            None => target,
+        }
+    }
+
+    /// The profile in use: its own settings, or those fitted to this PC's encoder.
+    fn current_profile(&self) -> Option<crate::performance::Profile> {
+        let now = crate::performance::Covered::read(&self.settings);
+        now.profile(&self.hardware()).or_else(|| {
+            crate::performance::Profile::ALL
+                .into_iter()
+                .find(|p| self.profile_target(*p).same_but_bitrates(&now))
+        })
+    }
+
+    /// What decides whether this setup's encodes fit the graphics card.
+    fn encode_context(&self) -> crate::encode_load::Context {
+        let canvases = self.engine.as_ref().map_or_else(Vec::new, |e| {
+            e.snapshot()
+                .canvases
+                .iter()
+                .map(|c| crate::encode_load::Canvas {
+                    id: c.id,
+                    width: c.width,
+                    height: c.height,
+                    fps: c.fps.as_f64(),
+                })
+                .collect()
+        });
+        crate::encode_load::Context {
+            canvases,
+            speeds: self.encoder_speeds(),
+            also: crate::encode_load::Also {
+                replay: self.replay.is_some() || self.settings.clips.mode,
+                recording: self.recording.is_some(),
+            },
+        }
+    }
+
+    /// The measured encoder speeds (empty before a test, or after a driver or Clutch update).
+    fn encoder_speeds(&self) -> Vec<estream_media::speed::EncoderSpeed> {
+        if let Some(sim) = crate::performance::Simulated::from_env() {
+            // Until the hardware probe is done, asking for the encoders would wait for it.
+            return self
+                .hardware_known()
+                .then(|| self.hardware_h264().first().and_then(|e| sim.speeds(e)))
+                .flatten()
+                .unwrap_or_default();
+        }
+        let key = crate::settings::EncoderProbe::key(&self.gpu.gpus);
+        self.settings
+            .encoder_speeds
+            .as_ref()
+            .filter(|s| s.key == key)
+            .map(|s| s.speeds.clone())
+            .unwrap_or_default()
+    }
+
+    /// The hardware H.264 encoders that open here, best first.
+    fn hardware_h264(&self) -> Vec<String> {
+        estream_media::encode::available(estream_media::VideoCodec::H264)
+            .into_iter()
+            .filter(|e| e.hardware)
+            .map(|e| e.name.to_owned())
+            .collect()
+    }
+
+    /// Whether a game or an output uses the graphics card: a speed test would make the game
+    /// stutter, and measure too little.
+    fn encoders_busy(&self) -> bool {
+        self.stream.is_some()
+            || self.recording.is_some()
+            || self.replay.is_some()
+            || self.clipper.current_game().is_some()
+    }
+
+    /// Measures the hardware encoders for `purpose`, unless that is done already or they are
+    /// in use.
+    fn start_speed_test(&mut self, purpose: SpeedFor) {
+        if self.speed_test.is_none() {
+            if self.encoders_busy() || !self.encoder_speeds().is_empty() {
+                return;
+            }
+            self.ensure_hardware();
+            let encoders = self.hardware_h264();
+            if encoders.is_empty() || crate::performance::Simulated::from_env().is_some() {
+                return;
+            }
+            self.speed_test = Some(crate::encoder_probe::measure(encoders));
+        }
+        self.speed_for = Some(purpose);
+    }
+
+    /// Picks up the encoder speed test's result and acts on what waits for it.
+    fn tick_speed_test(&mut self) {
+        let Some(test) = &self.speed_test else { return };
+        let result = if self.encoders_busy() {
+            Err("a game, stream or recording started".into())
+        } else if let Some(result) = test.result() {
+            result
+        } else {
+            return;
+        };
+        self.speed_test = None;
+        match result {
+            Ok(speeds) => {
+                tracing::info!(?speeds, "encoder speeds measured");
+                self.settings.encoder_speeds = Some(crate::settings::EncoderSpeeds {
+                    key: crate::settings::EncoderProbe::key(&self.gpu.gpus),
+                    speeds,
+                });
+                self.settings.save(&self.paths.settings());
+            }
+            Err(e) => tracing::warn!(error = %e, "encoder speeds not measured"),
+        }
+        match self.speed_for.take() {
+            // The upload test may still run: its end finishes Optimize then.
+            Some(SpeedFor::Optimize) if self.upload_test.is_none() => self.finish_optimize(),
+            Some(SpeedFor::FirstRun(applied))
+                if *applied == crate::performance::Covered::read(&self.settings) =>
+            {
+                let profile = crate::performance::recommend(&self.hardware());
+                self.profile_target(profile).write(&mut self.settings);
+                self.settings.save(&self.paths.settings());
+            }
+            _ => {}
+        }
+        if self.window().is_some_and(|w| w.get_settings_open()) {
+            self.refresh_settings_form();
+        }
+    }
+
+    /// Shows Optimize's recommendation, once neither of its tests runs any more.
+    fn finish_optimize(&mut self) {
+        if self.speed_test.is_some() {
+            self.speed_for = Some(SpeedFor::Optimize);
+            return;
+        }
+        self.ensure_hardware();
+        self.perf_pending = Some(crate::performance::recommend(&self.hardware()));
     }
 
     /// Starts an upload speed test, unless one runs already or the stream is live (the test
@@ -11086,10 +11262,7 @@ impl App {
             Err(e) => self.upload_error = Some(e),
         }
         match purpose {
-            UploadFor::Optimize => {
-                self.ensure_hardware();
-                self.perf_pending = Some(crate::performance::recommend(&self.hardware()));
-            }
+            UploadFor::Optimize => self.finish_optimize(),
             UploadFor::Retest => {}
             UploadFor::GoLive => {
                 if let Some(w) = self.window()
@@ -11190,19 +11363,40 @@ impl App {
             .iter()
             .map(|d| d.name.clone())
             .collect();
+        let target = self.perf_pending.map(|p| self.profile_target(p));
         let notes: Vec<Option<&str>> = self
             .bitrate_plan(self.perf_pending.map(|p| p.output()))
             .into_iter()
-            .map(|p| p.1)
+            .enumerate()
+            .map(|(i, (kbps, note))| {
+                let set = target
+                    .as_ref()
+                    .and_then(|t| t.streams.get(i))
+                    .map(|s| s.kbps);
+                match (kbps, set) {
+                    (Some(planned), Some(set)) if set < planned => {
+                        Some("so your graphics card keeps up")
+                    }
+                    _ => note,
+                }
+            })
             .collect();
         let (cards, gpu_card, note, warning) = self.gpu_card_fields();
-        let changes: Vec<SharedString> = self
-            .perf_pending
-            .map(|p| now.changes(&self.profile_target(p), &names, &notes))
-            .unwrap_or_default()
-            .into_iter()
-            .map(SharedString::from)
-            .collect();
+        let mut changes = target
+            .as_ref()
+            .map(|t| now.changes(t, &names, &notes))
+            .unwrap_or_default();
+        if let Some(t) = target.as_ref().filter(|_| !changes.is_empty()) {
+            let encodes = self.encode_context();
+            let mut after = self.settings.clone();
+            t.write(&mut after);
+            if let (Some(before), Some(after)) =
+                (encodes.load(&self.settings), encodes.load(&after))
+            {
+                changes.insert(0, crate::encode_load::load_line((before, after)));
+            }
+        }
+        let changes: Vec<SharedString> = changes.into_iter().map(SharedString::from).collect();
         let suggestions = self.perf_suggestions();
         let suggest: Vec<SharedString> = suggestions.iter().map(|s| s.text().into()).collect();
         let ticked: Vec<bool> = (0..suggestions.len())
@@ -11211,7 +11405,7 @@ impl App {
         SettingsForm {
             perf_suggest: ModelRc::new(VecModel::from(suggest)),
             perf_suggest_on: ModelRc::new(VecModel::from(ticked)),
-            perf_current: now.profile(&hw).map_or(-1, |p| p.index() as i32),
+            perf_current: self.current_profile().map_or(-1, |p| p.index() as i32),
             perf_recommended: if known {
                 recommend(&hw).index() as i32
             } else {
@@ -11228,7 +11422,7 @@ impl App {
             perf_can_revert: self.perf_revert.is_some(),
             perf_upload: self.upload_line().into(),
             perf_upload_note: self.upload_note().into(),
-            perf_testing: self.upload_test.is_some(),
+            perf_testing: self.upload_test.is_some() || self.speed_for == Some(SpeedFor::Optimize),
             perf_live: self.stream.is_some(),
             gpu_cards: ModelRc::new(VecModel::from(cards)),
             gpu_card,
@@ -11459,11 +11653,13 @@ impl App {
             profile = profile.label(),
             "first run: performance profile applied"
         );
+        let applied = crate::performance::Covered::read(&self.settings);
+        self.start_speed_test(SpeedFor::FirstRun(Box::new(applied)));
     }
 
     /// Settings → Performance: one button. Returns false if `field` isn't a performance one.
     fn performance_setting(&mut self, field: &str, value: f32) -> bool {
-        use crate::performance::{Profile, recommend};
+        use crate::performance::Profile;
         let i = value.round().max(0.0) as usize;
         match field {
             "perf-pick" => {
@@ -11478,9 +11674,9 @@ impl App {
             }
             "perf-optimize" => {
                 // The upload is tested first (not while live: the stream uses it).
+                self.start_speed_test(SpeedFor::Optimize);
                 if !self.start_upload_test(UploadFor::Optimize) {
-                    self.ensure_hardware();
-                    self.perf_pending = Some(recommend(&self.hardware()));
+                    self.finish_optimize();
                 }
             }
             "perf-retest" => {
@@ -12482,6 +12678,8 @@ impl App {
         let encoder_name = |s: &estream_media::OutputStats| {
             s.encoder.lock().map(|e| e.clone()).unwrap_or_default()
         };
+        let hardware =
+            |s: &estream_media::OutputStats| estream_media::encode::is_hardware(&encoder_name(s));
         let mut outputs = Vec::new();
         if let Some(rec) = &self.recording {
             let s = rec.stats();
@@ -12489,6 +12687,7 @@ impl App {
                 key: "record".into(),
                 name: "Recording".into(),
                 encoder: encoder_name(s),
+                hardware: hardware(s),
                 frames: s.frames.load(Relaxed),
                 dropped: s.dropped.load(Relaxed),
                 bytes: s.bytes.load(Relaxed),
@@ -12502,6 +12701,7 @@ impl App {
                 key: "replay".into(),
                 name: "Replay buffer".into(),
                 encoder: encoder_name(s),
+                hardware: hardware(s),
                 frames: s.frames.load(Relaxed),
                 dropped: s.dropped.load(Relaxed),
                 bytes: s.bytes.load(Relaxed),
@@ -12522,6 +12722,7 @@ impl App {
                         "Stream".into()
                     },
                     encoder: encoder_name(s),
+                    hardware: hardware(s),
                     frames: s.frames.load(Relaxed),
                     dropped: s.dropped.load(Relaxed),
                     bytes: s.bytes.load(Relaxed),
@@ -12557,12 +12758,13 @@ impl App {
             system: self.system.latest(),
         });
         for alert in raised {
+            tracing::warn!(id = %alert.id, detail = %alert.detail, "health alert");
             let problem = alert.severity == estream_health::Severity::Problem;
             let text = format!("{} — {}", alert.title, alert.advice);
             // The encoder or the renderer can't keep up during a game: offer a lighter profile.
             let costly = alert.id.starts_with("encoder:") || alert.id.starts_with("render-lag:");
             let lighter = if costly && self.clipper.current_game().is_some() {
-                match crate::performance::Covered::read(&self.settings).profile(&self.hardware()) {
+                match self.current_profile() {
                     Some(p) => p.lighter(),
                     None => Some(crate::performance::Profile::Gaming),
                 }
@@ -18069,6 +18271,7 @@ pub fn install(app: &Shared, w: &AppWindow) -> Vec<slint::Timer> {
     on!(on_golive_go, |a| a.golive_go());
     on!(on_golive_signin, |a| a.golive_signin());
     on!(on_prelive_answer, |a, go| a.prelive_answer(go));
+    on!(on_prelive_optimize_clicked, |a| a.prelive_optimize());
     on!(on_golive_more, |a| a.golive_more());
     on!(on_go_live_clicked, |a| a.go_live_clicked());
     on!(on_details_text, |a, i, field, value| a

@@ -12,6 +12,7 @@ mod clips;
 mod confirm;
 mod deck_status;
 mod emotes;
+mod encode_load;
 mod encoder_probe;
 mod file_dialog;
 mod golive;
@@ -176,6 +177,10 @@ fn main() -> anyhow::Result<()> {
     // Opens each video encoder once and prints those that work (see `encoder_probe`).
     if std::env::args().any(|a| a == encoder_probe::FLAG) {
         std::process::exit(encoder_probe::run_child());
+    }
+    // Measures the hardware encoders it is given and prints their speeds.
+    if let Some(names) = encoder_probe::measure_request(std::env::args()) {
+        std::process::exit(encoder_probe::run_measure_child(&names));
     }
     let paths = Paths::new();
     // Clutch was called eStream up to 0.2: take its settings folder over on the first start.

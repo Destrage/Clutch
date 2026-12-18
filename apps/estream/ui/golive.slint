@@ -806,6 +806,9 @@ export component GoLiveCheckDialog inherits Modal {
     in property <[string]> problems;
     /// `true`: Go live anyway; `false`: Fix it.
     callback answer(bool);
+    /// Whether Optimize would help (the graphics card can't keep up).
+    in property <bool> optimize;
+    callback optimize-clicked();
 
     card-width: 480px;
     fixed-frame: true;
@@ -851,7 +854,14 @@ export component GoLiveCheckDialog inherits Modal {
         HorizontalLayout {
             spacing: 8px;
             Rectangle { horizontal-stretch: 1; }
-            Button { text: "Fix it"; kind: "primary"; clicked => { root.answer(false); } }
+            if root.optimize: Button {
+                text: "Optimize";
+                kind: "primary";
+                has-icon: true;
+                icon: Icons.sparkles;
+                clicked => { root.optimize-clicked(); }
+            }
+            Button { text: "Fix it"; kind: root.optimize ? "default" : "primary"; clicked => { root.answer(false); } }
             Button {
                 text: "Go live anyway";
                 kind: "live";

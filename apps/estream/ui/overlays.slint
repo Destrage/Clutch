@@ -1696,12 +1696,12 @@ export component SettingsDialog inherits Modal {
                         VerticalLayout {
                             alignment: center;
                             Button {
-                                text: root.form.perf-testing ? "Testing upload…" : "Optimize for this PC";
+                                text: root.form.perf-testing ? "Testing this PC…" : "Optimize for this PC";
                                 kind: "primary";
                                 has-icon: true;
                                 icon: Icons.sparkles;
                                 enabled: !root.form.perf-testing;
-                                tooltip: "Tests your upload speed, then recommends a profile from this PC's encoder, processor and memory, with stream bitrates that fit your upload";
+                                tooltip: "Tests your upload and how fast your graphics card encodes, then recommends settings your PC and connection can keep up with";
                                 clicked => { root.set("perf-optimize", 0); }
                             }
                         }

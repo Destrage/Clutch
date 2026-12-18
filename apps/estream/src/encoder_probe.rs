@@ -6,15 +6,24 @@
 
 use crate::settings::EncoderProbe;
 use estream_media::encode;
+use estream_media::speed::EncoderSpeed;
 use std::io::Read;
 use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
 /// The command-line flag that makes Clutch probe, print the encoders that open and exit.
 pub const FLAG: &str = "--probe-encoders";
 
-/// The longest the child may take.
+/// Followed by encoder names (comma separated): makes Clutch measure them, print and exit.
+pub const MEASURE_FLAG: &str = "--measure-encoders";
+
+/// The longest the probing child may take.
 const TIMEOUT: Duration = Duration::from_secs(25);
+/// The longest the measuring child may take: about two seconds per encoder and preset.
+const MEASURE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Runs in the child: prints one encoder name per line.
 pub fn run_child() -> i32 {
@@ -55,11 +64,85 @@ pub fn start(
     }
 }
 
+/// The encoders to measure, when these are the measuring child's arguments.
+pub fn measure_request(args: impl Iterator<Item = String>) -> Option<Vec<String>> {
+    let mut args = args.skip_while(|a| a != MEASURE_FLAG);
+    args.next()?;
+    let names = args.next().unwrap_or_default();
+    Some(names.split(',').map(str::to_owned).collect())
+}
+
+/// Runs in the measuring child.
+pub fn run_measure_child(names: &[String]) -> i32 {
+    estream_media::speed::measure_and_print(names);
+    0
+}
+
+/// What a measurement returns: the speeds, or why there are none.
+pub type Speeds = Result<Vec<EncoderSpeed>, String>;
+
+/// A running measurement. Dropping it ends the measuring process.
+pub struct Measurement {
+    rx: Receiver<Speeds>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Measurement {
+    /// The result, once it is there.
+    pub fn result(&self) -> Option<Speeds> {
+        match self.rx.try_recv() {
+            Ok(speeds) => Some(speeds),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Err("the test stopped".into())),
+        }
+    }
+}
+
+impl Drop for Measurement {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+    }
+}
+
+/// Measures `encoders` in a child process, without blocking.
+pub fn measure(encoders: Vec<String>) -> Measurement {
+    let (tx, rx) = channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopped = stop.clone();
+    let _ = std::thread::Builder::new()
+        .name("encoder speed".into())
+        .spawn(move || {
+            let names = encoders.join(",");
+            let result = run(&[MEASURE_FLAG, &names], MEASURE_TIMEOUT, &stopped).and_then(|text| {
+                let speeds: Vec<EncoderSpeed> =
+                    text.lines().filter_map(EncoderSpeed::parse).collect();
+                if speeds.is_empty() {
+                    return Err("no encoder could be measured".into());
+                }
+                Ok(speeds)
+            });
+            let _ = tx.send(result);
+        });
+    Measurement { rx, stop }
+}
+
 fn probe_in_child() -> Result<Vec<String>, String> {
+    let started = Instant::now();
+    let encoders = parse(&run(&[FLAG], TIMEOUT, &AtomicBool::new(false))?);
+    tracing::info!(
+        ms = started.elapsed().as_millis() as u64,
+        ?encoders,
+        "video encoders probed in a child process"
+    );
+    Ok(encoders)
+}
+
+/// Runs Clutch with `args` and returns what it prints, killing it after `timeout` or on `stop`.
+fn run(args: &[&str], timeout: Duration, stop: &AtomicBool) -> Result<String, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut command = Command::new(exe);
     command
-        .arg(FLAG)
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -81,10 +164,10 @@ fn probe_in_child() -> Result<Vec<String>, String> {
     let status = loop {
         match child.try_wait().map_err(|e| e.to_string())? {
             Some(status) => break status,
-            None if started.elapsed() > TIMEOUT => {
+            None if started.elapsed() > timeout || stop.load(Ordering::Acquire) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err("timed out".into());
+                return Err("timed out or stopped".into());
             }
             None => std::thread::sleep(Duration::from_millis(20)),
         }
@@ -93,13 +176,7 @@ fn probe_in_child() -> Result<Vec<String>, String> {
     if !status.success() {
         return Err(format!("exited with {status}"));
     }
-    let encoders = parse(&text);
-    tracing::info!(
-        ms = started.elapsed().as_millis() as u64,
-        ?encoders,
-        "video encoders probed in a child process"
-    );
-    Ok(encoders)
+    Ok(text)
 }
 
 /// The encoder names in the child's output (other lines are ignored).
@@ -114,6 +191,17 @@ fn parse(text: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_measuring_child_gets_its_encoders() {
+        let args = |list: &[&str]| {
+            let list: Vec<String> = list.iter().map(|a| a.to_string()).collect();
+            measure_request(list.into_iter())
+        };
+        let names = args(&["clutch", MEASURE_FLAG, "h264_nvenc,h264_qsv"]).unwrap();
+        assert_eq!(names, ["h264_nvenc", "h264_qsv"]);
+        assert_eq!(args(&["clutch", FLAG]), None);
+    }
 
     #[test]
     fn reads_encoder_names_only() {

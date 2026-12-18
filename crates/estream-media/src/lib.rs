@@ -20,13 +20,14 @@ pub mod player;
 pub mod settings;
 pub mod soundboard;
 pub mod sounds;
+pub mod speed;
 pub mod stream;
 pub mod thumbnail;
 pub mod trim;
 pub mod vcam;
 pub mod webm;
 
-pub use hub::encoder_sessions;
+pub use hub::{encoder_sessions, video_settings};
 pub use multistream::{Destination, LiveDestination, MultiStream};
 pub use output::{MAX_REPLAY_SECONDS, OutputStats, Recording, ReplayBuffer, SavedClip};
 pub use settings::{
