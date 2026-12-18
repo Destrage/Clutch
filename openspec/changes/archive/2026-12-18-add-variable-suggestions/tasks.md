@@ -21,6 +21,6 @@
       read-only label, since conditions only read)
 
 ## 4. Checks
-- [ ] 4.1 In the app: type `{fol` in a text source, pick `followers.twitch`, see the value on the
+- [x] 4.1 In the app: type `{fol` in a text source, pick `followers.twitch`, see the value on the
       canvas; undo removes it in one step
-- [ ] 4.2 Docs (variables.md) and TESTING.md
+- [x] 4.2 Docs (variables.md) and TESTING.md
