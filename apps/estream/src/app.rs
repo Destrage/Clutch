@@ -9297,6 +9297,16 @@ impl App {
         self.clips_ui.recordings
     }
 
+    /// The game a clip's folder names ("Clips/Apex Legends/…"), if it sits in one.
+    fn game_folder_of(&self, path: &std::path::Path) -> Option<String> {
+        let parent = path.parent()?;
+        if parent == self.clipper.library.root() {
+            return None;
+        }
+        let name = parent.file_name()?.to_string_lossy().into_owned();
+        (name != "Other").then_some(name)
+    }
+
     /// Deletes a clip or recording of the shown library with its sidecar, thumbnail, scrub
     /// frames and (for a recording) its marker file.
     fn delete_entry(&mut self, path: &std::path::Path) -> Result<(), String> {
@@ -9400,11 +9410,40 @@ impl App {
         clip.meta.display_title()
     }
 
-    /// Picks up a recording's finished details and starts the next recording that needs them.
+    /// Picks up a recording's (or a bare clip's) finished details and starts the next one of
+    /// the shown library that needs them.
     fn tick_recording_details(&mut self) -> bool {
         let mut changed = false;
+        let recordings = self.showing_recordings();
         if let Some((path, details)) = self.clips_ui.poll_details() {
+            // A clip file with no sidecar (one copied or moved into the Clips folder): its
+            // length and thumbnail come from the file, like a recording's.
+            let clip = self.clipper.library.get(&path).map(|c| c.meta.clone());
             match details {
+                Ok(meta) if clip.is_some() => {
+                    // Only while it still has no length: a clip being saved gets its own sidecar.
+                    if let Some(old) = clip.filter(|c| c.duration <= 0.0) {
+                        let meta = estream_clips::ClipMeta {
+                            game: old
+                                .game
+                                .or(meta.game.clone())
+                                .or_else(|| self.game_folder_of(&path)),
+                            title: old.title,
+                            favorite: old.favorite,
+                            tags: old.tags,
+                            created: old.created,
+                            ..meta
+                        };
+                        let length = meta.duration;
+                        if let Err(e) = self.clipper.library.add(&path, meta) {
+                            tracing::warn!(error = %e, "couldn't save a clip's details");
+                        }
+                        if self.clips_ui.selected.as_ref() == Some(&path) {
+                            self.clips_ui.select(Some((&path, length)));
+                        }
+                        changed = true;
+                    }
+                }
                 Ok(meta) => {
                     // Keep what the user set meanwhile (title, favorite).
                     let meta = match self.recordings.get(&path) {
@@ -9430,15 +9469,32 @@ impl App {
             }
         }
         if !self.clips_ui.details_busy() {
-            let next = self
-                .recordings
-                .clips()
-                .iter()
-                .filter(|c| c.meta.duration <= 0.0)
-                .map(|c| c.path.clone())
-                .find(|p| {
-                    !self.clips_ui.details_failed.contains(p) && !self.recording_in_progress(p)
-                });
+            let next = if recordings {
+                self.recordings
+                    .clips()
+                    .iter()
+                    .filter(|c| c.meta.duration <= 0.0)
+                    .map(|c| c.path.clone())
+                    .find(|p| {
+                        !self.clips_ui.details_failed.contains(p) && !self.recording_in_progress(p)
+                    })
+            } else {
+                // Skips files written in the last half minute: a clip may still be saving.
+                let settled = |p: &std::path::Path| {
+                    std::fs::metadata(p)
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|t| t.elapsed().ok())
+                        .is_some_and(|age| age >= Duration::from_secs(30))
+                };
+                self.clipper
+                    .library
+                    .clips()
+                    .iter()
+                    .filter(|c| c.meta.duration <= 0.0)
+                    .map(|c| c.path.clone())
+                    .find(|p| !self.clips_ui.details_failed.contains(p) && settled(p))
+            };
             if let Some(path) = next {
                 self.clips_ui.start_details(path);
             }
@@ -9482,9 +9538,7 @@ impl App {
             self.refresh_recordings();
             changed = true;
         }
-        if self.showing_recordings() {
-            changed |= self.tick_recording_details();
-        }
+        changed |= self.tick_recording_details();
         let cache = self.paths.clip_previews();
         let hovered = self.clips_ui.hovered.clone();
         if self.clips_ui.poll_scrub(&cache, hovered.as_deref()) {

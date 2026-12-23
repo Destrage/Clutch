@@ -124,6 +124,8 @@ export component IconButton inherits Rectangle {
     in property <length> size: 28px;
     in property <length> icon-size: 16px;
     in property <color> tint: toggled ? Theme.accent : Theme.text-muted;
+    /// The pointer is over the button (a row can stay lit while its button is hovered).
+    out property <bool> hovered: ta.has-hover;
     callback clicked;
 
     width: size;
@@ -659,7 +661,9 @@ export component Slider inherits Rectangle {
     callback changed(float);
     callback committed();
 
-    property <float> ratio: (value - minimum) / (maximum - minimum);
+    // Kept on the track even when the value is past either end (a position beyond a length
+    // that isn't known yet).
+    property <float> ratio: clamp((value - minimum) / max(maximum - minimum, 0.000001), 0, 1);
     height: 20px;
     accessible-role: slider;
     accessible-label: label;

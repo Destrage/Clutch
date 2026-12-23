@@ -25,11 +25,14 @@ struct Gain {
 }
 
 impl Gain {
+    /// The factor samples are multiplied by.
     fn get(&self) -> f32 {
         if self.muted.load(Ordering::Relaxed) {
             0.0
         } else {
-            f32::from_bits(self.volume.load(Ordering::Relaxed))
+            // Cubed: the slider follows loudness as heard (half is about -18 dB, a tenth about
+            // -60 dB) instead of the top half barely changing anything.
+            f32::from_bits(self.volume.load(Ordering::Relaxed)).powi(3)
         }
     }
 }
@@ -230,6 +233,6 @@ mod tests {
         };
         assert_eq!(gain.get(), 0.0);
         gain.muted.store(false, Ordering::Relaxed);
-        assert_eq!(gain.get(), 0.5);
+        assert_eq!(gain.get(), 0.125);
     }
 }
