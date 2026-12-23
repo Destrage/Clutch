@@ -5,7 +5,8 @@
 //! repeats of the same edit (dragging a trim handle) coalesce into one undo step.
 
 use crate::model::{
-    Format, MAX_SPEED, MIN_SEGMENT, MIN_SPEED, Mix, Montage, Music, Segment, Title, Transition,
+    Format, Framing, MAX_SPEED, MIN_SEGMENT, MIN_SPEED, Mix, Montage, Music, Role, Segment, Title,
+    Transition,
 };
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
@@ -58,6 +59,10 @@ pub enum MontageCommand {
     /// Output size and frame rate (crops are kept; the editor recomputes them if asked).
     SetFormat {
         format: Format,
+    },
+    /// How pictures of another shape are framed (segments with their own keep it).
+    SetFraming {
+        framing: Framing,
     },
     SetFadeOut {
         secs: f32,
@@ -114,7 +119,21 @@ impl MontageCommand {
                 transition,
             } => {
                 check_segment(&segment)?;
-                let index = index.min(m.segments.len());
+                // Content goes between the intro and the outro; those go at their end.
+                let index = match segment.role {
+                    Role::Content => {
+                        let content = m.content();
+                        index.clamp(content.start, content.end)
+                    }
+                    Role::Intro if m.intro().is_some() => {
+                        return Err(EditError::Invalid("there's an intro already".into()));
+                    }
+                    Role::Outro if m.outro().is_some() => {
+                        return Err(EditError::Invalid("there's an outro already".into()));
+                    }
+                    Role::Intro => 0,
+                    Role::Outro => m.segments.len(),
+                };
                 m.segments.insert(index, segment);
                 if m.segments.len() > 1 {
                     // The transition goes before the new segment, or after it when it's first.
@@ -145,17 +164,30 @@ impl MontageCommand {
                 if from >= n || to >= n {
                     return Err(EditError::NoSegment(from.max(to)));
                 }
+                if !m.segments[from].role.is_content() {
+                    return Err(EditError::Invalid(
+                        "the intro and outro stay at the ends".into(),
+                    ));
+                }
+                // Content stays between the intro and the outro.
+                let content = m.content();
+                let to = to.clamp(
+                    content.start,
+                    content.end.saturating_sub(1).max(content.start),
+                );
                 let segment = m.segments.remove(from);
                 m.segments.insert(to, segment);
                 // Transitions belong to the gaps, not the segments: they stay in place.
                 MoveSegment { from: to, to: from }
             }
-            SetSegment { index, segment } => {
+            SetSegment { index, mut segment } => {
                 check_segment(&segment)?;
                 let slot = m
                     .segments
                     .get_mut(index)
                     .ok_or(EditError::NoSegment(index))?;
+                // A replaced intro is still the intro (and content stays content).
+                segment.role = slot.role;
                 let old = std::mem::replace(slot, segment);
                 SetSegment {
                     index,
@@ -215,6 +247,9 @@ impl MontageCommand {
                     format: std::mem::replace(&mut m.format, format),
                 }
             }
+            SetFraming { framing } => SetFraming {
+                framing: std::mem::replace(&mut m.framing, framing),
+            },
             SetFadeOut { secs } => SetFadeOut {
                 secs: std::mem::replace(&mut m.fade_out, secs.clamp(0.0, 10.0)),
             },
@@ -241,6 +276,11 @@ impl MontageCommand {
     /// Splits segment `index` at `offset` seconds into it (timeline seconds).
     pub fn split(m: &mut Montage, index: usize, offset: f64) -> Result<MontageCommand, EditError> {
         let seg = m.segments.get(index).ok_or(EditError::NoSegment(index))?;
+        if !seg.role.is_content() {
+            return Err(EditError::Invalid(
+                "the intro and outro play whole: trim them instead".into(),
+            ));
+        }
         if offset < MIN_SEGMENT || offset > seg.length() - MIN_SEGMENT {
             return Err(EditError::Invalid(
                 "too close to the segment's edge to split".into(),
@@ -554,5 +594,102 @@ mod tests {
             MontageCommand::split(&mut m, 0, 0.05).is_err(),
             "too close to the edge"
         );
+    }
+
+    /// `base()` with an intro first and an outro last (five segments).
+    fn with_bookends() -> Montage {
+        let mut m = base();
+        let intro = Segment::bookend(m.new_id(), "C:/c/intro.mp4", 3.0, Role::Intro);
+        let outro = Segment::bookend(m.new_id(), "C:/c/outro.mp4", 3.0, Role::Outro);
+        for segment in [intro, outro] {
+            MontageCommand::InsertSegment {
+                index: 99,
+                segment,
+                transition: Transition::Cut,
+            }
+            .apply(&mut m)
+            .unwrap_or_else(|e| panic!("{e}"));
+        }
+        m
+    }
+
+    #[test]
+    fn bookends_go_to_their_ends_and_stay_there() {
+        let mut m = with_bookends();
+        assert_eq!(
+            (m.intro(), m.outro(), m.content()),
+            (Some(0), Some(4), 1..4)
+        );
+        assert_eq!(m.transitions.len(), 4);
+        // A second intro is refused.
+        let again = Segment::bookend(m.new_id(), "C:/c/x.mp4", 2.0, Role::Intro);
+        assert!(
+            MontageCommand::InsertSegment {
+                index: 0,
+                segment: again,
+                transition: Transition::Cut
+            }
+            .apply(&mut m)
+            .is_err()
+        );
+        // The intro can't move; content dropped past the outro lands before it.
+        assert!(
+            MontageCommand::MoveSegment { from: 0, to: 2 }
+                .apply(&mut m)
+                .is_err()
+        );
+        let moved = m.segments[1].id;
+        let undo = MontageCommand::MoveSegment { from: 1, to: 4 }
+            .apply(&mut m)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(m.segments[3].id, moved);
+        assert_eq!(m.outro(), Some(4));
+        undo.apply(&mut m).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(m.segments[1].id, moved);
+        // Content appended goes before the outro, and at 0 goes after the intro.
+        for index in [99, 0] {
+            let id = m.new_id();
+            MontageCommand::InsertSegment {
+                index,
+                segment: Segment::new(id, "C:/c/new.mp4", 0.0, 2.0),
+                transition: Transition::Cut,
+            }
+            .apply(&mut m)
+            .unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(
+                (m.intro(), m.outro()),
+                (Some(0), Some(m.segments.len() - 1))
+            );
+        }
+        // Replacing the intro keeps it the intro; it can't be split.
+        let mut replaced = Segment::new(m.new_id(), "C:/c/other.mp4", 0.0, 5.0);
+        replaced.role = Role::Content;
+        MontageCommand::SetSegment {
+            index: 0,
+            segment: replaced,
+        }
+        .apply(&mut m)
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(m.intro(), Some(0));
+        assert!(MontageCommand::split(&mut m, 0, 2.0).is_err());
+    }
+
+    #[test]
+    fn removing_the_outro_undoes_back_to_the_end() {
+        let mut m = with_bookends();
+        let before = m.clone();
+        let undo = MontageCommand::RemoveSegment { index: 4 }
+            .apply(&mut m)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(m.outro(), None);
+        undo.apply(&mut m).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(m, before);
+    }
+
+    #[test]
+    fn framing_round_trips() {
+        round_trip(MontageCommand::SetFraming {
+            framing: Framing::Fit,
+        });
     }
 }

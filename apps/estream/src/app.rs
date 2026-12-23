@@ -9169,6 +9169,8 @@ impl App {
             montages: self.settings.recording.folder.join("Montages"),
             recordings: self.settings.recording.folder.clone(),
             library: &self.clipper.library,
+            intro: self.settings.clips.montage_intro.clone(),
+            outro: self.settings.clips.montage_outro.clone(),
         };
         if wizard {
             self.montage_ui.new_with_clips(&ctx, Vec::new());
@@ -9190,6 +9192,8 @@ impl App {
             montages: self.settings.recording.folder.join("Montages"),
             recordings: self.settings.recording.folder.clone(),
             library: &self.clipper.library,
+            intro: self.settings.clips.montage_intro.clone(),
+            outro: self.settings.clips.montage_outro.clone(),
         };
         w.set_montage_form(self.montage_ui.form(&ctx));
     }
@@ -9201,6 +9205,8 @@ impl App {
             montages: self.settings.recording.folder.join("Montages"),
             recordings: self.settings.recording.folder.clone(),
             library: &self.clipper.library,
+            intro: self.settings.clips.montage_intro.clone(),
+            outro: self.settings.clips.montage_outro.clone(),
         };
         let (changed, effects) = self.montage_ui.tick(&ctx);
         self.montage_effects(effects);
@@ -9228,6 +9234,14 @@ impl App {
                     }
                     self.last_output = Some(path);
                 }
+                Effect::SetBookend { outro, path } => {
+                    if outro {
+                        self.settings.clips.montage_outro = path;
+                    } else {
+                        self.settings.clips.montage_intro = path;
+                    }
+                    self.settings.save(&self.paths.settings());
+                }
             }
         }
     }
@@ -9242,6 +9256,8 @@ impl App {
             montages: self.settings.recording.folder.join("Montages"),
             recordings: self.settings.recording.folder.clone(),
             library: &self.clipper.library,
+            intro: self.settings.clips.montage_intro.clone(),
+            outro: self.settings.clips.montage_outro.clone(),
         };
         let effects = self.montage_ui.action(&ctx, field, index, value);
         self.montage_effects(effects);
@@ -9254,6 +9270,8 @@ impl App {
             montages: self.settings.recording.folder.join("Montages"),
             recordings: self.settings.recording.folder.clone(),
             library: &self.clipper.library,
+            intro: self.settings.clips.montage_intro.clone(),
+            outro: self.settings.clips.montage_outro.clone(),
         };
         let effects = self.montage_ui.text(&ctx, field, text);
         self.montage_effects(effects);
@@ -9266,6 +9284,8 @@ impl App {
             montages: self.settings.recording.folder.join("Montages"),
             recordings: self.settings.recording.folder.clone(),
             library: &self.clipper.library,
+            intro: self.settings.clips.montage_intro.clone(),
+            outro: self.settings.clips.montage_outro.clone(),
         };
         let effects = self.montage_ui.key(&ctx, text, ctrl, shift);
         self.montage_effects(effects);
@@ -9304,6 +9324,8 @@ impl App {
             montages: self.settings.recording.folder.join("Montages"),
             recordings: self.settings.recording.folder.clone(),
             library: &self.clipper.library,
+            intro: self.settings.clips.montage_intro.clone(),
+            outro: self.settings.clips.montage_outro.clone(),
         };
         self.montage_ui.new_with_clips(&ctx, clips);
         self.refresh_montages();

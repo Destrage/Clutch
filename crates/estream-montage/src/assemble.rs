@@ -6,7 +6,7 @@
 //! 2. **Trim around the main moment:** 70 % of an item's time before its anchor, 30 % after.
 //! 3. **Slow motion** (optional): the second around the anchor of strong moments (aces,
 //!    multi-kills) plays at half speed.
-//! 4. **Framing:** a centered crop that fills the output format.
+//! 4. **Framing:** the montage's framing (Frosted unless asked otherwise), applied when drawn.
 //! 5. **Transitions:** cuts, with a quick whip between items from different games or
 //!    recordings; a fade to black at the end.
 //! 6. **Music:** starts so its first downbeat lands on the first cut; each later cut snaps to
@@ -15,7 +15,9 @@
 //! The same inputs always give the same montage.
 
 use crate::beats::{Beats, nearest};
-use crate::model::{Anchor, Crop, Format, Montage, Music, Segment, Title, TitleStyle, Transition};
+use crate::model::{
+    Anchor, Format, Framing, Montage, Music, Role, Segment, Title, TitleStyle, Transition,
+};
 use std::path::PathBuf;
 
 /// The shortest share an item gets.
@@ -80,7 +82,23 @@ pub struct Options {
     pub slow_motion: bool,
     /// A title card over the first seconds.
     pub title: Option<String>,
+    /// How clips of another shape are framed.
+    pub framing: Framing,
+    /// Played whole before the content.
+    pub intro: Option<Bookend>,
+    /// Played whole after the content.
+    pub outro: Option<Bookend>,
 }
+
+/// An intro or outro file and its length in seconds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bookend {
+    pub source: PathBuf,
+    pub duration: f64,
+}
+
+/// Between the intro or outro and the content.
+pub const BOOKEND_TRANSITION: Transition = Transition::Crossfade { secs: 0.4 };
 
 impl Default for Options {
     fn default() -> Self {
@@ -92,6 +110,9 @@ impl Default for Options {
             music: None,
             slow_motion: true,
             title: None,
+            framing: Framing::Frosted,
+            intro: None,
+            outro: None,
         }
     }
 }
@@ -168,6 +189,7 @@ fn window(item: &Item, len: f64) -> (f64, f64) {
 
 pub fn assemble(items: &[Item], options: &Options) -> Montage {
     let mut m = Montage::new(options.name.clone(), options.format);
+    m.framing = options.framing;
     let shares = allocate(items, options.target);
     let mut chosen: Vec<(&Item, f64)> = items
         .iter()
@@ -186,7 +208,6 @@ pub fn assemble(items: &[Item], options: &Options) -> Montage {
     let mut groups = Vec::new();
     let mut strong = Vec::new();
     for (item, share) in &chosen {
-        let crop = Crop::fill(item.aspect, options.format.aspect(), 0.0);
         let slow = options.slow_motion && item.score >= STRONG && *share >= 2.0 * SLOW_HALF + 1.0;
         let events: Vec<f64> = item
             .events
@@ -196,7 +217,6 @@ pub fn assemble(items: &[Item], options: &Options) -> Montage {
             .collect();
         let make = |m: &mut Montage, a: f64, b: f64, speed: f32| Segment {
             speed,
-            crop,
             events: events
                 .iter()
                 .copied()
@@ -242,16 +262,45 @@ pub fn assemble(items: &[Item], options: &Options) -> Montage {
     }
     m.fade_out = FADE_OUT;
 
+    // The intro and outro around the content, before the music so its cuts land on beats too.
+    if !m.segments.is_empty() {
+        if let Some(intro) = &options.intro {
+            let seg = Segment::bookend(
+                m.new_id(),
+                intro.source.clone(),
+                intro.duration,
+                Role::Intro,
+            );
+            m.segments.insert(0, seg);
+            m.transitions.insert(0, BOOKEND_TRANSITION);
+            strong.insert(0, false);
+        }
+        if let Some(outro) = &options.outro {
+            let seg = Segment::bookend(
+                m.new_id(),
+                outro.source.clone(),
+                outro.duration,
+                Role::Outro,
+            );
+            m.segments.push(seg);
+            m.transitions.push(BOOKEND_TRANSITION);
+            strong.push(false);
+        }
+        m.normalize();
+    }
+
     if let Some(music) = &options.music {
         snap_to_music(&mut m, music, &strong);
     }
     if let Some(text) = options.title.as_ref().filter(|t| !t.trim().is_empty()) {
         let id = m.new_id();
+        // Over the first seconds of the content (after the intro).
+        let start = m.layout().get(m.content().start).map_or(0.0, |p| p.start);
         m.titles.push(Title {
             id,
             text: text.trim().to_owned(),
             style: TitleStyle::Bold,
-            start: 0.0,
+            start,
             dur: TITLE_SECS.min(m.duration()),
             anchor: Anchor::Center,
         });
@@ -296,6 +345,10 @@ fn snap_to_music(m: &mut Montage, music: &MusicInput, strong: &[bool]) {
         let Some(target) = target else { continue };
         let delta = target - cut;
         let seg = &mut m.segments[i];
+        // The intro plays whole: the cut after it stays where it is.
+        if !seg.role.is_content() {
+            continue;
+        }
         let speed = seg.speed as f64;
         let new_out = seg.src_out + delta * speed;
         // Only if the source has the room and the segment stays long enough.
@@ -413,10 +466,12 @@ mod tests {
                 Transition::Cut
             ]
         );
-        let c = m.segments[0].crop;
+        // Landscape clips in a vertical montage: framed when drawn, frosted by default.
+        assert_eq!(m.framing, Framing::Frosted);
         assert!(
-            c.w < 0.35 && (c.x - (1.0 - c.w) / 2.0).abs() < 1e-6,
-            "{c:?}"
+            m.segments
+                .iter()
+                .all(|s| s.framing.is_none() && s.pan == 0.0)
         );
         assert!(m.fade_out > 0.0);
     }
@@ -506,5 +561,42 @@ mod tests {
         );
         assert!(m.segments.iter().any(|s| s.length() <= 1.0 + 1e-6));
         assert!(assemble(&[], &Options::default()).segments.is_empty());
+    }
+
+    #[test]
+    fn intro_and_outro_wrap_the_content_and_the_title_follows_the_intro() {
+        let intro = Bookend {
+            source: PathBuf::from("C:/clips/intro.mp4"),
+            duration: 3.0,
+        };
+        let outro = Bookend {
+            source: PathBuf::from("C:/clips/outro.mp4"),
+            duration: 4.0,
+        };
+        let m = assemble(
+            &items(3),
+            &Options {
+                target: 20.0,
+                music: Some(MusicInput {
+                    source: PathBuf::from("C:/music.mp3"),
+                    beats: beats_at(120.0, 120.0),
+                    gain_db: 0.0,
+                }),
+                title: Some("Best of".into()),
+                intro: Some(intro),
+                outro: Some(outro),
+                ..Options::default()
+            },
+        );
+        assert_eq!(m.intro(), Some(0));
+        assert_eq!(m.outro(), Some(m.segments.len() - 1));
+        // They play whole, beat snapping or not.
+        assert_eq!((m.segments[0].src_in, m.segments[0].src_out), (0.0, 3.0));
+        let last = &m.segments[m.segments.len() - 1];
+        assert_eq!((last.src_in, last.src_out), (0.0, 4.0));
+        assert_eq!(m.transitions[0], BOOKEND_TRANSITION);
+        // The title starts with the content, not over the intro.
+        let content_start = m.layout()[1].start;
+        assert!((m.titles[0].start - content_start).abs() < 1e-9);
     }
 }

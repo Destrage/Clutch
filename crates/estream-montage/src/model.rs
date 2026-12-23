@@ -45,6 +45,35 @@ impl Format {
         fps: 60,
     };
 
+    /// The sizes offered, by their short side (720p … 2160p).
+    pub const SIZES: [u32; 4] = [720, 1080, 1440, 2160];
+
+    /// A format of `shape` (width ÷ height: 16:9, 9:16 or 1:1) whose short side is `short`.
+    pub fn of_shape(shape: Shape, short: u32, fps: u32) -> Format {
+        let long = (short as u64 * 16 / 9) as u32 & !1;
+        let (width, height) = match shape {
+            Shape::Horizontal => (long, short),
+            Shape::Vertical => (short, long),
+            Shape::Square => (short, short),
+        };
+        Format { width, height, fps }
+    }
+
+    pub fn shape(self) -> Shape {
+        if self.width < self.height {
+            Shape::Vertical
+        } else if self.width == self.height {
+            Shape::Square
+        } else {
+            Shape::Horizontal
+        }
+    }
+
+    /// The short side (1080 for 1920×1080 and 1080×1920).
+    pub fn short_side(self) -> u32 {
+        self.width.min(self.height)
+    }
+
     pub fn aspect(self) -> f64 {
         self.width as f64 / self.height.max(1) as f64
     }
@@ -57,6 +86,105 @@ impl Format {
 impl Default for Format {
     fn default() -> Self {
         Self::LANDSCAPE
+    }
+}
+
+/// The montage's shape.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Shape {
+    #[default]
+    Horizontal,
+    Vertical,
+    Square,
+}
+
+/// How a picture whose shape differs from the montage's is fitted into it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Framing {
+    /// Zoomed to fill the frame, slid by the segment's `pan`. Montages made before framing
+    /// existed were all cropped this way, so it's what a file without the field means.
+    #[default]
+    Fill,
+    /// The whole picture in the middle over a blurred, darkened copy of itself.
+    Frosted,
+    /// The whole picture with plain black bars.
+    Fit,
+    /// The whole picture where the user put it (the segment's `place`), over the frosted
+    /// background.
+    Custom,
+}
+
+impl Framing {
+    pub const ALL: [Framing; 4] = [
+        Framing::Frosted,
+        Framing::Fill,
+        Framing::Fit,
+        Framing::Custom,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Framing::Frosted => "Frosted",
+            Framing::Fill => "Zoom to fill",
+            Framing::Fit => "Fit",
+            Framing::Custom => "Custom",
+        }
+    }
+
+    /// Whether the frosted copy of the picture is drawn behind it.
+    pub fn frosted(self) -> bool {
+        matches!(self, Framing::Frosted | Framing::Custom)
+    }
+}
+
+/// Where a Custom-framed picture goes: its centre in 0..1 of the frame, and its size as a
+/// multiple of the size that fits the frame.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Place {
+    pub x: f32,
+    pub y: f32,
+    pub scale: f32,
+}
+
+impl Place {
+    pub const CENTER: Place = Place {
+        x: 0.5,
+        y: 0.5,
+        scale: 1.0,
+    };
+    pub const MIN_SCALE: f32 = 0.2;
+    pub const MAX_SCALE: f32 = 4.0;
+
+    /// Kept on the frame and within the scale range.
+    pub fn clamped(self) -> Place {
+        Place {
+            x: self.x.clamp(0.0, 1.0),
+            y: self.y.clamp(0.0, 1.0),
+            scale: self.scale.clamp(Self::MIN_SCALE, Self::MAX_SCALE),
+        }
+    }
+}
+
+impl Default for Place {
+    fn default() -> Self {
+        Self::CENTER
+    }
+}
+
+/// A segment's part in the montage: content, or the intro or outro pinned to the ends.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    #[default]
+    Content,
+    Intro,
+    Outro,
+}
+
+impl Role {
+    pub fn is_content(&self) -> bool {
+        *self == Role::Content
     }
 }
 
@@ -77,6 +205,20 @@ impl Crop {
         h: 1.0,
     };
 
+    pub fn is_full(&self) -> bool {
+        *self == Crop::FULL
+    }
+
+    /// The pan (-1..1) of a crop made by [`Crop::fill`] (0 when it isn't panned sideways).
+    pub fn pan(&self) -> f32 {
+        let free = 1.0 - self.w;
+        if free > 1e-3 {
+            (self.x / free * 2.0 - 1.0).clamp(-1.0, 1.0)
+        } else {
+            0.0
+        }
+    }
+
     /// The centered crop of a `source_aspect` picture that fills a `target_aspect` frame,
     /// moved horizontally by `pan` (-1 = left edge, 0 = center, 1 = right edge).
     pub fn fill(source_aspect: f64, target_aspect: f64, pan: f32) -> Crop {
@@ -91,13 +233,73 @@ impl Crop {
             }
         } else {
             let h = (source_aspect / target_aspect) as f32;
+            let free = 1.0 - h;
             Crop {
                 x: 0.0,
-                y: (1.0 - h) / 2.0,
+                y: free * (pan.clamp(-1.0, 1.0) + 1.0) / 2.0,
                 w: 1.0,
                 h,
             }
         }
+    }
+}
+
+/// Where a picture lands in a frame: the part of the picture shown (`uv`) and the rectangle
+/// it covers, in frame pixels (it may reach past the frame's edges).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fitted {
+    pub uv: Crop,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Fitted {
+    /// A `source`-sized picture framed in a `frame`-sized frame.
+    pub fn new(
+        source: (u32, u32),
+        frame: (u32, u32),
+        framing: Framing,
+        pan: f32,
+        place: Place,
+    ) -> Self {
+        let (sw, sh) = (source.0.max(1) as f32, source.1.max(1) as f32);
+        let (fw, fh) = (frame.0.max(1) as f32, frame.1.max(1) as f32);
+        match framing {
+            Framing::Fill => Fitted {
+                uv: Crop::fill((sw / sh) as f64, (fw / fh) as f64, pan),
+                x: 0.0,
+                y: 0.0,
+                w: fw,
+                h: fh,
+            },
+            Framing::Frosted | Framing::Fit | Framing::Custom => {
+                let place = if framing == Framing::Custom {
+                    place.clamped()
+                } else {
+                    Place::CENTER
+                };
+                let scale = (fw / sw).min(fh / sh) * place.scale;
+                let (w, h) = (sw * scale, sh * scale);
+                Fitted {
+                    uv: Crop::FULL,
+                    x: fw * place.x - w / 2.0,
+                    y: fh * place.y - h / 2.0,
+                    w,
+                    h,
+                }
+            }
+        }
+    }
+
+    /// Whether the picture covers the whole frame (then a frosted background can't show).
+    pub fn covers(&self, frame: (u32, u32)) -> bool {
+        let eps = 0.5;
+        self.x <= eps
+            && self.y <= eps
+            && self.x + self.w >= frame.0 as f32 - eps
+            && self.y + self.h >= frame.1 as f32 - eps
     }
 }
 
@@ -122,7 +324,20 @@ pub struct Segment {
     pub src_out: f64,
     /// Playback speed, 0.25..=2.
     pub speed: f32,
+    /// Content, intro or outro.
+    #[serde(default, skip_serializing_if = "Role::is_content")]
+    pub role: Role,
+    /// This segment's framing; `None` uses the montage's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub framing: Option<Framing>,
+    /// Which part shows with Zoom to fill: -1 left (or top) … 1 right (or bottom).
     #[serde(default)]
+    pub pan: f32,
+    /// Where the picture goes with Custom framing.
+    #[serde(default)]
+    pub place: Place,
+    /// Files before framing kept a precomputed crop here; it becomes `pan` when loaded.
+    #[serde(default, skip_serializing_if = "Crop::is_full")]
     pub crop: Crop,
     #[serde(default)]
     pub gain_db: f32,
@@ -148,10 +363,22 @@ impl Segment {
             src_in,
             src_out,
             speed: 1.0,
+            role: Role::Content,
+            framing: None,
+            pan: 0.0,
+            place: Place::CENTER,
             crop: Crop::FULL,
             gain_db: 0.0,
             events: Vec::new(),
             missing: false,
+        }
+    }
+
+    /// A whole file as the intro or outro.
+    pub fn bookend(id: u64, source: impl Into<PathBuf>, duration: f64, role: Role) -> Self {
+        Self {
+            role,
+            ..Self::new(id, source, 0.0, duration.max(MIN_SEGMENT))
         }
     }
 
@@ -294,6 +521,9 @@ pub struct Montage {
     pub name: String,
     #[serde(default)]
     pub format: Format,
+    /// How pictures of another shape are framed (segments may override it).
+    #[serde(default)]
+    pub framing: Framing,
     #[serde(default)]
     pub segments: Vec<Segment>,
     /// `transitions[i]` sits between `segments[i]` and `segments[i + 1]`; always one fewer
@@ -326,6 +556,7 @@ impl Montage {
             version: VERSION,
             name: name.into(),
             format,
+            framing: Framing::Frosted,
             segments: Vec::new(),
             transitions: Vec::new(),
             titles: Vec::new(),
@@ -342,10 +573,27 @@ impl Montage {
         id
     }
 
-    /// Keeps `transitions` one shorter than `segments` (extra ones dropped, cuts added).
+    /// Keeps `transitions` one shorter than `segments` (extra ones dropped, cuts added), an
+    /// intro only first and an outro only last (a misplaced one becomes content), and turns
+    /// the crops of files from before framing into a pan.
     pub fn normalize(&mut self) {
         let want = self.segments.len().saturating_sub(1);
         self.transitions.resize(want, Transition::Cut);
+        let last = self.segments.len().saturating_sub(1);
+        for (i, s) in self.segments.iter_mut().enumerate() {
+            let fits = match s.role {
+                Role::Content => true,
+                Role::Intro => i == 0,
+                Role::Outro => i == last && i > 0,
+            };
+            if !fits {
+                s.role = Role::Content;
+            }
+            if !s.crop.is_full() {
+                s.pan = s.crop.pan();
+                s.crop = Crop::FULL;
+            }
+        }
         let max = self
             .segments
             .iter()
@@ -354,6 +602,35 @@ impl Montage {
             .max()
             .unwrap_or(0);
         self.next_id = self.next_id.max(max + 1);
+    }
+
+    /// Segment `i`'s framing: its own, else the montage's.
+    pub fn framing_of(&self, i: usize) -> Framing {
+        self.segments
+            .get(i)
+            .and_then(|s| s.framing)
+            .unwrap_or(self.framing)
+    }
+
+    /// The intro's index (always 0), if there is one.
+    pub fn intro(&self) -> Option<usize> {
+        self.segments
+            .first()
+            .filter(|s| s.role == Role::Intro)
+            .map(|_| 0)
+    }
+
+    /// The outro's index (always the last), if there is one.
+    pub fn outro(&self) -> Option<usize> {
+        let last = self.segments.len().checked_sub(1)?;
+        (last > 0 && self.segments[last].role == Role::Outro).then_some(last)
+    }
+
+    /// The indices of the content between the intro and the outro.
+    pub fn content(&self) -> std::ops::Range<usize> {
+        let start = self.intro().map_or(0, |_| 1);
+        let end = self.outro().unwrap_or(self.segments.len());
+        start..end.max(start)
     }
 
     /// How long transition `i` really lasts: at most half of either segment around it.
@@ -687,5 +964,93 @@ mod tests {
             Montage::load(&path),
             Err(MontageError::TooNew(99))
         ));
+    }
+
+    #[test]
+    fn framing_places_a_landscape_clip_in_a_vertical_frame() {
+        let (src, frame) = ((1920, 1080), (1080, 1920));
+        // Frosted and Fit: the whole picture across the width, in the middle.
+        let f = Fitted::new(src, frame, Framing::Frosted, 0.0, Place::CENTER);
+        assert_eq!(f.uv, Crop::FULL);
+        assert!((f.w - 1080.0).abs() < 0.01 && (f.h - 607.5).abs() < 0.01);
+        assert!((f.y - (1920.0 - 607.5) / 2.0).abs() < 0.01 && f.x.abs() < 0.01);
+        assert!(
+            !f.covers(frame),
+            "room above and below for the frosted copy"
+        );
+        // Zoom to fill: covers the frame, slid left by the pan.
+        let fill = Fitted::new(src, frame, Framing::Fill, -1.0, Place::CENTER);
+        assert!(fill.covers(frame));
+        assert!(fill.uv.x.abs() < 1e-6 && fill.uv.w < 0.35);
+        // Custom: twice the fitted size, centred a quarter down.
+        let place = Place {
+            x: 0.5,
+            y: 0.25,
+            scale: 2.0,
+        };
+        let c = Fitted::new(src, frame, Framing::Custom, 0.0, place);
+        assert!((c.w - 2160.0).abs() < 0.01);
+        assert!((c.y + c.h / 2.0 - 480.0).abs() < 0.01);
+        // Same shape: every framing covers the frame.
+        let same = Fitted::new(src, (1280, 720), Framing::Frosted, 0.0, Place::CENTER);
+        assert!(same.covers((1280, 720)));
+    }
+
+    #[test]
+    fn formats_by_shape_and_size() {
+        assert_eq!(
+            Format::of_shape(Shape::Vertical, 1080, 60),
+            Format::VERTICAL
+        );
+        assert_eq!(
+            Format::of_shape(Shape::Horizontal, 1080, 60),
+            Format::LANDSCAPE
+        );
+        let f = Format::of_shape(Shape::Horizontal, 720, 30);
+        assert_eq!((f.width, f.height, f.fps), (1280, 720, 30));
+        assert_eq!(
+            Format::of_shape(Shape::Square, 1440, 60).shape(),
+            Shape::Square
+        );
+        assert_eq!(Format::VERTICAL.short_side(), 1080);
+    }
+
+    #[test]
+    fn old_files_keep_their_crop_as_a_pan() {
+        // Before framing: a crop panned to the left, no framing field.
+        let json = r#"{ "version": 1, "name": "Old", "format": { "width": 1080, "height": 1920, "fps": 60 },
+            "segments": [ { "id": 1, "source": "C:/c/a.mp4", "src_in": 0.0, "src_out": 4.0, "speed": 1.0,
+                "crop": { "x": 0.0, "y": 0.0, "w": 0.3164, "h": 1.0 } } ] }"#;
+        let mut m: Montage = serde_json::from_str(json).unwrap_or_else(|e| panic!("{e}"));
+        m.normalize();
+        assert_eq!(m.framing, Framing::Fill, "old montages were zoomed to fill");
+        assert!((m.segments[0].pan + 1.0).abs() < 1e-4);
+        assert!(m.segments[0].crop.is_full());
+        // New montages start frosted.
+        assert_eq!(
+            Montage::new("New", Format::VERTICAL).framing,
+            Framing::Frosted
+        );
+    }
+
+    #[test]
+    fn intro_and_outro_stay_at_the_ends() {
+        let mut m = montage(&[4.0, 4.0, 4.0], &[]);
+        m.segments[0].role = Role::Intro;
+        m.segments[2].role = Role::Outro;
+        m.normalize();
+        assert_eq!(
+            (m.intro(), m.outro(), m.content()),
+            (Some(0), Some(2), 1..2)
+        );
+        // A role in the wrong place becomes content.
+        m.segments.swap(0, 2);
+        m.normalize();
+        assert_eq!((m.intro(), m.outro()), (None, None));
+        assert_eq!(m.content(), 0..3);
+        // Per-segment framing overrides the montage's.
+        m.segments[1].framing = Some(Framing::Fit);
+        assert_eq!(m.framing_of(1), Framing::Fit);
+        assert_eq!(m.framing_of(0), m.framing);
     }
 }

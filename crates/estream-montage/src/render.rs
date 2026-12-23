@@ -2,21 +2,162 @@
 //! you see while editing is what gets exported.
 //!
 //! Each frame takes up to three passes:
-//! 1. **Video:** the segment's source frame (decoded, uploaded and color converted), cropped
-//!    and fitted into the output format. During a transition both segments are drawn into
-//!    the transition's own textures and the transition shader mixes them.
+//! 1. **Video:** the segment's source frame (decoded, uploaded and color converted), framed
+//!    into the output format (zoomed to fill, fitted, or over a blurred copy of itself).
+//!    During a transition both segments are drawn into the transition's own textures and the
+//!    transition shader mixes them.
 //! 2. **Canvas:** the video, then the titles on top, with the end fade applied.
 //! 3. **Output:** the canvas converted for the preview (sRGB) or for the encoder (NV12).
 
-use crate::model::{Anchor, Crop, FrameAt, Montage, Title, TitleStyle, Transition};
+use crate::model::{
+    Anchor, Fitted, FrameAt, Framing, Montage, Place, Segment, Title, TitleStyle, Transition,
+};
 use estream_capture::media::text::{self, TextSettings};
 use estream_core::{BlendMode, Rgba8};
 use estream_gpu::glam::{Affine2, Vec2};
 use estream_gpu::{
-    BuiltinKind, CANVAS_FORMAT, CanvasRenderer, Compositor, ConvertInput, DrawItem, GpuContext,
-    Nv12Frame, Nv12Target, OutputConverter, TransitionParams, TransitionRenderer, TransitionShader,
-    TransitionTargets, YuvConverter, YuvMatrix, wgpu,
+    BuiltinKind, CANVAS_FORMAT, CanvasRenderer, Compositor, ConvertInput, DrawItem, FilterChain,
+    FilterOp, FilterOutput, FilterRenderer, GpuContext, Nv12Frame, Nv12Target, OutputConverter,
+    TransitionParams, TransitionRenderer, TransitionShader, TransitionTargets, YuvConverter,
+    YuvMatrix, wgpu,
 };
+
+/// The frosted background is drawn at this fraction of the output size, then blurred.
+const BACKDROP_DIVISOR: u32 = 4;
+/// Blur radius in backdrop pixels.
+const BACKDROP_BLUR: f32 = 16.0;
+/// How much of the blurred copy shows over black (darkens it so the picture stands out).
+const BACKDROP_OPACITY: f32 = 0.55;
+
+/// The frosted background of one picture: a small cover-cropped copy and its blur.
+struct Backdrop {
+    size: (u32, u32),
+    _texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    binding: wgpu::BindGroup,
+    pass: CanvasRenderer,
+    blur: FilterChain,
+}
+
+impl Backdrop {
+    fn new(
+        gpu: &GpuContext,
+        compositor: &Arc<Compositor>,
+        filters: &mut FilterRenderer,
+        frame: (u32, u32),
+    ) -> Self {
+        let size = (
+            (frame.0 / BACKDROP_DIVISOR).max(16),
+            (frame.1 / BACKDROP_DIVISOR).max(16),
+        );
+        let texture = gpu.create_render_texture("montage backdrop", size.0, size.1, CANVAS_FORMAT);
+        let view = texture.create_view(&Default::default());
+        let binding = compositor.create_source_binding(gpu, &view);
+        let mut blur = FilterChain::new();
+        blur.set_ops(filters, gpu, vec![FilterOp::Blur(BACKDROP_BLUR)]);
+        Self {
+            size,
+            _texture: texture,
+            view,
+            binding,
+            pass: CanvasRenderer::new(gpu, compositor.clone()),
+            blur,
+        }
+    }
+}
+
+fn picture_item<'a>(binding: &'a wgpu::BindGroup, fitted: &Fitted, opacity: f32) -> DrawItem<'a> {
+    let uv_min = Vec2::new(fitted.uv.x, fitted.uv.y);
+    DrawItem {
+        binding,
+        matrix: Affine2::from_scale_angle_translation(
+            Vec2::new(fitted.w, fitted.h),
+            0.0,
+            Vec2::new(fitted.x, fitted.y),
+        ),
+        uv_min,
+        uv_max: uv_min + Vec2::new(fitted.uv.w, fitted.uv.h),
+        opacity,
+        blend: BlendMode::Normal,
+        mask: None,
+        clip: estream_gpu::DrawItem::FULL,
+        morph: None,
+        border: None,
+    }
+}
+
+/// How a segment is framed.
+#[derive(Clone, Copy)]
+struct Look {
+    framing: Framing,
+    pan: f32,
+    place: Place,
+}
+
+impl Look {
+    fn of(montage: &Montage, i: usize, seg: &Segment) -> Self {
+        Self {
+            framing: montage.framing_of(i),
+            pan: seg.pan,
+            place: seg.place,
+        }
+    }
+}
+
+/// Draws one source picture framed into `target` (`frame` pixels): the frosted copy behind it
+/// when its framing has one and the picture doesn't cover the frame.
+#[allow(clippy::too_many_arguments)]
+fn draw_picture(
+    gpu: &GpuContext,
+    encoder: &mut wgpu::CommandEncoder,
+    filters: &FilterRenderer,
+    backdrop: &mut Backdrop,
+    pass: &mut CanvasRenderer,
+    target: &wgpu::TextureView,
+    frame: (u32, u32),
+    source: &Source,
+    look: Look,
+) {
+    let fitted = Fitted::new(source.size, frame, look.framing, look.pan, look.place);
+    let frame_px = Vec2::new(frame.0 as f32, frame.1 as f32);
+    let black = wgpu::Color::BLACK;
+    let mut items = Vec::with_capacity(2);
+    if look.framing.frosted() && !fitted.covers(frame) {
+        let small = backdrop.size;
+        let cover = Fitted::new(source.size, small, Framing::Fill, 0.0, Place::CENTER);
+        backdrop.pass.render(
+            gpu,
+            encoder,
+            &backdrop.view,
+            Vec2::new(small.0 as f32, small.1 as f32),
+            black,
+            &[picture_item(&source.binding, &cover, 1.0)],
+        );
+        let blurred = backdrop.blur.run(
+            filters,
+            gpu,
+            encoder,
+            FilterOutput {
+                binding: &backdrop.binding,
+                width: small.0,
+                height: small.1,
+                texture: None,
+            },
+            0.0,
+        );
+        let binding = blurred.map_or(&backdrop.binding, |o| o.binding);
+        let whole = Fitted {
+            uv: crate::model::Crop::FULL,
+            x: 0.0,
+            y: 0.0,
+            w: frame_px.x,
+            h: frame_px.y,
+        };
+        items.push(picture_item(binding, &whole, BACKDROP_OPACITY));
+    }
+    items.push(picture_item(&source.binding, &fitted, 1.0));
+    pass.render(gpu, encoder, target, frame_px, black, &items);
+}
 use estream_media::frames::FrameReader;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -93,6 +234,10 @@ pub struct Renderer {
     nv12: Nv12Target,
     sources: HashMap<PathBuf, Source>,
     titles: HashMap<u64, TitleTexture>,
+    filters: FilterRenderer,
+    /// Frosted backgrounds: the shown segment (or the one a transition leaves), and the one
+    /// a transition enters.
+    backdrops: [Backdrop; 2],
 }
 
 impl Renderer {
@@ -111,7 +256,14 @@ impl Renderer {
         let canvas_view = canvas.create_view(&Default::default());
         let converter = OutputConverter::new(gpu);
         let convert_input = converter.create_input(gpu, &canvas_view);
+        let mut filters = FilterRenderer::new(gpu, compositor.clone());
+        let backdrops = [
+            Backdrop::new(gpu, &compositor, &mut filters, (width, height)),
+            Backdrop::new(gpu, &compositor, &mut filters, (width, height)),
+        ];
         Self {
+            filters,
+            backdrops,
             gpu: gpu.clone(),
             width,
             height,
@@ -211,23 +363,6 @@ impl Renderer {
         Ok(())
     }
 
-    /// Where a cropped source goes: the crop region fitted (letterboxed) into the frame.
-    fn placement(&self, source_size: (u32, u32), crop: Crop) -> (Affine2, Vec2, Vec2) {
-        let (sw, sh) = (source_size.0.max(1) as f32, source_size.1.max(1) as f32);
-        let (w, h) = (self.width as f32, self.height as f32);
-        let region = Vec2::new(sw * crop.w.max(1e-3), sh * crop.h.max(1e-3));
-        let scale = (w / region.x).min(h / region.y);
-        let size = region * scale;
-        let offset = (Vec2::new(w, h) - size) / 2.0;
-        let uv_min = Vec2::new(crop.x, crop.y);
-        let uv_max = uv_min + Vec2::new(crop.w, crop.h);
-        (
-            Affine2::from_scale_angle_translation(size, 0.0, offset),
-            uv_min,
-            uv_max,
-        )
-    }
-
     fn title_texture(&mut self, title: &Title) -> Option<&TitleTexture> {
         let key = (title.text.clone(), title.style, self.height);
         if self.titles.get(&title.id).is_none_or(|t| t.key != key) {
@@ -320,26 +455,20 @@ impl Renderer {
             FrameAt::Segment(i, st) => {
                 let seg = &montage.segments[i];
                 self.prepare_source(&mut encoder, &seg.source, st)?;
+                let frame = (self.width, self.height);
+                let look = Look::of(montage, i, seg);
+                let [backdrop, _] = &mut self.backdrops;
                 if let Some(src) = self.sources.get(&seg.source) {
-                    let (matrix, uv_min, uv_max) = self.placement(src.size, seg.crop);
-                    self.video_pass.render(
+                    draw_picture(
                         &self.gpu,
                         &mut encoder,
+                        &self.filters,
+                        backdrop,
+                        &mut self.video_pass,
                         &self.video_view,
-                        canvas_size,
-                        black,
-                        &[DrawItem {
-                            binding: &src.binding,
-                            matrix,
-                            uv_min,
-                            uv_max,
-                            opacity: 1.0,
-                            blend: BlendMode::Normal,
-                            mask: None,
-                            clip: estream_gpu::DrawItem::FULL,
-                            morph: None,
-                            border: None,
-                        }],
+                        frame,
+                        src,
+                        look,
                     );
                 }
             }
@@ -352,45 +481,33 @@ impl Renderer {
                 let (a, b) = (&montage.segments[from.0], &montage.segments[to.0]);
                 self.prepare_source(&mut encoder, &a.source, from.1)?;
                 self.prepare_source(&mut encoder, &b.source, to.1)?;
-                let draw = |this: &Self, path: &Path, crop: Crop| {
-                    this.sources.get(path).map(|src| {
-                        let (matrix, uv_min, uv_max) = this.placement(src.size, crop);
-                        (matrix, uv_min, uv_max)
-                    })
-                };
-                if let (Some(pa), Some(pb), Some(sa), Some(sb)) = (
-                    draw(self, &a.source, a.crop),
-                    draw(self, &b.source, b.crop),
-                    self.sources.get(&a.source),
-                    self.sources.get(&b.source),
-                ) {
-                    let item = |binding, p: (Affine2, Vec2, Vec2)| DrawItem {
-                        binding,
-                        matrix: p.0,
-                        uv_min: p.1,
-                        uv_max: p.2,
-                        opacity: 1.0,
-                        blend: BlendMode::Normal,
-                        mask: None,
-                        clip: estream_gpu::DrawItem::FULL,
-                        morph: None,
-                        border: None,
-                    };
-                    self.from_pass.render(
+                let frame = (self.width, self.height);
+                let (look_a, look_b) = (Look::of(montage, from.0, a), Look::of(montage, to.0, b));
+                if let (Some(sa), Some(sb)) =
+                    (self.sources.get(&a.source), self.sources.get(&b.source))
+                {
+                    let [backdrop_a, backdrop_b] = &mut self.backdrops;
+                    draw_picture(
                         &self.gpu,
                         &mut encoder,
+                        &self.filters,
+                        backdrop_a,
+                        &mut self.from_pass,
                         &self.targets.from_view,
-                        canvas_size,
-                        black,
-                        &[item(&sa.binding, pa)],
+                        frame,
+                        sa,
+                        look_a,
                     );
-                    self.to_pass.render(
+                    draw_picture(
                         &self.gpu,
                         &mut encoder,
+                        &self.filters,
+                        backdrop_b,
+                        &mut self.to_pass,
                         &self.targets.to_view,
-                        canvas_size,
-                        black,
-                        &[item(&sb.binding, pb)],
+                        frame,
+                        sb,
+                        look_b,
                     );
                     let (shader, params) = match transition {
                         Transition::Whip { .. } => (
