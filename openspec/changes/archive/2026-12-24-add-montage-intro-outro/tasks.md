@@ -21,4 +21,4 @@
 
 ## 4. Check
 - [x] 4.1 `openspec validate add-montage-intro-outro --strict`
-- [ ] 4.2 Real check: a 16:9 recording into a vertical short with intro and outro, uploaded to the test YouTube channel as a Short
+- [x] 4.2 Real check: a 16:9 recording into a vertical short with intro and outro, uploaded to the test YouTube channel as a Short
