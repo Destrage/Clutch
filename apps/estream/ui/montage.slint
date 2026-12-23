@@ -14,6 +14,29 @@ component Field inherits HorizontalLayout {
     @children
 }
 
+// An intro or outro: its file, Choose… and remove.
+component BookendField inherits Field {
+    in property <string> name;
+    in property <string> hint;
+    /// Offered when there's none: "Add <default>" (empty = not offered).
+    in property <string> suggestion;
+    callback pick();
+    callback clear();
+    callback suggest();
+    Text {
+        text: root.name == "" ? "None" : root.name;
+        color: root.name == "" ? Theme.text-faint : Theme.text;
+        font-size: Theme.font-s;
+        vertical-alignment: center;
+        horizontal-stretch: 1;
+        overflow: elide;
+    }
+    if root.name == "" && root.hint != "": Text { text: root.hint; color: Theme.text-faint; font-size: Theme.font-xs; vertical-alignment: center; }
+    if root.name == "" && root.suggestion != "": Button { text: "Add " + root.suggestion; kind: "ghost"; clicked => { root.suggest(); } }
+    Button { text: root.name == "" ? "Choose…" : "Replace…"; kind: "ghost"; clicked => { root.pick(); } }
+    if root.name != "": IconButton { icon: Icons.x; tooltip: "No " + root.label.to-lowercase(); clicked => { root.clear(); } }
+}
+
 component PickTile inherits Rectangle {
     in property <PickRow> entry;
     callback toggled();
@@ -217,6 +240,27 @@ component WizardPage inherits VerticalLayout {
         Field {
             label: "Format";
             Select { label: "Format"; options: ["16:9 (YouTube)", "9:16 (Shorts, TikTok)", "1:1 (square)"]; current-index: root.form.format; selected(i) => { root.action("format", i, 0); } }
+            Select { width: 110px; label: "Size"; options: ["720p", "1080p", "1440p", "2160p (4K)"]; current-index: root.form.size; selected(i) => { root.action("size", i, 0); } }
+            Select { width: 90px; label: "Frame rate"; options: ["30 fps", "60 fps"]; current-index: root.form.fps; selected(i) => { root.action("fps", i, 0); } }
+        }
+        Field {
+            label: "Framing";
+            Select { label: "Framing"; options: ["Frosted", "Zoom to fill", "Fit", "Custom"]; current-index: root.form.framing; selected(i) => { root.action("framing", i, 0); } }
+            Text { text: "For clips of another shape, like 16:9 clips in a 9:16 short"; color: Theme.text-faint; font-size: Theme.font-xs; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; }
+        }
+        BookendField {
+            label: "Intro";
+            name: root.form.default-intro;
+            hint: "Plays first in every new montage";
+            pick => { root.action("pick-intro", 0, 0); }
+            clear => { root.action("clear-intro", 0, 0); }
+        }
+        BookendField {
+            label: "Outro";
+            name: root.form.default-outro;
+            hint: "Plays last in every new montage";
+            pick => { root.action("pick-outro", 0, 0); }
+            clear => { root.action("clear-outro", 0, 0); }
         }
         Field {
             label: "Order";
@@ -294,10 +338,19 @@ component Timeline inherits Rectangle {
             if b.has-thumb: Image { width: parent.width; height: parent.height; source: b.thumb; image-fit: cover; opacity: 0.85; }
             Text { x: 6px; y: 4px; text: b.label; color: #ffffff; font-size: Theme.font-xs; font-weight: 600; }
             if b.slow: Text { x: parent.width - self.width - 6px; y: 4px; text: "½×"; color: #ffd54a; font-size: Theme.font-xs; font-weight: 700; }
+            if b.role != "": Rectangle {
+                x: 6px;
+                y: parent.height - self.height - 4px;
+                width: role-text.preferred-width + 10px;
+                height: role-text.preferred-height + 4px;
+                border-radius: Theme.radius-s;
+                background: Theme.accent;
+                role-text := Text { text: b.role; color: Theme.on-accent; font-size: Theme.font-xs; font-weight: 700; }
+            }
             for e in b.events: Rectangle { x: e; y: parent.height - 10px; width: 2px; height: 8px; background: #ffd54a; }
             // Move by dragging the body.
             TouchArea {
-                mouse-cursor: MouseCursor.grab;
+                mouse-cursor: b.role == "" ? MouseCursor.grab : MouseCursor.pointer;
                 pointer-event(e) => {
                     if (e.kind == PointerEventKind.down) {
                         root.dragging = i;
@@ -309,7 +362,7 @@ component Timeline inherits Rectangle {
                         root.drag-dx = 0px;
                     }
                 }
-                moved => { if (self.pressed) { root.drag-dx = self.mouse-x - self.pressed-x; } }
+                moved => { if (self.pressed && b.role == "") { root.drag-dx = self.mouse-x - self.pressed-x; } }
             }
             // Trim handles at both edges.
             Rectangle {
@@ -419,6 +472,32 @@ component Inspector inherits VerticalLayout {
             Select { label: "Format"; options: ["16:9", "9:16", "1:1"]; current-index: root.form.format; selected(i) => { root.action("set-format", i, 0); } }
         }
         Field {
+            label: "Size";
+            Select { label: "Size"; options: ["720p", "1080p", "1440p", "2160p"]; current-index: root.form.size; selected(i) => { root.action("set-size", i, 0); } }
+            Select { width: 80px; label: "Frame rate"; options: ["30 fps", "60 fps"]; current-index: root.form.fps; selected(i) => { root.action("set-fps", i, 0); } }
+        }
+        Text { text: root.form.format-label; color: Theme.text-faint; font-size: Theme.font-xs; }
+        Field {
+            label: "Framing";
+            Select { label: "Framing"; options: ["Frosted", "Zoom to fill", "Fit", "Custom"]; current-index: root.form.framing; selected(i) => { root.action("set-framing", i, 0); } }
+        }
+        BookendField {
+            label: "Intro";
+            name: root.form.intro-name;
+            suggestion: root.form.default-intro;
+            pick => { root.action("pick-intro", 0, 0); }
+            clear => { root.action("clear-intro", 0, 0); }
+            suggest => { root.action("use-intro", 0, 0); }
+        }
+        BookendField {
+            label: "Outro";
+            name: root.form.outro-name;
+            suggestion: root.form.default-outro;
+            pick => { root.action("pick-outro", 0, 0); }
+            clear => { root.action("clear-outro", 0, 0); }
+            suggest => { root.action("use-outro", 0, 0); }
+        }
+        Field {
             label: "End fade";
             NumberField { label: ""; value: root.form.fade-out; minimum: 0; maximum: 5; step: 0.1; decimals: 1; suffix: "s"; changed(v) => { root.action("fade-out", 0, v); } }
         }
@@ -430,7 +509,8 @@ component Inspector inherits VerticalLayout {
     }
     if root.form.selection == "segment": VerticalLayout {
         spacing: 10px;
-        SectionTitle { text: "CLIP"; }
+        SectionTitle { text: root.form.seg-role == "" ? "CLIP" : root.form.seg-role.to-uppercase(); }
+        if root.form.seg-role != "": Text { text: "Plays whole at the " + (root.form.seg-role == "Intro" ? "start" : "end") + " and stays there. Trim it on the timeline; replace it in the Montage panel (click an empty part of the timeline)."; color: Theme.text-faint; font-size: Theme.font-xs; wrap: word-wrap; }
         Text { text: root.form.seg-source; color: Theme.text-muted; font-size: Theme.font-xs; overflow: elide; }
         if root.form.seg-missing: VerticalLayout {
             spacing: 6px;
@@ -453,13 +533,30 @@ component Inspector inherits VerticalLayout {
         }
         Field {
             label: "Framing";
-            Slider { label: "Pan left or right"; value: root.form.seg-pan; minimum: -1; maximum: 1; changed(v) => { root.action("pan", 0, v); } committed => { root.action("seal", 0, 0); } }
+            Select { label: "Framing"; options: ["Same as the montage", "Frosted", "Zoom to fill", "Fit", "Custom"]; current-index: root.form.seg-framing; selected(i) => { root.action("seg-framing", i, 0); root.action("seal", 0, 0); } }
+        }
+        if root.form.seg-look == 1: Field {
+            label: "Show";
+            Slider { label: "Which part shows"; value: root.form.seg-pan; minimum: -1; maximum: 1; changed(v) => { root.action("pan", 0, v); } committed => { root.action("seal", 0, 0); } }
+        }
+        if root.form.seg-look == 3: VerticalLayout {
+            spacing: 6px;
+            Text { text: "Drag the picture in the preview to move it; scroll over it to resize."; color: Theme.text-faint; font-size: Theme.font-xs; wrap: word-wrap; }
+            Field {
+                label: "Size";
+                Slider { label: "Picture size"; value: root.form.seg-place-scale; minimum: 0.2; maximum: 4; changed(v) => { root.action("place-scale", 0, v); } committed => { root.action("seal", 0, 0); } }
+                Text { text: round(root.form.seg-place-scale * 100) + "%"; width: 40px; color: Theme.text; font-size: Theme.font-s; vertical-alignment: center; }
+            }
+            HorizontalLayout {
+                alignment: start;
+                Button { text: "Center"; kind: "ghost"; clicked => { root.action("place-reset", 0, 0); root.action("seal", 0, 0); } }
+            }
         }
         HorizontalLayout {
             spacing: 6px;
             alignment: start;
-            Button { text: "Split (S)"; kind: "ghost"; has-icon: true; icon: Icons.scissors; clicked => { root.action("split", 0, 0); } }
-            Button { text: "Delete"; kind: "danger"; has-icon: true; icon: Icons.trash; clicked => { root.action("delete-selected", 0, 0); } }
+            if root.form.seg-role == "": Button { text: "Split (S)"; kind: "ghost"; has-icon: true; icon: Icons.scissors; clicked => { root.action("split", 0, 0); } }
+            Button { text: root.form.seg-role == "" ? "Delete" : "Remove " + root.form.seg-role.to-lowercase(); kind: "danger"; has-icon: true; icon: Icons.trash; clicked => { root.action("delete-selected", 0, 0); } }
         }
     }
     if root.form.selection == "transition": VerticalLayout {
@@ -540,6 +637,26 @@ component EditorPage inherits VerticalLayout {
                 clip: true;
                 if root.form.has-preview: Image { width: parent.width; height: parent.height; source: root.form.preview; image-fit: contain; }
                 if root.form.error != "": Text { text: root.form.error; color: Theme.live; font-size: Theme.font-s; wrap: word-wrap; horizontal-alignment: center; }
+                // Custom framing: drag the picture to move it, scroll to resize it.
+                if root.form.selection == "segment" && root.form.seg-look == 3: TouchArea {
+                    // The picture's size on screen (the preview keeps the montage's shape).
+                    property <length> shown-w: min(self.width, self.height * root.form.aspect);
+                    property <length> shown-h: self.shown-w / max(root.form.aspect, 0.01);
+                    mouse-cursor: MouseCursor.move;
+                    moved => {
+                        if (self.pressed) {
+                            root.action("place-drag", round((self.mouse-y - self.pressed-y) / self.shown-h * 10000), (self.mouse-x - self.pressed-x) / self.shown-w);
+                        }
+                    }
+                    pointer-event(e) => {
+                        if (e.kind == PointerEventKind.up) { root.action("seal", 0, 0); }
+                    }
+                    scroll-event(e) => {
+                        root.action("place-scale-step", 0, e.delta-y > 0 ? 1 : -1);
+                        root.action("seal", 0, 0);
+                        return EventResult.accept;
+                    }
+                }
             }
             HorizontalLayout {
                 spacing: 6px;
@@ -574,7 +691,7 @@ component EditorPage inherits VerticalLayout {
         Text { text: "Space play · J K L shuttle · S split · Del delete · ← → step a frame · Ctrl+Z undo"; color: Theme.text-faint; font-size: Theme.font-xs; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
         if root.form.export-progress >= 0: Text { text: "Exporting… " + round(root.form.export-progress * 100) + "%"; color: Theme.text-muted; font-size: Theme.font-s; vertical-alignment: center; }
         if root.form.export-progress >= 0: Button { text: "Cancel"; kind: "ghost"; clicked => { root.action("export-cancel", 0, 0); } }
-        if root.form.export-progress < 0: Select { width: 230px; label: "Export preset"; options: ["YouTube (1080p60)", "Shorts / TikTok (1080×1920)", "Same as the montage"]; current-index: root.form.export-preset; selected(i) => { root.action("export-preset", i, 0); } }
+        if root.form.export-progress < 0: Select { width: 290px; label: "Export preset"; options: ["Same as the montage (" + root.form.format-label + ")", "YouTube (1080p60)", "Shorts / TikTok (1080×1920)"]; current-index: root.form.export-preset; selected(i) => { root.action("export-preset", i, 0); } }
         if root.form.export-progress < 0: HorizontalLayout {
             spacing: 6px;
             VerticalLayout { alignment: center; Toggle { checked: root.form.add-to-clips; toggled(v) => { root.action("add-to-clips", 0, v ? 1 : 0); } } }

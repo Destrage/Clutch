@@ -759,6 +759,10 @@ pub struct ClipSettings {
     pub library_recordings: bool,
     /// The Clips view lists rows (else the grid).
     pub library_list: bool,
+    /// Played first in every new montage.
+    pub montage_intro: Option<PathBuf>,
+    /// Played last in every new montage.
+    pub montage_outro: Option<PathBuf>,
 }
 
 impl Default for ClipSettings {
@@ -784,6 +788,8 @@ impl Default for ClipSettings {
             not_games: Vec::new(),
             library_recordings: false,
             library_list: false,
+            montage_intro: None,
+            montage_outro: None,
         };
         s.fill_rules();
         s

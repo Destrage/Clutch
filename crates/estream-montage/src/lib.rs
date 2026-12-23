@@ -15,6 +15,6 @@ pub mod scan;
 
 pub use history::{History, MontageCommand};
 pub use model::{
-    Anchor, Crop, Format, FrameAt, Mix, Montage, MontageError, Music, Placed, Segment, Title,
-    TitleStyle, Transition,
+    Anchor, Crop, Fitted, Format, FrameAt, Framing, Mix, Montage, MontageError, Music, Place,
+    Placed, Role, Segment, Shape, Title, TitleStyle, Transition,
 };

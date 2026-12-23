@@ -3,7 +3,7 @@
 
 use estream_gpu::{GpuContext, GpuOptions};
 use estream_montage::model::{
-    Anchor, Crop, Format, Montage, Segment, Title, TitleStyle, Transition,
+    Anchor, Format, Framing, Montage, Segment, Title, TitleStyle, Transition,
 };
 use estream_montage::render::Renderer;
 use std::io::Write;
@@ -91,12 +91,12 @@ fn split() -> PathBuf {
     })
 }
 
-fn montage(format: Format, sources: &[(&Path, Crop)], transition: Transition) -> Montage {
+fn montage(format: Format, sources: &[(&Path, Framing)], transition: Transition) -> Montage {
     let mut m = Montage::new("test", format);
-    for (path, crop) in sources {
+    for (path, framing) in sources {
         let id = m.new_id();
         let mut s = Segment::new(id, *path, 0.0, 2.0);
-        s.crop = *crop;
+        s.framing = Some(*framing);
         m.segments.push(s);
     }
     m.normalize();
@@ -128,7 +128,11 @@ fn frame(m: &Montage, t: f64, w: u32, h: u32) -> (Renderer, Vec<u8>) {
 
 #[test]
 fn a_segment_shows_its_source() {
-    let m = montage(Format::LANDSCAPE, &[(&red(), Crop::FULL)], Transition::Cut);
+    let m = montage(
+        Format::LANDSCAPE,
+        &[(&red(), Framing::Fit)],
+        Transition::Cut,
+    );
     let (r, rgba) = frame(&m, 1.0, 320, 180);
     let c = pixel(&r, &rgba, 0.5, 0.5);
     assert!(near(c, [255, 0, 0], 12), "{c:?}");
@@ -138,7 +142,7 @@ fn a_segment_shows_its_source() {
 fn crossfade_midpoint_mixes_in_linear_light() {
     let m = montage(
         Format::LANDSCAPE,
-        &[(&red(), Crop::FULL), (&blue(), Crop::FULL)],
+        &[(&red(), Framing::Fit), (&blue(), Framing::Fit)],
         Transition::Crossfade { secs: 1.0 },
     );
     // Segments are 2 s with a 1 s crossfade: it runs from 1.0 to 2.0 s.
@@ -152,7 +156,7 @@ fn crossfade_midpoint_mixes_in_linear_light() {
 fn dip_to_black_is_black_at_its_midpoint() {
     let m = montage(
         Format::LANDSCAPE,
-        &[(&red(), Crop::FULL), (&blue(), Crop::FULL)],
+        &[(&red(), Framing::Fit), (&blue(), Framing::Fit)],
         Transition::DipToBlack { secs: 1.0 },
     );
     let (r, rgba) = frame(&m, 1.5, 320, 180);
@@ -164,7 +168,7 @@ fn dip_to_black_is_black_at_its_midpoint() {
 fn whip_shows_both_sides_midway() {
     let m = montage(
         Format::LANDSCAPE,
-        &[(&red(), Crop::FULL), (&blue(), Crop::FULL)],
+        &[(&red(), Framing::Fit), (&blue(), Framing::Fit)],
         Transition::Whip { secs: 1.0 },
     );
     let (r, rgba) = frame(&m, 1.5, 320, 180);
@@ -177,9 +181,13 @@ fn whip_shows_both_sides_midway() {
 }
 
 #[test]
-fn vertical_crop_fills_the_frame_from_the_middle() {
-    let crop = Crop::fill(16.0 / 9.0, 9.0 / 16.0, 0.0);
-    let m = montage(Format::VERTICAL, &[(&split(), crop)], Transition::Cut);
+fn landscape_in_a_vertical_frame_fills_fits_or_frosts() {
+    // Zoom to fill: the middle of the picture fills the frame.
+    let m = montage(
+        Format::VERTICAL,
+        &[(&split(), Framing::Fill)],
+        Transition::Cut,
+    );
     let (r, rgba) = frame(&m, 0.5, 180, 320);
     assert!(
         near(pixel(&r, &rgba, 0.25, 0.05), [255, 0, 0], 12),
@@ -189,16 +197,42 @@ fn vertical_crop_fills_the_frame_from_the_middle() {
         near(pixel(&r, &rgba, 0.75, 0.95), [0, 0, 255], 12),
         "right of the middle is blue"
     );
-    // Without the crop, the picture is letterboxed: black above and below.
-    let full = montage(Format::VERTICAL, &[(&split(), Crop::FULL)], Transition::Cut);
-    let (r, rgba) = frame(&full, 0.5, 180, 320);
+    // Fit: the whole picture, black above and below.
+    let fit = montage(
+        Format::VERTICAL,
+        &[(&split(), Framing::Fit)],
+        Transition::Cut,
+    );
+    let (r, rgba) = frame(&fit, 0.5, 180, 320);
     assert!(near(pixel(&r, &rgba, 0.5, 0.05), [0, 0, 0], 8));
     assert!(near(pixel(&r, &rgba, 0.25, 0.5), [255, 0, 0], 12));
+    // Frosted: the same picture in the middle, a darkened blurred copy above and below.
+    let frosted = montage(
+        Format::VERTICAL,
+        &[(&split(), Framing::Frosted)],
+        Transition::Cut,
+    );
+    let (r, rgba) = frame(&frosted, 0.5, 180, 320);
+    assert!(near(pixel(&r, &rgba, 0.25, 0.5), [255, 0, 0], 12));
+    let top_left = pixel(&r, &rgba, 0.1, 0.05);
+    assert!(
+        top_left[0] > 60 && top_left[0] < 235 && top_left[2] < 60,
+        "dimmed red above the picture: {top_left:?}"
+    );
+    let bottom_right = pixel(&r, &rgba, 0.9, 0.95);
+    assert!(
+        bottom_right[2] > 60 && bottom_right[2] < 235 && bottom_right[0] < 60,
+        "dimmed blue below the picture: {bottom_right:?}"
+    );
 }
 
 #[test]
 fn titles_draw_over_the_video_and_the_end_fades_out() {
-    let mut m = montage(Format::LANDSCAPE, &[(&blue(), Crop::FULL)], Transition::Cut);
+    let mut m = montage(
+        Format::LANDSCAPE,
+        &[(&blue(), Framing::Fit)],
+        Transition::Cut,
+    );
     let id = m.new_id();
     m.titles.push(Title {
         id,
@@ -231,7 +265,11 @@ fn titles_draw_over_the_video_and_the_end_fades_out() {
 
 #[test]
 fn nv12_readback_has_the_right_size() {
-    let m = montage(Format::LANDSCAPE, &[(&red(), Crop::FULL)], Transition::Cut);
+    let m = montage(
+        Format::LANDSCAPE,
+        &[(&red(), Framing::Fit)],
+        Transition::Cut,
+    );
     let mut r = Renderer::new(&gpu(), 320, 180);
     r.render(&m, 0.5).unwrap();
     let nv12 = r.read_nv12().unwrap();
@@ -248,7 +286,7 @@ fn nv12_readback_has_the_right_size() {
 fn missing_sources_are_an_error() {
     let m = montage(
         Format::LANDSCAPE,
-        &[(Path::new("C:/no/such/clip.mp4"), Crop::FULL)],
+        &[(Path::new("C:/no/such/clip.mp4"), Framing::Fit)],
         Transition::Cut,
     );
     let mut r = Renderer::new(&gpu(), 320, 180);

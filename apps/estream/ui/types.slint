@@ -787,6 +787,8 @@ export struct BlockRow {
     selected: bool,
     missing: bool,
     slow: bool,
+    /// "" for content, "Intro" or "Outro" (pinned to its end: not dragged).
+    role: string,
     /// Event ticks, in pixels from the block's left edge.
     events: [length],
 }
@@ -826,6 +828,15 @@ export struct MontageForm {
     target: float,
     /// 0 16:9, 1 9:16, 2 1:1
     format: int,
+    /// Index in the sizes (0 720p, 1 1080p, 2 1440p, 3 2160p).
+    size: int,
+    /// 0 30 fps, 1 60 fps.
+    fps: int,
+    /// 0 Frosted, 1 Zoom to fill, 2 Fit, 3 Custom.
+    framing: int,
+    /// The default intro and outro (file names, "" = none).
+    default-intro: string,
+    default-outro: string,
     /// 0 chronological, 1 best first
     order: int,
     slow-motion: bool,
@@ -833,6 +844,13 @@ export struct MontageForm {
     busy: string,
     // Editor
     name: string,
+    /// The montage's intro and outro (file names, "" = none).
+    intro-name: string,
+    outro-name: string,
+    /// e.g. "1080 × 1920 · 60 fps".
+    format-label: string,
+    /// Width ÷ height of the montage (for dragging in the preview).
+    aspect: float,
     duration: float,
     position: float,
     time-text: string,
@@ -859,6 +877,15 @@ export struct MontageForm {
     seg-speed: float,
     seg-gain: float,
     seg-pan: float,
+    /// 0 same as the montage, then 1 + the framing index.
+    seg-framing: int,
+    /// The framing in effect (0 Frosted, 1 Zoom to fill, 2 Fit, 3 Custom).
+    seg-look: int,
+    seg-place-x: float,
+    seg-place-y: float,
+    seg-place-scale: float,
+    /// "" for content, "Intro" or "Outro".
+    seg-role: string,
     seg-length: string,
     seg-source: string,
     seg-missing: bool,

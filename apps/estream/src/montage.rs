@@ -8,7 +8,10 @@ use estream_gpu::GpuContext;
 use estream_montage::assemble::{self, Item, MusicInput, Order};
 use estream_montage::beats::{self, Beats};
 use estream_montage::export::{ExportOptions, ExportPreset};
-use estream_montage::model::{Anchor, Format, Montage, Music, Title, TitleStyle, Transition};
+use estream_montage::model::{
+    Anchor, Format, Framing, Montage, Music, Place, Role, Segment, Shape, Title, TitleStyle,
+    Transition,
+};
 use estream_montage::preview::Preview;
 use estream_montage::scan::Highlight;
 use estream_montage::{History, MontageCommand};
@@ -29,6 +32,11 @@ pub enum Effect {
         title: String,
         duration: f64,
     },
+    /// The default intro (`outro: false`) or outro was chosen or cleared: save it.
+    SetBookend {
+        outro: bool,
+        path: Option<PathBuf>,
+    },
 }
 
 /// Folders and shared things the montage pages need from the app.
@@ -37,6 +45,9 @@ pub struct Ctx<'a> {
     pub montages: PathBuf,
     pub recordings: PathBuf,
     pub library: &'a Library,
+    /// The default intro and outro for new montages.
+    pub intro: Option<PathBuf>,
+    pub outro: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -161,6 +172,12 @@ pub struct MontageUi {
     music_job: Option<Job<Result<MusicInfo, String>>>,
     target: f64,
     format: usize,
+    /// Index in [`Format::SIZES`].
+    size: usize,
+    /// 0 = 30 fps, 1 = 60 fps.
+    fps: usize,
+    /// Index in [`Framing::ALL`].
+    framing: usize,
     order: usize,
     slow_motion: bool,
     title_text: String,
@@ -194,6 +211,9 @@ impl Default for MontageUi {
             music_job: None,
             target: 60.0,
             format: 0,
+            size: 1,
+            fps: 1,
+            framing: 0,
             order: 0,
             slow_motion: true,
             title_text: String::new(),
@@ -210,22 +230,79 @@ impl Default for MontageUi {
     }
 }
 
-fn format_of(index: usize) -> Format {
+fn shape_of(index: usize) -> Shape {
     match index {
-        1 => Format::VERTICAL,
-        2 => Format::SQUARE,
-        _ => Format::LANDSCAPE,
+        1 => Shape::Vertical,
+        2 => Shape::Square,
+        _ => Shape::Horizontal,
     }
 }
 
+/// The format of a shape index (0 16:9, 1 9:16, 2 1:1), a size index (in [`Format::SIZES`])
+/// and a frame rate index (0 30 fps, 1 60 fps).
+fn format_of(shape: usize, size: usize, fps: usize) -> Format {
+    let short = Format::SIZES[size.min(Format::SIZES.len() - 1)];
+    Format::of_shape(shape_of(shape), short, if fps == 0 { 30 } else { 60 })
+}
+
 fn index_of(format: Format) -> i32 {
-    if format.width < format.height {
-        1
-    } else if format.width == format.height {
-        2
-    } else {
-        0
+    match format.shape() {
+        Shape::Horizontal => 0,
+        Shape::Vertical => 1,
+        Shape::Square => 2,
     }
+}
+
+/// The size index nearest to the format's short side.
+fn size_index(format: Format) -> usize {
+    let short = format.short_side();
+    Format::SIZES
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, s)| s.abs_diff(short))
+        .map_or(1, |(i, _)| i)
+}
+
+fn fps_index(format: Format) -> usize {
+    usize::from(format.fps > 45)
+}
+
+fn framing_index(framing: Framing) -> usize {
+    Framing::ALL.iter().position(|f| *f == framing).unwrap_or(0)
+}
+
+fn framing_at(index: usize) -> Framing {
+    Framing::ALL.get(index).copied().unwrap_or(Framing::Frosted)
+}
+
+/// A file's length in seconds (0 if it can't be read).
+fn duration_of(path: &Path) -> f64 {
+    estream_media::frames::FrameReader::open(path)
+        .map(|r| r.duration)
+        .unwrap_or(0.0)
+}
+
+/// How the timeline and inspector name a segment's role ("" for content).
+fn role_label(role: Role) -> &'static str {
+    match role {
+        Role::Content => "",
+        Role::Intro => "Intro",
+        Role::Outro => "Outro",
+    }
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// Asks for a video to use as the intro or outro.
+fn pick_video(title: &str) -> Option<PathBuf> {
+    crate::file_dialog::new()
+        .set_title(title)
+        .add_filter("Video", &["mp4", "mkv", "mov", "webm"])
+        .pick_file()
 }
 
 fn clock(secs: f64) -> String {
@@ -250,13 +327,6 @@ fn unique(dir: &Path, name: &str, ext: &str) -> PathBuf {
         n += 1;
     }
     path
-}
-
-/// Width ÷ height of a video, 16:9 if it can't be read.
-fn aspect_of(path: &Path) -> f64 {
-    estream_media::frames::FrameReader::open(path)
-        .map(|r| r.width as f64 / r.height.max(1) as f64)
-        .unwrap_or(16.0 / 9.0)
 }
 
 impl MontageUi {
@@ -454,7 +524,7 @@ impl MontageUi {
     }
 
     fn create(&mut self, ctx: &Ctx<'_>) {
-        let mut items = self.items(ctx);
+        let items = self.items(ctx);
         if items.is_empty() {
             return;
         }
@@ -465,7 +535,8 @@ impl MontageUi {
                 self.title_text.trim().to_owned()
             },
             target: self.target,
-            format: format_of(self.format),
+            format: format_of(self.format, self.size, self.fps),
+            framing: framing_at(self.framing),
             order: if self.order == 1 {
                 Order::BestFirst
             } else {
@@ -474,18 +545,26 @@ impl MontageUi {
             music: None,
             slow_motion: self.slow_motion,
             title: Some(self.title_text.clone()).filter(|t| !t.trim().is_empty()),
+            intro: None,
+            outro: None,
         };
         let music = self.music_path.clone();
         let analysed = self.music_info.clone();
         let dir = ctx.montages.clone();
+        let (intro, outro) = (
+            ctx.intro.clone().filter(|p| p.is_file()),
+            ctx.outro.clone().filter(|p| p.is_file()),
+        );
         self.create_job = spawn("estream-montage-create", move |_| {
-            // Each source's real shape, for framing.
-            let mut aspects: HashMap<PathBuf, f64> = HashMap::new();
-            for item in &mut items {
-                item.aspect = *aspects
-                    .entry(item.source.clone())
-                    .or_insert_with(|| aspect_of(&item.source));
-            }
+            // The intro and outro play whole: their lengths.
+            let bookend = |path: Option<PathBuf>| {
+                path.map(|source| assemble::Bookend {
+                    duration: duration_of(&source),
+                    source,
+                })
+                .filter(|b| b.duration > 0.0)
+            };
+            let (intro, outro) = (bookend(intro), bookend(outro));
             let music_input = match &music {
                 Some(path) => {
                     let info = match analysed {
@@ -504,6 +583,8 @@ impl MontageUi {
                 &items,
                 &assemble::Options {
                     music: music_input,
+                    intro,
+                    outro,
                     ..options
                 },
             );
@@ -580,6 +661,61 @@ impl MontageUi {
                 true,
             )],
         }
+    }
+
+    /// Sets the intro (or outro): in the wizard, the default every new montage gets; in the
+    /// editor, this montage's own (also saved as the default when there is none yet).
+    fn set_bookend(&mut self, ctx: &Ctx<'_>, outro: bool, path: Option<PathBuf>) -> Vec<Effect> {
+        if self.page != Page::Editor {
+            return vec![Effect::SetBookend { outro, path }];
+        }
+        let Some(e) = &mut self.editor else {
+            return Vec::new();
+        };
+        let at = if outro {
+            e.montage.outro()
+        } else {
+            e.montage.intro()
+        };
+        let Some(path) = path else {
+            return match at {
+                Some(index) => {
+                    e.selection = Selection::None;
+                    self.edit(MontageCommand::RemoveSegment { index })
+                }
+                None => Vec::new(),
+            };
+        };
+        let duration = duration_of(&path);
+        if duration <= 0.0 {
+            return vec![Effect::Toast(
+                "Clutch couldn't read that video".into(),
+                true,
+            )];
+        }
+        let role = if outro { Role::Outro } else { Role::Intro };
+        let segment = Segment::bookend(e.montage.new_id(), path.clone(), duration, role);
+        let command = match at {
+            Some(index) => MontageCommand::SetSegment { index, segment },
+            None => MontageCommand::InsertSegment {
+                index: if outro { e.montage.segments.len() } else { 0 },
+                segment,
+                transition: assemble::BOOKEND_TRANSITION,
+            },
+        };
+        let no_default = if outro {
+            ctx.outro.is_none()
+        } else {
+            ctx.intro.is_none()
+        };
+        let mut effects = self.edit(command);
+        if no_default {
+            effects.push(Effect::SetBookend {
+                outro,
+                path: Some(path),
+            });
+        }
+        effects
     }
 
     /// The selected segment, edited by `change` from the segment as it was when the gesture
@@ -751,6 +887,24 @@ impl MontageUi {
             }
             "target" => self.target = v.clamp(10.0, 600.0),
             "format" => self.format = i.min(2),
+            "size" => self.size = i.min(Format::SIZES.len() - 1),
+            "fps" => self.fps = i.min(1),
+            "framing" => self.framing = i.min(Framing::ALL.len() - 1),
+            "pick-intro" | "pick-outro" => {
+                let outro = field == "pick-outro";
+                let title = if outro {
+                    "Outro: a video played at the end"
+                } else {
+                    "Intro: a video played at the start"
+                };
+                if let Some(path) = pick_video(title) {
+                    return self.set_bookend(ctx, outro, Some(path));
+                }
+            }
+            "clear-intro" => return self.set_bookend(ctx, false, None),
+            "clear-outro" => return self.set_bookend(ctx, true, None),
+            "use-intro" => return self.set_bookend(ctx, false, ctx.intro.clone()),
+            "use-outro" => return self.set_bookend(ctx, true, ctx.outro.clone()),
             "order" => self.order = i.min(1),
             "slow-motion" => self.slow_motion = value > 0.5,
             "create" => self.create(ctx),
@@ -789,7 +943,16 @@ impl MontageUi {
                 e.drag_base = None;
             }
             "drop-block" => {
-                // The block's centre after the drag decides its new place.
+                // The intro and outro stay at their ends.
+                if e.montage
+                    .segments
+                    .get(i)
+                    .is_some_and(|s| !s.role.is_content())
+                {
+                    return Vec::new();
+                }
+                // The block's centre after the drag decides its new place (between the
+                // intro and the outro).
                 let center = v / zoom;
                 let layout = e.montage.layout();
                 let to = layout
@@ -797,6 +960,11 @@ impl MontageUi {
                     .filter(|p| p.index != i)
                     .filter(|p| (p.start + p.end) / 2.0 < center)
                     .count();
+                let content = e.montage.content();
+                let to = to.clamp(
+                    content.start,
+                    content.end.saturating_sub(1).max(content.start),
+                );
                 if to != i {
                     e.selection = Selection::Segment(to);
                     return self.edit(MontageCommand::MoveSegment { from: i, to });
@@ -850,9 +1018,70 @@ impl MontageUi {
                 }
             }
             "select-music" => e.selection = Selection::Music,
-            "set-format" => {
-                let format = format_of(i);
+            "set-format" | "set-size" | "set-fps" => {
+                let now = e.montage.format;
+                let (mut shape, mut size, mut fps) =
+                    (index_of(now) as usize, size_index(now), fps_index(now));
+                match field {
+                    "set-format" => shape = i,
+                    "set-size" => size = i,
+                    _ => fps = i,
+                }
+                let format = format_of(shape, size, fps);
+                if format == now {
+                    return Vec::new();
+                }
                 return self.edit(MontageCommand::SetFormat { format });
+            }
+            "set-framing" => {
+                let framing = framing_at(i);
+                if framing == e.montage.framing {
+                    return Vec::new();
+                }
+                return self.edit(MontageCommand::SetFraming { framing });
+            }
+            "seg-framing" | "place-drag" | "place-scale-step" | "place-scale" | "place-reset" => {
+                let Selection::Segment(index) = e.selection else {
+                    return Vec::new();
+                };
+                return match field {
+                    // 0 follows the montage; 1.. picks a framing.
+                    "seg-framing" => self.edit_segment(index, |s| {
+                        s.framing = i.checked_sub(1).map(framing_at);
+                    }),
+                    // A drag in the preview: `v` is the move across and `i` the move down,
+                    // in ten-thousandths of the frame, since the drag started.
+                    "place-drag" => {
+                        let (dx, dy) = (v as f32, i as f32 / 10_000.0);
+                        self.edit_segment(index, |s| {
+                            s.framing = Some(Framing::Custom);
+                            s.place = Place {
+                                x: s.place.x + dx,
+                                y: s.place.y + dy,
+                                ..s.place
+                            }
+                            .clamped();
+                        })
+                    }
+                    // The mouse wheel over the preview: bigger or smaller by 5 %.
+                    "place-scale-step" => self.edit_segment(index, |s| {
+                        s.framing = Some(Framing::Custom);
+                        let factor = if v > 0.0 { 1.05 } else { 1.0 / 1.05 };
+                        s.place = Place {
+                            scale: s.place.scale * factor,
+                            ..s.place
+                        }
+                        .clamped();
+                    }),
+                    "place-scale" => self.edit_segment(index, |s| {
+                        s.place = Place {
+                            scale: v as f32,
+                            ..s.place
+                        }
+                        .clamped();
+                    }),
+                    _ => self.edit_segment(index, |s| s.place = Place::CENTER),
+                };
             }
             "fade-out" => return self.edit(MontageCommand::SetFadeOut { secs: v as f32 }),
             "add-title" => {
@@ -873,19 +1102,12 @@ impl MontageUi {
                 let Selection::Segment(index) = e.selection else {
                     return Vec::new();
                 };
-                let format = e.montage.format;
                 return match field {
                     "speed" => self.edit_segment(index, |s| s.speed = (v as f32).clamp(0.25, 2.0)),
                     "gain" => {
                         self.edit_segment(index, |s| s.gain_db = (v as f32).clamp(-60.0, 12.0))
                     }
-                    _ => {
-                        let source = e.montage.segments.get(index).map(|s| s.source.clone());
-                        let aspect = source.map_or(16.0 / 9.0, |p| aspect_of(&p));
-                        self.edit_segment(index, |s| {
-                            s.crop = estream_montage::Crop::fill(aspect, format.aspect(), v as f32);
-                        })
-                    }
+                    _ => self.edit_segment(index, |s| s.pan = (v as f32).clamp(-1.0, 1.0)),
                 };
             }
             "split" => return self.split(),
@@ -1062,10 +1284,11 @@ impl MontageUi {
         };
         let _ = std::fs::create_dir_all(&dir);
         let path = unique(&dir, &montage.name, "mp4");
+        // 0 the montage's own size and frame rate, 1 YouTube 1080p60, 2 Shorts 1080×1920.
         let preset = match self.export_preset {
-            1 => ExportPreset::Vertical,
-            2 => ExportPreset::Source,
-            _ => ExportPreset::YouTube,
+            1 => ExportPreset::YouTube,
+            2 => ExportPreset::Vertical,
+            _ => ExportPreset::Source,
         };
         let options = ExportOptions {
             preset,
@@ -1350,6 +1573,21 @@ impl MontageUi {
             picked_count: self.picked_count() as i32,
             target: self.target as f32,
             format: self.format as i32,
+            size: self.size as i32,
+            fps: self.fps as i32,
+            framing: self.framing as i32,
+            default_intro: ctx
+                .intro
+                .as_deref()
+                .map(file_name)
+                .unwrap_or_default()
+                .into(),
+            default_outro: ctx
+                .outro
+                .as_deref()
+                .map(file_name)
+                .unwrap_or_default()
+                .into(),
             order: self.order as i32,
             slow_motion: self.slow_motion,
             title_text: self.title_text.clone().into(),
@@ -1506,6 +1744,7 @@ impl MontageUi {
                     selected: selection == Selection::Segment(p.index),
                     missing: s.missing,
                     slow: s.speed < 0.99,
+                    role: role_label(s.role).into(),
                     events: ModelRc::new(VecModel::from(
                         s.events
                             .iter()
@@ -1551,6 +1790,22 @@ impl MontageUi {
         form.chips = ModelRc::new(VecModel::from(chips));
         form.titles = ModelRc::new(VecModel::from(titles));
         form.format = index_of(m.format);
+        form.size = size_index(m.format) as i32;
+        form.fps = fps_index(m.format) as i32;
+        form.framing = framing_index(m.framing) as i32;
+        form.format_label = format!(
+            "{} × {} · {} fps",
+            m.format.width, m.format.height, m.format.fps
+        )
+        .into();
+        form.aspect = m.format.aspect() as f32;
+        let bookend_name = |at: Option<usize>| {
+            at.and_then(|i| m.segments.get(i))
+                .map(|s| file_name(&s.source))
+                .unwrap_or_default()
+        };
+        form.intro_name = bookend_name(m.intro()).into();
+        form.outro_name = bookend_name(m.outro()).into();
         form.fade_out = m.fade_out;
         form.duck = m.mix.duck_db;
         form.error = error.into();
@@ -1603,12 +1858,13 @@ impl MontageUi {
                 if let Some(s) = m.segments.get(i) {
                     form.seg_speed = s.speed;
                     form.seg_gain = s.gain_db;
-                    let free = 1.0 - s.crop.w;
-                    form.seg_pan = if free > 1e-3 {
-                        s.crop.x / free * 2.0 - 1.0
-                    } else {
-                        0.0
-                    };
+                    form.seg_pan = s.pan;
+                    form.seg_framing = s.framing.map_or(0, |f| framing_index(f) as i32 + 1);
+                    form.seg_look = framing_index(m.framing_of(i)) as i32;
+                    form.seg_place_x = s.place.x;
+                    form.seg_place_y = s.place.y;
+                    form.seg_place_scale = s.place.scale;
+                    form.seg_role = role_label(s.role).into();
                     form.seg_length = format!(
                         "{} on the timeline · {}–{} of the source",
                         crate::clips::format_length(s.length()),
