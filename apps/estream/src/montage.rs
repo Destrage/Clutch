@@ -718,6 +718,23 @@ impl MontageUi {
         effects
     }
 
+    /// A drag of the selected segment's picture in the preview: `dx` across and `dy` down, in
+    /// fractions of the frame since the drag started (either may be negative).
+    fn place_drag(&mut self, dx: f32, dy: f32) -> Vec<Effect> {
+        let Some(Selection::Segment(index)) = self.editor.as_ref().map(|e| e.selection) else {
+            return Vec::new();
+        };
+        self.edit_segment(index, |s| {
+            s.framing = Some(Framing::Custom);
+            s.place = Place {
+                x: s.place.x + dx,
+                y: s.place.y + dy,
+                ..s.place
+            }
+            .clamped();
+        })
+    }
+
     /// The selected segment, edited by `change` from the segment as it was when the gesture
     /// started (so a drag is one undo step and never drifts).
     fn edit_segment(
@@ -749,6 +766,9 @@ impl MontageUi {
     }
 
     pub fn action(&mut self, ctx: &Ctx<'_>, field: &str, index: i32, value: f32) -> Vec<Effect> {
+        if field == "place-drag" {
+            return self.place_drag(value, index as f32 / 10_000.0);
+        }
         let i = index.max(0) as usize;
         let v = value as f64;
         match field {
@@ -1040,7 +1060,7 @@ impl MontageUi {
                 }
                 return self.edit(MontageCommand::SetFraming { framing });
             }
-            "seg-framing" | "place-drag" | "place-scale-step" | "place-scale" | "place-reset" => {
+            "seg-framing" | "place-scale-step" | "place-scale" | "place-reset" => {
                 let Selection::Segment(index) = e.selection else {
                     return Vec::new();
                 };
@@ -1049,20 +1069,6 @@ impl MontageUi {
                     "seg-framing" => self.edit_segment(index, |s| {
                         s.framing = i.checked_sub(1).map(framing_at);
                     }),
-                    // A drag in the preview: `v` is the move across and `i` the move down,
-                    // in ten-thousandths of the frame, since the drag started.
-                    "place-drag" => {
-                        let (dx, dy) = (v as f32, i as f32 / 10_000.0);
-                        self.edit_segment(index, |s| {
-                            s.framing = Some(Framing::Custom);
-                            s.place = Place {
-                                x: s.place.x + dx,
-                                y: s.place.y + dy,
-                                ..s.place
-                            }
-                            .clamped();
-                        })
-                    }
                     // The mouse wheel over the preview: bigger or smaller by 5 %.
                     "place-scale-step" => self.edit_segment(index, |s| {
                         s.framing = Some(Framing::Custom);
