@@ -105,7 +105,9 @@ component HomePage inherits VerticalLayout {
             for m[i] in root.form.montages: Rectangle {
                 height: 48px;
                 border-radius: Theme.radius-s;
-                background: row-ta.has-hover ? Theme.hover : transparent;
+                // Every other row shaded, and the hovered one lit (also over its delete button),
+                // so a row reads as one band from its name to its delete button.
+                background: row-ta.has-hover || del.hovered ? Theme.surface-3 : Math.mod(i, 2) == 0 ? Theme.surface-2 : transparent;
                 accessible-role: list-item;
                 accessible-label: m.name;
                 row-ta := TouchArea {
@@ -125,7 +127,7 @@ component HomePage inherits VerticalLayout {
                     }
                     VerticalLayout {
                         alignment: center;
-                        IconButton { icon: Icons.trash; tooltip: "Delete montage (the clips stay)"; clicked => { root.action("delete", i, 0); } }
+                        del := IconButton { icon: Icons.trash; tooltip: "Delete montage (the clips stay)"; clicked => { root.action("delete", i, 0); } }
                     }
                 }
             }

@@ -1054,6 +1054,8 @@ pub struct ClipsUi {
     /// The audio streams chosen to play mixed (`None`: the full mix).
     audio_choice: Option<Vec<usize>>,
     yuv: Option<std::sync::Arc<estream_gpu::YuvConverter>>,
+    /// The player closed since the UI last heard: the next tick shows it stopped, from the start.
+    player_closed: bool,
 }
 
 /// How often a seek bar drag seeks (each seek restarts decoding).
@@ -1206,6 +1208,7 @@ impl Default for ClipsUi {
             audio_tracks: Vec::new(),
             audio_choice: None,
             yuv: None,
+            player_closed: false,
         }
     }
 }
@@ -1417,6 +1420,7 @@ impl ClipsUi {
 
     /// Closes the player (and its file). Call before deleting or replacing the file.
     pub fn stop_playback(&mut self) {
+        self.player_closed |= self.playback.is_some();
         self.playback = None;
     }
 
@@ -1504,7 +1508,7 @@ impl ClipsUi {
             .get_or_insert_with(|| estream_gpu::YuvConverter::new(gpu))
             .clone();
         let Some(p) = &mut self.playback else {
-            return false;
+            return std::mem::take(&mut self.player_closed);
         };
         if p.last_seek.elapsed() >= SCRUB_EVERY
             && let Some(t) = p.pending_seek.take()

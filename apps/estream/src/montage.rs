@@ -484,11 +484,17 @@ impl MontageUi {
                 .events
                 .iter()
                 .max_by(|a, b| a.kind.weight().total_cmp(&b.kind.weight()));
+            // A clip with no sidecar has no length on record: read it from the file.
+            let duration = if m.duration > 0.0 {
+                m.duration
+            } else {
+                estream_media::probe_duration(&clip.path).unwrap_or(0.0)
+            };
             items.push(Item {
                 source: clip.path.clone(),
                 start: 0.0,
-                end: m.duration.max(0.5),
-                anchor: strongest.map_or(m.duration * 0.6, |e| e.at),
+                end: duration.max(0.5),
+                anchor: strongest.map_or(duration * 0.6, |e| e.at),
                 score: strongest.map_or(0.75, |e| e.kind.weight()),
                 events: m.events.iter().map(|e| e.at).collect(),
                 when: m.created.timestamp() as f64,
