@@ -3257,7 +3257,7 @@ export component TemplateDialog inherits Modal {
             }
             FoldPanel {
                 title: "More details (optional)";
-                note: root.details-open ? "" : "Game, color, logo and more";
+                note: root.details-open ? "" : "Category, color, logo and more";
                 folded: !root.details-open;
                 toggle-fold => { root.details-open = !root.details-open; }
                 Text {
@@ -3270,9 +3270,9 @@ export component TemplateDialog inherits Modal {
                 HorizontalLayout {
                     spacing: 12px;
                     LabeledField {
-                        label: "Game";
-                        hint: "Leave it empty to show your stream category.";
-                        TextField { label: "Game"; placeholder: "e.g. Apex Legends"; text <=> root.game; }
+                        label: "Category";
+                        hint: "What the stream is about. Empty uses your stream category.";
+                        TextField { label: "Category"; placeholder: "e.g. Apex Legends, Just Chatting, Cooking"; text <=> root.game; }
                     }
                     LabeledField {
                         label: "Accent color";
