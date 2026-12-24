@@ -1512,7 +1512,14 @@ impl MontageUi {
                     Ok(Ok(path)) => {
                         e.export = None;
                         let duration = e.montage.duration();
-                        effects.push(Effect::Toast(format!("Exported {}", path.display()), false));
+                        // Shows the file where it landed, selected in the file manager.
+                        if let Err(err) = crate::shell::reveal(&path) {
+                            tracing::warn!(error = %err, "couldn't show the exported montage");
+                        }
+                        effects.push(Effect::Toast(
+                            format!("Exported to {}", path.display()),
+                            false,
+                        ));
                         if e.export_adds_clip {
                             effects.push(Effect::AddClip {
                                 path,
