@@ -151,6 +151,23 @@ pub fn caption(title: &str, tags: &[String]) -> String {
     }
 }
 
+/// Where to move a preview at `now` so the overlay has come in: `None` when it already has, or
+/// there is none.
+fn overlay_shows_at(montage: &Montage, now: f64) -> Option<f64> {
+    /// The shipped overlays are all on screen by now.
+    const IN: f64 = 1.5;
+    let overlay = montage.overlay.as_ref()?;
+    if montage.overlay_at(now).is_some_and(|(t, _)| t >= IN) {
+        return None;
+    }
+    let first = match overlay.span {
+        Span::Whole => 0,
+        Span::Clip => montage.content().start,
+    };
+    let clip = *montage.layout().get(first)?;
+    Some(clip.start + IN.min((clip.end - clip.start) / 2.0))
+}
+
 /// `text` with `{title}`, `{game}` and `{date}` filled, keeping its lines.
 fn fill_text(text: &str, source: &Source) -> String {
     text.replace("{title}", &source.title)
@@ -448,7 +465,14 @@ impl ShortUi {
                 })
             }
         };
-        self.edit_template(ctx, |t| t.overlay = overlay)
+        let effects = self.edit_template(ctx, |t| t.overlay = overlay);
+        // Most overlays come in from nothing: a paused preview moves on to where this one shows.
+        if let Some(p) = self.preview.as_ref().filter(|p| !p.is_playing())
+            && let Some(at) = overlay_shows_at(&self.montage, p.position())
+        {
+            p.seek(at);
+        }
+        effects
     }
 
     fn set_overlay_value(
@@ -1206,6 +1230,19 @@ mod tests {
         };
         ui.refill();
         ui
+    }
+
+    #[test]
+    fn a_new_overlay_is_shown_where_it_has_come_in() {
+        use estream_montage::model::{Format, Segment};
+        let mut m = Montage::new("t", Format::VERTICAL);
+        m.segments.push(Segment::new(1, "clip.mkv", 0.0, 10.0));
+        assert_eq!(overlay_shows_at(&m, 0.0), None, "no overlay");
+        m.overlay = Some(Overlay::default());
+        assert_eq!(overlay_shows_at(&m, 0.0), Some(1.5));
+        assert_eq!(overlay_shows_at(&m, 4.0), None, "already showing");
+        m.segments[0] = Segment::new(1, "clip.mkv", 0.0, 2.0);
+        assert_eq!(overlay_shows_at(&m, 0.0), Some(1.0), "a short clip");
     }
 
     #[test]
