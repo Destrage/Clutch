@@ -19,5 +19,5 @@
 
 ## 4. Check
 - [x] 4.1 `openspec validate add-quick-shorts --strict`
-- [ ] 4.2 Real check: a short from a clip with a template, uploaded to the test YouTube channel; note whether it stays private
+- [x] 4.2 Real check: a short from a clip with a template, uploaded to the test YouTube channel; note whether it stays private (2026-12-24: 38 s 9:16 short with intro/outro uploaded to @Destrosphere; YouTube listed it under Shorts and kept it Unlisted, not forced private)
 - [ ] 4.3 Docs: website Clips/Montages pages and the testing guide

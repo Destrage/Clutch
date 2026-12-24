@@ -9478,6 +9478,14 @@ impl App {
                         w.set_short_open(false);
                     }
                     self.short_ui.close();
+                    // Open on the YouTube destination, where Connect YouTube is.
+                    if let Some(i) =
+                        self.settings.destinations.iter().position(|d| {
+                            d.stream.service == Service::YouTube && !d.is_vertical_feed()
+                        })
+                    {
+                        self.dest_selected = Some(i);
+                    }
                     self.open_stream_settings();
                 }
             }
