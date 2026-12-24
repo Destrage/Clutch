@@ -17,7 +17,7 @@
 - [x] 3.2 `clutch.json` inputs, with animation None, At the start and Repeat
 - [x] 3.3 Empty logo or name leaves no gap or broken image
 - [x] 3.4 Animated GIF, PNG and WebP logos follow the short's time
-- [ ] 3.5 Included in the Windows, macOS and Linux packages
+- [x] 3.5 Included in the Windows, macOS and Linux packages
 
 ## 4. UI
 - [x] 4.1 Overlay picker in the template editor: None, the four overlays, Choose a page…
@@ -30,5 +30,5 @@
 
 ## 5. Check
 - [x] 5.1 `openspec validate add-short-overlays --strict`
-- [ ] 5.2 Real check: export a short with each overlay and compare frames with the preview
-- [ ] 5.3 Docs: website Clips page (with an example page) and the testing guide
+- [x] 5.2 Real check: export a short with each overlay and compare frames with the preview
+- [x] 5.3 Docs: website Clips page (with an example page) and the testing guide

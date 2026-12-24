@@ -332,7 +332,7 @@ mod tests {
     /// renderer. The preview must end up with the picture the export gets. Set `CLUTCH_SHOTS`
     /// to a folder to look at the pictures.
     #[test]
-    #[ignore = "needs clutch-browser next to the test, and LOCALAPPDATA set to a scratch folder while Clutch runs"]
+    #[ignore = "run alone; needs clutch-browser next to the test, and LOCALAPPDATA set to a scratch folder while Clutch runs"]
     fn overlays_draw_the_same_in_preview_and_export() {
         use estream_gpu::{GpuContext, GpuOptions};
         use estream_montage::model::{Format, Montage, Segment, Shape};
