@@ -1,0 +1,19 @@
+/* Shared by the overlays of shorts. The stage is 1080 on its short side, whatever the short's
+   size: 1080x1920 (body.portrait), 1080x1080 (body.square) or 1920x1080 (body.landscape). */
+:root { --accent: #8ec5ff; --size: 1; }
+body { font-family: "Figtree", sans-serif; color: #fff; }
+.square #stage { width: 1080px; height: 1080px; }
+
+/* The spot of a logo: a corner, clear of the buttons and captions apps draw over a vertical
+   short (its bottom fifth and right edge). */
+.spot { position: absolute; width: calc(230px * var(--size)); height: calc(230px * var(--size)); }
+.logo { display: block; width: 100%; height: 100%; object-fit: contain; }
+[data-corner^="top"] .spot { top: 64px; }
+[data-corner^="bottom"] .spot { bottom: 64px; }
+[data-corner$="left"] .spot { left: 64px; }
+[data-corner$="right"] .spot { right: 64px; }
+.portrait[data-corner^="top"] .spot { top: 150px; }
+.portrait[data-corner^="bottom"] .spot { bottom: 420px; }
+.portrait[data-corner="bottom-right"] .spot { right: 170px; }
+[data-corner$="left"] .logo { object-position: left center; }
+[data-corner$="right"] .logo { object-position: right center; }

@@ -56,7 +56,7 @@ fn export_matches_the_timeline_with_audio_in_sync() {
         ..ExportOptions::new(&out)
     };
     let mut last = 0.0;
-    let path = export(&gpu, &m, &options, &mut |p| {
+    let path = export(&gpu, &m, &options, None, &mut |p| {
         assert!(p >= last);
         last = p;
         true
@@ -103,10 +103,10 @@ fn cancelled_export_leaves_nothing() {
         }),
         ..ExportOptions::new(&out)
     };
-    let result = export(&gpu, &m, &options, &mut |p| p < 0.5);
+    let result = export(&gpu, &m, &options, None, &mut |p| p < 0.5);
     assert!(result.is_err());
     assert!(!out.exists() && !dir.join("cancelled.part.mp4").exists());
     // Nothing to export is an error too.
     let empty = Montage::default();
-    assert!(export(&gpu, &empty, &options, &mut |_| true).is_err());
+    assert!(export(&gpu, &empty, &options, None, &mut |_| true).is_err());
 }

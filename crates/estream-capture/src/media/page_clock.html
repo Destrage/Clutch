@@ -1,0 +1,69 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; background: transparent; overflow: hidden; }
+  iframe { display: block; border: 0; }
+  canvas { display: block; }
+</style>
+</head>
+<body>
+<iframe id="page"></iframe>
+<canvas id="stamp"></canvas>
+<script>
+// Holds a page at its own size and, under it, a strip of black and white cells that says which
+// request the picture answers and how long it stays the same (read by page_clock.rs).
+(function () {
+  "use strict";
+  const CONFIG = /*CONFIG*/null;
+  const CELL = CONFIG.cell;
+  const frame = document.getElementById("page");
+  const stamp = document.getElementById("stamp");
+  frame.width = CONFIG.width;
+  frame.height = CONFIG.height;
+  stamp.width = CONFIG.width;
+  stamp.height = CELL;
+  const pen = stamp.getContext("2d");
+  let ready = false;
+  let wanted = null;
+
+  function mark(n, until) {
+    const words = [n >>> 0, until >>> 0, (n ^ until ^ 0x5a5a5a5a) >>> 0];
+    pen.fillStyle = "#000";
+    pen.fillRect(0, 0, stamp.width, CELL);
+    pen.fillStyle = "#fff";
+    words.forEach((word, w) => {
+      for (let bit = 0; bit < 32; bit++) {
+        if ((word >>> bit) & 1) pen.fillRect((w * 32 + bit) * CELL, 0, CELL, CELL);
+      }
+    });
+  }
+
+  function draw() {
+    if (!ready || !wanted) return;
+    const clock = frame.contentWindow.__clutchClock;
+    const { n, t } = wanted;
+    if (!clock.reaches(t)) {
+      ready = false;
+      frame.contentWindow.location.reload();
+      return;
+    }
+    const until = clock.show(t);
+    mark(n, until === Infinity ? 0xffffffff : Math.min(Math.floor(until), 0xfffffffe));
+    wanted = null;
+  }
+
+  frame.addEventListener("load", async () => {
+    const clock = frame.contentWindow.__clutchClock;
+    if (!clock) return;
+    await clock.ready();
+    ready = true;
+    draw();
+  });
+  window.__clutchShow = (n, t) => { wanted = { n, t }; draw(); };
+  frame.src = CONFIG.page;
+})();
+</script>
+</body>
+</html>

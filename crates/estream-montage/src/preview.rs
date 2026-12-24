@@ -5,6 +5,7 @@
 
 use crate::audio::{AudioRenderer, RATE};
 use crate::model::Montage;
+use crate::overlay::LayerSource;
 use crate::render::Renderer;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use estream_gpu::{GpuContext, wgpu};
@@ -60,7 +61,11 @@ pub struct Preview {
 }
 
 impl Preview {
-    pub fn start(gpu: &GpuContext, montage: Arc<Montage>) -> Self {
+    pub fn start(
+        gpu: &GpuContext,
+        montage: Arc<Montage>,
+        layers: Option<Box<dyn LayerSource>>,
+    ) -> Self {
         let shared = Arc::new(Shared::default());
         let (tx, rx) = channel();
         let duration = montage.duration();
@@ -68,7 +73,7 @@ impl Preview {
             let (gpu, shared) = (gpu.clone(), shared.clone());
             std::thread::Builder::new()
                 .name("estream-montage-preview".into())
-                .spawn(move || run(gpu, montage, shared, rx))
+                .spawn(move || run(gpu, montage, layers, shared, rx))
                 .ok()
         };
         Self {
@@ -194,9 +199,18 @@ fn open_output(shared: Arc<Shared>) -> Option<cpal::Stream> {
     Some(stream)
 }
 
-fn run(gpu: GpuContext, mut montage: Arc<Montage>, shared: Arc<Shared>, rx: Receiver<Command>) {
+fn run(
+    gpu: GpuContext,
+    mut montage: Arc<Montage>,
+    layers: Option<Box<dyn LayerSource>>,
+    shared: Arc<Shared>,
+    rx: Receiver<Command>,
+) {
     let format = montage.format;
     let mut renderer = Renderer::new(&gpu, format.width, format.height);
+    if let Some(layers) = layers {
+        renderer.set_layers(layers, false);
+    }
     let mut targets: Vec<wgpu::Texture> = Vec::new();
     let mut next_target = 0usize;
     let mut audio = AudioRenderer::new();
@@ -209,7 +223,7 @@ fn run(gpu: GpuContext, mut montage: Arc<Montage>, shared: Arc<Shared>, rx: Rece
 
     loop {
         // Commands: take everything waiting; for seeks only the last one matters.
-        let wait = if shared.playing.load(Ordering::Acquire) {
+        let wait = if shared.playing.load(Ordering::Acquire) || dirty {
             Duration::from_millis(4)
         } else {
             Duration::from_millis(50)
@@ -221,7 +235,11 @@ fn run(gpu: GpuContext, mut montage: Arc<Montage>, shared: Arc<Shared>, rx: Rece
                 Command::Stop => return,
                 Command::SetMontage(m) => {
                     if m.format != montage.format {
+                        let layers = renderer.take_layers();
                         renderer = Renderer::new(&gpu, m.format.width, m.format.height);
+                        if let Some(layers) = layers {
+                            renderer.set_layers(layers, false);
+                        }
                         targets.clear();
                     }
                     montage = m;
@@ -278,13 +296,12 @@ fn run(gpu: GpuContext, mut montage: Arc<Montage>, shared: Arc<Shared>, rx: Rece
         if !dirty && last_frame == Some(frame_index) {
             continue;
         }
-        dirty = false;
         last_frame = Some(frame_index);
         let draw_at = t.min((duration - 1e-3).max(0.0));
         match renderer.render(&montage, draw_at) {
             Ok(()) => {
                 if let Ok(mut e) = shared.error.lock() {
-                    *e = None;
+                    *e = renderer.layer_error().map(str::to_owned);
                 }
             }
             Err(e) => {
@@ -293,6 +310,9 @@ fn run(gpu: GpuContext, mut montage: Arc<Montage>, shared: Arc<Shared>, rx: Rece
                 }
             }
         }
+        // Paused with the overlay's picture for this time still on its way: draw again. While
+        // playing the next frame comes soon enough.
+        dirty = !playing && renderer.layer_late();
         if targets.is_empty() {
             let (w, h) = renderer.size();
             targets = (0..3)

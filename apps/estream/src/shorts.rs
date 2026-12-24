@@ -5,16 +5,20 @@
 //! Export and upload run on their own threads; [`ShortUi::tick`] picks up the results.
 
 use crate::montage::{Job, duration_of, file_name, framing_at, framing_index, spawn, unique};
-use crate::ui::ShortForm;
+use crate::short_overlay;
+use crate::ui::{PropRow, ShortForm};
 use crate::youtube_upload::{self, UploadError, VideoDetails};
 use estream_gpu::GpuContext;
-use estream_montage::Montage;
-use estream_montage::export::{ExportOptions, ExportPreset};
+use estream_montage::export::{ExportError, ExportOptions, ExportPreset};
 use estream_montage::preview::Preview;
+use estream_montage::render::RenderError;
 use estream_montage::short::{self, Privacy, ShortSource, ShortTemplate};
-use slint::{Image, ModelRc, SharedString, VecModel};
+use estream_montage::{Montage, Overlay, Span};
+use estream_project::Variable;
+use slint::{Image, Model, ModelRc, SharedString, VecModel};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::TryRecvError;
 
@@ -117,6 +121,8 @@ enum Status {
         text: String,
         studio: bool,
         connect: bool,
+        /// The overlay is to blame: offer to export without it.
+        plain: bool,
     },
 }
 
@@ -167,6 +173,9 @@ fn look_of(t: &ShortTemplate) -> String {
     )
 }
 
+/// An export, and on failure what to say and whether the overlay is to blame.
+type ExportJob = Job<Result<PathBuf, (String, bool)>>;
+
 pub struct ShortUi {
     source: Option<Source>,
     templates: Vec<ShortTemplate>,
@@ -185,7 +194,13 @@ pub struct ShortUi {
     preview: Option<Preview>,
     preview_sequence: u64,
     preview_image: Option<Image>,
-    export: Option<(Share, Job<Result<PathBuf, String>>)>,
+    export: Option<(Share, ExportJob)>,
+    /// The running or last export: where it was going, and whether it left the overlay out.
+    last_share: Option<Share>,
+    plain: bool,
+    /// The setup's variables when the panel opened (overlay inputs start from them).
+    variables: Vec<Variable>,
+    overlay_rows: Rc<VecModel<PropRow>>,
     upload: Option<Job<Result<String, UploadError>>>,
     status: Status,
     /// The template editor is showing.
@@ -212,6 +227,10 @@ impl Default for ShortUi {
             preview_sequence: 0,
             preview_image: None,
             export: None,
+            last_share: None,
+            plain: false,
+            variables: Vec::new(),
+            overlay_rows: Rc::default(),
             upload: None,
             status: Status::Idle,
             editing: false,
@@ -232,8 +251,10 @@ impl ShortUi {
         source: Source,
         templates: Vec<ShortTemplate>,
         default: u64,
+        variables: Vec<Variable>,
     ) {
         self.close();
+        self.variables = variables;
         self.start = source.start.clamp(0.0, source.duration.max(0.0));
         self.end = if source.end > self.start + 0.1 {
             source.end.min(source.duration.max(source.end))
@@ -247,6 +268,7 @@ impl ShortUi {
         self.source = Some(source);
         self.refill();
         self.rebuild(ctx);
+        self.refresh_overlay_rows();
     }
 
     /// Closes the panel: stops the preview (an export or upload keeps going until it ends).
@@ -307,6 +329,10 @@ impl ShortUi {
         let (Some(t), Some(s)) = (self.current().cloned(), self.source.clone()) else {
             return;
         };
+        let mut t = t;
+        t.overlay = t
+            .overlay
+            .map(|o| short_overlay::filled(&o, &|text| fill_text(text, &s)));
         let intro_secs = self.length_of(t.intro.as_ref());
         let outro_secs = self.length_of(t.outro.as_ref());
         let name = if self.text.title.trim().is_empty() {
@@ -331,7 +357,11 @@ impl ShortUi {
         match &mut self.preview {
             Some(p) => p.set_montage(montage),
             None => {
-                self.preview = Some(Preview::start(ctx.gpu, montage));
+                self.preview = Some(Preview::start(
+                    ctx.gpu,
+                    montage,
+                    short_overlay::PageLayer::boxed(),
+                ));
                 self.preview_sequence = 0;
             }
         }
@@ -341,6 +371,7 @@ impl ShortUi {
     fn templates_changed(&mut self, ctx: &Ctx<'_>) -> Vec<Effect> {
         self.refill();
         self.rebuild(ctx);
+        self.refresh_overlay_rows();
         vec![Effect::SaveTemplates(self.templates.clone(), self.default)]
     }
 
@@ -354,6 +385,200 @@ impl ShortUi {
         };
         change(t);
         self.templates_changed(ctx)
+    }
+
+    /// Fills the overlay's fields for the template in use. Rows are changed in place, so the
+    /// field being typed in keeps the focus.
+    fn refresh_overlay_rows(&self) {
+        let overlay = self.current().and_then(|t| t.overlay.as_ref());
+        let rows: Vec<PropRow> = overlay
+            .and_then(|o| short_overlay::manifest(&o.page).ok().map(|m| (o, m)))
+            .map(|(o, m)| {
+                m.properties()
+                    .iter()
+                    .map(|p| crate::app::prop_row(p, o.values.get(&p.key).unwrap_or(&p.default)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let model = &self.overlay_rows;
+        let same = model.row_count() == rows.len()
+            && rows
+                .iter()
+                .enumerate()
+                .all(|(i, r)| model.row_data(i).is_some_and(|old| old.key == r.key));
+        if !same {
+            model.set_vec(rows);
+            return;
+        }
+        for (i, row) in rows.into_iter().enumerate() {
+            // Lists of options compare by identity: keep the old one.
+            let old = model.row_data(i).unwrap_or_default();
+            let row = PropRow {
+                options: old.options.clone(),
+                stops: old.stops.clone(),
+                bind_choices: old.bind_choices.clone(),
+                ..row
+            };
+            if row != old {
+                model.set_row_data(i, row);
+            }
+        }
+    }
+
+    /// Puts overlay page `page` on the template (`None` takes it off). Inputs it shares with
+    /// the last overlay keep their values; others start from the setup's variables.
+    fn set_overlay(&mut self, ctx: &Ctx<'_>, page: Option<String>) -> Vec<Effect> {
+        let overlay = match page {
+            None => None,
+            Some(page) => {
+                let manifest = match short_overlay::manifest(&page) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        return vec![Effect::Toast(
+                            format!("The page's clutch.json can't be read: {e}"),
+                            true,
+                        )];
+                    }
+                };
+                let before = self.current().and_then(|t| t.overlay.as_ref());
+                Some(Overlay {
+                    values: short_overlay::starting_values(&manifest, before, &self.variables),
+                    span: before.map(|o| o.span).unwrap_or_default(),
+                    page,
+                })
+            }
+        };
+        self.edit_template(ctx, |t| t.overlay = overlay)
+    }
+
+    fn set_overlay_value(
+        &mut self,
+        ctx: &Ctx<'_>,
+        key: &str,
+        value: serde_json::Value,
+    ) -> Vec<Effect> {
+        self.edit_template(ctx, |t| {
+            if let Some(o) = &mut t.overlay {
+                o.values.insert(key.to_owned(), value);
+            }
+        })
+    }
+
+    /// The overlay input stored as `key`, as a setting.
+    fn overlay_property(&self, key: &str) -> Option<estream_engine::Property> {
+        let overlay = self.current()?.overlay.as_ref()?;
+        let manifest = short_overlay::manifest(&overlay.page).ok()?;
+        manifest.properties().into_iter().find(|p| p.key == key)
+    }
+
+    /// The template editor's overlay controls.
+    fn overlay_action(&mut self, ctx: &Ctx<'_>, field: &str, i: usize, v: f32) -> Vec<Effect> {
+        use estream_engine::PropKind;
+        let (action, key) = field.split_once(':').unwrap_or((field, ""));
+        match action {
+            "overlay" => {
+                let shipped = short_overlay::SHIPPED.len();
+                if i == 0 {
+                    return self.set_overlay(ctx, None);
+                }
+                if let Some(page) = short_overlay::shipped_page(i - 1) {
+                    return self.set_overlay(ctx, Some(page));
+                }
+                if i == shipped + 1 {
+                    let picked = crate::file_dialog::new()
+                        .set_title("Choose an overlay page")
+                        .add_filter("Web pages", &["html", "htm"])
+                        .pick_file();
+                    if let Some(path) = picked {
+                        return self.set_overlay(ctx, Some(path.to_string_lossy().into_owned()));
+                    }
+                }
+            }
+            "overlay-span" => {
+                let span = if i == 1 { Span::Whole } else { Span::Clip };
+                return self.edit_template(ctx, |t| {
+                    if let Some(o) = &mut t.overlay {
+                        o.span = span;
+                    }
+                });
+            }
+            "overlay-customize" => {
+                let Some(page) = self
+                    .current()
+                    .and_then(|t| t.overlay.as_ref())
+                    .map(|o| o.page.clone())
+                else {
+                    return Vec::new();
+                };
+                let Some(into) = crate::file_dialog::new()
+                    .set_title("Choose where to put the page's folder")
+                    .pick_folder()
+                else {
+                    return Vec::new();
+                };
+                match short_overlay::customize(&page, &into) {
+                    Ok(copy) => {
+                        if let Err(e) = crate::shell::reveal(&copy) {
+                            tracing::warn!(error = %e, "showing the overlay page");
+                        }
+                        return self.set_overlay(ctx, Some(copy.to_string_lossy().into_owned()));
+                    }
+                    Err(e) => {
+                        return vec![Effect::Toast(format!("Couldn't copy the page: {e}"), true)];
+                    }
+                }
+            }
+            "overlay-flag" => return self.set_overlay_value(ctx, key, (i == 1).into()),
+            "overlay-number" => {
+                // Two decimals, so 0.05 stays 0.05 (the slider's value is an f32).
+                let v = (f64::from(v) * 100.0).round() / 100.0;
+                return self.set_overlay_value(ctx, key, v.into());
+            }
+            "overlay-index" => {
+                if let Some(PropKind::Select { options }) =
+                    self.overlay_property(key).map(|p| p.kind)
+                    && let Some(o) = options.get(i)
+                {
+                    return self.set_overlay_value(ctx, key, o.value.clone());
+                }
+            }
+            "overlay-browse" => {
+                let Some(PropKind::Path { filters }) = self.overlay_property(key).map(|p| p.kind)
+                else {
+                    return Vec::new();
+                };
+                let filters: Vec<&str> = filters.iter().map(String::as_str).collect();
+                let mut dialog = crate::file_dialog::new().set_title("Choose a file");
+                if !filters.is_empty() {
+                    dialog = dialog.add_filter("Supported files", &filters);
+                }
+                if let Some(path) = dialog.pick_file() {
+                    let path = path.to_string_lossy().into_owned();
+                    return self.set_overlay_value(ctx, key, path.into());
+                }
+            }
+            _ => {}
+        }
+        Vec::new()
+    }
+
+    /// Sets a text, file or color input from what was typed or picked.
+    fn overlay_text(&mut self, ctx: &Ctx<'_>, key: &str, text: &str) -> Vec<Effect> {
+        use estream_engine::PropKind;
+        let value = match self.overlay_property(key).map(|p| p.kind) {
+            None => return Vec::new(),
+            Some(PropKind::Color) => match crate::app::parse_hex_color(text) {
+                Some(c) => serde_json::to_value(c).unwrap_or_default(),
+                None => {
+                    return vec![Effect::Toast(
+                        "Use a color like #ff8800 or #ff880080".into(),
+                        true,
+                    )];
+                }
+            },
+            Some(_) => text.into(),
+        };
+        self.set_overlay_value(ctx, key, value)
     }
 
     /// Saves the short as a montage file (the same file each time).
@@ -374,8 +599,13 @@ impl ShortUi {
         Ok(path)
     }
 
-    /// Exports the short (unless the last export is still current), then shares it.
     fn share(&mut self, ctx: &Ctx<'_>, share: Share) -> Vec<Effect> {
+        self.share_as(ctx, share, false)
+    }
+
+    /// Exports the short (unless the last export is still current), then shares it. `plain`
+    /// leaves its overlay out of the file.
+    fn share_as(&mut self, ctx: &Ctx<'_>, share: Share, plain: bool) -> Vec<Effect> {
         if self.busy() || self.source.is_none() {
             return Vec::new();
         }
@@ -384,6 +614,7 @@ impl ShortUi {
                 text: UploadError::NotConnected.message(),
                 studio: false,
                 connect: true,
+                plain: false,
             };
             return Vec::new();
         }
@@ -392,6 +623,7 @@ impl ShortUi {
             return vec![Effect::Toast(format!("Couldn't save the short: {e}"), true)];
         }
         if !self.stale
+            && !plain
             && let Some(path) = self.exported.clone().filter(|p| p.is_file())
         {
             return self.exported(ctx, share, path);
@@ -399,7 +631,12 @@ impl ShortUi {
         if let Some(p) = &self.preview {
             p.pause();
         }
-        let montage = self.montage.clone();
+        let mut montage = self.montage.clone();
+        if plain {
+            montage.overlay = None;
+        }
+        self.last_share = Some(share);
+        self.plain = plain;
         let path = unique(&ctx.montages, &montage.name, "mp4");
         let options = ExportOptions {
             preset: ExportPreset::Source,
@@ -407,8 +644,10 @@ impl ShortUi {
         };
         let gpu = ctx.gpu.clone();
         self.export = spawn("estream-short-export", move |p| {
-            estream_montage::export::export(&gpu, &montage, &options, &mut |x| p.set(x))
-                .map_err(|e| e.to_string())
+            crate::montage::export(&gpu, &montage, &options, p).map_err(|e| {
+                let overlay = matches!(e, ExportError::Render(RenderError::Overlay(_)));
+                (e.to_string(), overlay)
+            })
         })
         .map(|job| (share, job));
         Vec::new()
@@ -485,6 +724,7 @@ impl ShortUi {
                 self.template = i;
                 self.refill();
                 self.rebuild(ctx);
+                self.refresh_overlay_rows();
             }
             "start" | "end" => {
                 let duration = self.source.as_ref().map_or(0.0, |s| s.duration);
@@ -525,6 +765,11 @@ impl ShortUi {
             }
             "save" => return self.share(ctx, Share::Save),
             "youtube" => return self.share(ctx, Share::YouTube),
+            "export-plain" => {
+                if let Some(share) = self.last_share {
+                    return self.share_as(ctx, share, true);
+                }
+            }
             "cancel" => {
                 if let Some((_, job)) = &self.export {
                     job.progress.cancel();
@@ -646,6 +891,9 @@ impl ShortUi {
             }
             "tpl-clear-intro" => return self.edit_template(ctx, |t| t.intro = None),
             "tpl-clear-outro" => return self.edit_template(ctx, |t| t.outro = None),
+            _ if field.starts_with("overlay") => {
+                return self.overlay_action(ctx, field, i, value);
+            }
             _ => {}
         }
         Vec::new()
@@ -683,7 +931,11 @@ impl ShortUi {
                 let s = text.to_owned();
                 return self.edit_template(ctx, |t| t.tags = s);
             }
-            _ => {}
+            _ => {
+                if let Some(key) = field.strip_prefix("overlay-text:") {
+                    return self.overlay_text(ctx, key, text);
+                }
+            }
         }
         Vec::new()
     }
@@ -711,7 +963,7 @@ impl ShortUi {
                 Ok(Ok(path)) => {
                     self.export = None;
                     self.exported = Some(path.clone());
-                    self.stale = false;
+                    self.stale = self.plain;
                     if self.is_open() {
                         effects.extend(self.exported(ctx, share, path));
                     } else {
@@ -721,13 +973,14 @@ impl ShortUi {
                         ));
                     }
                 }
-                Ok(Err(err)) => {
+                Ok(Err((err, overlay))) => {
                     self.export = None;
                     if !err.contains("cancelled") {
                         self.status = Status::Failed {
                             text: format!("Couldn't export the short: {err}"),
                             studio: false,
                             connect: false,
+                            plain: overlay,
                         };
                     }
                 }
@@ -761,6 +1014,7 @@ impl ShortUi {
                         text: err.message(),
                         studio: err.offer_studio(),
                         connect: matches!(err, UploadError::SignedOut | UploadError::NotConnected),
+                        plain: false,
                     };
                 }
                 Err(TryRecvError::Disconnected) => self.upload = None,
@@ -842,11 +1096,13 @@ impl ShortUi {
                 text,
                 studio,
                 connect,
+                plain,
             } => {
                 form.status = text.clone().into();
                 form.status_error = true;
                 form.offer_studio = *studio;
                 form.offer_connect = *connect;
+                form.offer_plain = *plain;
             }
         }
         form.has_file = self.exported.as_ref().is_some_and(|p| p.is_file());
@@ -864,7 +1120,43 @@ impl ShortUi {
         form.tpl_description = t.description.clone().into();
         form.tpl_tags = t.tags.clone().into();
         form.tpl_privacy = t.privacy.index() as i32;
+        self.overlay_form(&t, &mut form);
         form
+    }
+}
+
+impl ShortUi {
+    fn overlay_form(&self, t: &ShortTemplate, form: &mut ShortForm) {
+        let mut names: Vec<SharedString> = vec!["None".into()];
+        names.extend(
+            short_overlay::SHIPPED
+                .iter()
+                .map(|(_, n)| SharedString::from(*n)),
+        );
+        names.push("Choose a page…".into());
+        if let Some(o) = &t.overlay {
+            let shipped = short_overlay::shipped_index(&o.page);
+            form.overlay = match shipped {
+                Some(i) => i as i32 + 1,
+                None => {
+                    names.push(short_overlay::name_of(&o.page).into());
+                    names.len() as i32 - 1
+                }
+            };
+            form.overlay_shipped = shipped.is_some();
+            form.overlay_span = (o.span == Span::Whole) as i32;
+            form.overlay_props = ModelRc::from(self.overlay_rows.clone());
+            form.overlay_error = self
+                .preview
+                .as_ref()
+                .and_then(Preview::error)
+                .unwrap_or_default()
+                .into();
+        }
+        form.overlays = ModelRc::new(VecModel::from(names));
+        if form.busy && self.export.is_some() && crate::export_pace::is_live() {
+            form.busy_text = format!("{} (slower while you're live)", form.busy_text).into();
+        }
     }
 }
 

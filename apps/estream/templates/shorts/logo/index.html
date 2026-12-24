@@ -1,0 +1,30 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Corner logo</title>
+<link rel="stylesheet" href="/templates/shared/base.css">
+<link rel="stylesheet" href="/templates/shared/short.css">
+</head>
+<body>
+<div id="stage">
+  <div class="spot" data-show="logo"><img class="logo" data-src="logo" alt=""></div>
+</div>
+<script src="/clutch.js"></script>
+<script src="/templates/shared/short.js"></script>
+<script>
+const POP = [
+  { transform: "scale(0) rotate(-25deg)", opacity: 0, easing: "cubic-bezier(.2,.9,.3,1)" },
+  { transform: "scale(1.12) rotate(4deg)", opacity: 1, offset: 0.6, easing: "ease-in-out" },
+  { transform: "none", opacity: 1 },
+];
+const TURN = [
+  { transform: "perspective(900px) rotateY(0deg)" },
+  { transform: "perspective(900px) rotateY(360deg)" },
+];
+Short.ready(() => {
+  Short.play(document.querySelector(".spot"), POP, 700, { again: TURN, againMs: 1100, easing: "ease-in-out" });
+});
+</script>
+</body>
+</html>

@@ -4,6 +4,7 @@
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { ShortForm } from "types.slint";
+import { PropEditor } from "inspector.slint";
 import { Button, IconButton, TextField, TextArea, NumberField, Select, RangeSlider, Slider, SectionTitle } from "widgets.slint";
 import { Modal } from "overlays.slint";
 
@@ -135,6 +136,7 @@ export component ShortDialog inherits Modal {
                 low-changed(v) => { root.action("start", 0, v); }
                 high-changed(v) => { root.action("end", 0, v); }
             }
+            if root.form.overlay-error != "": Text { text: root.form.overlay-error; color: Theme.live; font-size: Theme.font-s; wrap: word-wrap; }
             Text { text: root.form.summary; color: Theme.text-faint; font-size: Theme.font-xs; wrap: word-wrap; }
             if root.form.total > 60.5: Text {
                 text: "YouTube treats videos over 3 minutes as regular videos, and some platforms cut shorts at 60 seconds.";
@@ -196,6 +198,28 @@ export component ShortDialog inherits Modal {
                 }
                 BookendRow { label: "Intro"; name: root.form.tpl-intro; pick => { root.action("tpl-pick-intro", 0, 0); } clear => { root.action("tpl-clear-intro", 0, 0); } }
                 BookendRow { label: "Outro"; name: root.form.tpl-outro; pick => { root.action("tpl-pick-outro", 0, 0); } clear => { root.action("tpl-clear-outro", 0, 0); } }
+                Row {
+                    label: "Overlay";
+                    Select { label: "Overlay"; options: root.form.overlays; current-index: root.form.overlay; selected(i) => { root.action("overlay", i, 0); } }
+                    if root.form.overlay > 0: Select { label: "Overlay shows over"; options: ["Over the clip", "Over the whole short"]; current-index: root.form.overlay-span; selected(i) => { root.action("overlay-span", i, 0); } }
+                    if root.form.overlay-shipped: Button { horizontal-stretch: 0; text: "Customize"; kind: "ghost"; tooltip: "Copy this overlay's page to a folder and use the copy, to change it yourself"; clicked => { root.action("overlay-customize", 0, 0); } }
+                }
+                if root.form.overlay > 0: HorizontalLayout {
+                    Rectangle { width: 98px; }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 8px;
+                        for prop in root.form.overlay-props: PropEditor {
+                            prop: prop;
+                            set-flag(v) => { root.action("overlay-flag:" + prop.key, v ? 1 : 0, 0); }
+                            set-number(v) => { root.action("overlay-number:" + prop.key, 0, v); }
+                            set-text(v) => { root.text("overlay-text:" + prop.key, v); }
+                            pick-text(v) => { root.text("overlay-text:" + prop.key, v); }
+                            set-index(i) => { root.action("overlay-index:" + prop.key, i, 0); }
+                            browse => { root.action("overlay-browse:" + prop.key, 0, 0); }
+                        }
+                    }
+                }
                 Row {
                     label: "End fade";
                     NumberField { width: 110px; label: ""; value: root.form.tpl-fade; minimum: 0; maximum: 5; step: 0.1; decimals: 1; suffix: "s"; changed(v) => { root.action("tpl-fade", 0, v); } }
@@ -264,13 +288,14 @@ export component ShortDialog inherits Modal {
                 font-size: Theme.font-s;
                 wrap: word-wrap;
             }
-            if root.form.link != "" || root.form.offer-studio || root.form.offer-connect || root.form.has-file: HorizontalLayout {
+            if root.form.link != "" || root.form.offer-studio || root.form.offer-connect || root.form.offer-plain || root.form.has-file: HorizontalLayout {
                 spacing: 6px;
                 alignment: start;
                 if root.form.link != "": Text { text: root.form.link; color: Theme.accent; font-size: Theme.font-s; vertical-alignment: center; }
                 if root.form.link != "": Button { text: "Open"; has-icon: true; icon: Icons.globe; kind: "ghost"; clicked => { root.action("open-link", 0, 0); } }
                 if root.form.link != "": Button { text: "Copy"; has-icon: true; icon: Icons.copy; kind: "ghost"; clicked => { root.action("copy-link", 0, 0); } }
                 if root.form.offer-connect: Button { text: "Connect YouTube"; kind: "primary"; clicked => { root.action("connect", 0, 0); } }
+                if root.form.offer-plain: Button { text: "Export without overlay"; kind: "primary"; clicked => { root.action("export-plain", 0, 0); } }
                 if root.form.offer-studio: Button { text: "Upload in YouTube Studio"; has-icon: true; icon: Icons.globe; kind: "ghost"; clicked => { root.action("studio", 0, 0); } }
                 if root.form.has-file: Button { text: "Show file"; has-icon: true; icon: Icons.folder; kind: "ghost"; clicked => { root.action("reveal", 0, 0); } }
             }

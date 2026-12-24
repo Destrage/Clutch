@@ -1,0 +1,51 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Name bar</title>
+<link rel="stylesheet" href="/templates/shared/base.css">
+<link rel="stylesheet" href="/templates/shared/short.css">
+<style>
+.bar {
+  position: absolute; left: 64px; bottom: 64px; max-width: 950px; display: flex; align-items: center;
+  gap: 26px; padding: 22px 40px 22px 26px; border-radius: 28px; background: rgba(12, 14, 20, 0.86);
+  border-left: 12px solid var(--accent);
+}
+.portrait .bar { bottom: 420px; max-width: 850px; }
+.bar .logo { flex: none; width: calc(120px * var(--size)); height: calc(120px * var(--size)); }
+.words { min-width: 0; }
+.name { font-size: calc(54px * var(--size)); font-weight: 800; line-height: 1.15; }
+.title { font-size: calc(36px * var(--size)); font-weight: 500; line-height: 1.3; opacity: 0.85; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div class="bar" data-show="logo channel title">
+    <img class="logo" data-src="logo" alt="">
+    <div class="words" data-show="channel title">
+      <div class="name fit" data-text="channel"></div>
+      <div class="title fit" data-text="title"></div>
+    </div>
+  </div>
+</div>
+<script src="/clutch.js"></script>
+<script src="/templates/shared/short.js"></script>
+<script>
+// Slides in, stays, slides out. Without animation it stays for the whole clip.
+Short.ready((inputs) => {
+  const bar = document.querySelector(".bar");
+  const away = "translateX(calc(-100% - 140px))";
+  if (inputs.animation === "start" || inputs.animation === "repeat") bar.style.transform = away;
+  else bar.style.transform = "";
+  const shown = Math.max(Number(inputs.stay) || 5, 1) * 1000;
+  const total = shown + 1400;
+  Short.play(bar, [
+    { transform: away, easing: "cubic-bezier(.2,.9,.25,1)" },
+    { transform: "none", offset: 700 / total },
+    { transform: "none", offset: (700 + shown) / total, easing: "cubic-bezier(.7,0,.8,.3)" },
+    { transform: away },
+  ], total, { easing: "linear" });
+});
+</script>
+</body>
+</html>

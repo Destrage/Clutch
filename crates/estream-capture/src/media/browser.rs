@@ -85,6 +85,12 @@ enum Cmd<'a> {
     Home {
         id: &'a str,
     },
+    /// Shows time `t` (ms) in a page with the page clock (see `page_clock`); `n` names the request.
+    Show {
+        id: &'a str,
+        n: u32,
+        t: f64,
+    },
 }
 
 /// Modifier flags for [`BrowserHost::mouse`] and [`BrowserHost::key`] (CEF's event flags).
@@ -348,6 +354,11 @@ impl BrowserHost {
     /// Goes back to the page's own address.
     pub fn home(&self, id: &str) {
         self.send(&Cmd::Home { id });
+    }
+
+    /// Asks a page with the page clock to show time `t` (ms), as request `n`.
+    pub fn show(&self, id: &str, n: u32, t: f64) {
+        self.send(&Cmd::Show { id, n, t });
     }
 
     /// Page state without waiting (`None` if busy or unknown).

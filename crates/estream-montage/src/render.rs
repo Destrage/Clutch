@@ -6,12 +6,13 @@
 //!    into the output format (zoomed to fill, fitted, or over a blurred copy of itself).
 //!    During a transition both segments are drawn into the transition's own textures and the
 //!    transition shader mixes them.
-//! 2. **Canvas:** the video, then the titles on top, with the end fade applied.
+//! 2. **Canvas:** the video, the overlay, then the titles on top, with the end fade applied.
 //! 3. **Output:** the canvas converted for the preview (sRGB) or for the encoder (NV12).
 
 use crate::model::{
     Anchor, Fitted, FrameAt, Framing, Montage, Place, Segment, Title, TitleStyle, Transition,
 };
+use crate::overlay::LayerSource;
 use estream_capture::media::text::{self, TextSettings};
 use estream_core::{BlendMode, Rgba8};
 use estream_gpu::glam::{Affine2, Vec2};
@@ -189,6 +190,9 @@ pub enum RenderError {
     Gpu(#[from] estream_gpu::GpuError),
     #[error("{0} is missing")]
     Missing(String),
+    /// The overlay page couldn't be drawn.
+    #[error("{0}")]
+    Overlay(String),
 }
 
 /// One source file in use: its reader and its frame on the GPU.
@@ -200,6 +204,12 @@ struct Source {
     shown: Option<f64>,
     /// Size of the decoded picture.
     size: (u32, u32),
+}
+
+/// The overlay's newest picture.
+struct LayerTexture {
+    texture: wgpu::Texture,
+    binding: wgpu::BindGroup,
 }
 
 /// A title's text rendered to a texture.
@@ -234,6 +244,13 @@ pub struct Renderer {
     nv12: Nv12Target,
     sources: HashMap<PathBuf, Source>,
     titles: HashMap<u64, TitleTexture>,
+    layers: Option<Box<dyn LayerSource>>,
+    layer: Option<LayerTexture>,
+    /// Wait for the overlay's exact picture (exports) or take the newest (previews).
+    exact: bool,
+    /// The last frame shows an earlier overlay picture: draw it again soon.
+    layer_late: bool,
+    layer_error: Option<String>,
     filters: FilterRenderer,
     /// Frosted backgrounds: the shown segment (or the one a transition leaves), and the one
     /// a transition enters.
@@ -285,11 +302,38 @@ impl Renderer {
             nv12: Nv12Target::new(gpu, width, height),
             sources: HashMap::new(),
             titles: HashMap::new(),
+            layers: None,
+            layer: None,
+            exact: false,
+            layer_late: false,
+            layer_error: None,
         }
     }
 
     pub fn size(&self) -> (u32, u32) {
         (self.width, self.height)
+    }
+
+    /// Draws overlays with `layers`. With `exact`, every frame waits for its own overlay
+    /// picture and fails without it; otherwise the newest one is used.
+    pub fn set_layers(&mut self, layers: Box<dyn LayerSource>, exact: bool) {
+        self.layers = Some(layers);
+        self.exact = exact;
+    }
+
+    /// Takes the overlay drawing back (for a renderer of another size).
+    pub fn take_layers(&mut self) -> Option<Box<dyn LayerSource>> {
+        self.layers.take()
+    }
+
+    /// Whether the last frame is still waiting for its overlay picture (never when exact).
+    pub fn layer_late(&self) -> bool {
+        self.layer_late
+    }
+
+    /// Why the last frame has no overlay, when it should have one.
+    pub fn layer_error(&self) -> Option<&str> {
+        self.layer_error.as_deref()
     }
 
     /// The canvas (linear `Rgba16Float`) after [`Renderer::render`].
@@ -435,6 +479,72 @@ impl Renderer {
         self.titles.get(&title.id)
     }
 
+    /// Gets the overlay picture for timeline time `t` ready; its opacity when there is one.
+    fn prepare_layer(&mut self, montage: &Montage, t: f64) -> Result<Option<f32>, RenderError> {
+        self.layer_late = false;
+        self.layer_error = None;
+        let (Some(overlay), Some((at, opacity))) = (&montage.overlay, montage.overlay_at(t)) else {
+            return Ok(None);
+        };
+        let result = match &mut self.layers {
+            Some(layers) => layers.picture(overlay, (self.width, self.height), at, self.exact),
+            None => Err("overlays can't be drawn here".to_owned()),
+        };
+        let picture = match result {
+            Ok(Some(p)) => p,
+            Ok(None) => {
+                self.layer_late = true;
+                return Ok(None);
+            }
+            Err(e) if self.exact => return Err(RenderError::Overlay(e)),
+            Err(e) => {
+                self.layer_error = Some(e);
+                return Ok(None);
+            }
+        };
+        self.layer_late = !picture.current;
+        let size = wgpu::Extent3d {
+            width: picture.width,
+            height: picture.height,
+            depth_or_array_layers: 1,
+        };
+        let fits = self
+            .layer
+            .as_ref()
+            .is_some_and(|l| l.texture.size() == size);
+        if !fits {
+            let texture = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("montage overlay"),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let binding = self
+                .compositor
+                .create_source_binding(&self.gpu, &texture.create_view(&Default::default()));
+            self.layer = Some(LayerTexture { texture, binding });
+        }
+        if (picture.changed || !fits)
+            && let Some(layer) = &self.layer
+        {
+            self.gpu.queue.write_texture(
+                layer.texture.as_image_copy(),
+                picture.rgba,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(picture.width * 4),
+                    rows_per_image: Some(picture.height),
+                },
+                size,
+            );
+        }
+        Ok(Some(opacity))
+    }
+
     /// Draws timeline time `t` of `montage` into the canvas.
     pub fn render(&mut self, montage: &Montage, t: f64) -> Result<(), RenderError> {
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
@@ -538,7 +648,9 @@ impl Renderer {
             }
         }
 
-        // 2. Canvas: the video, then the titles.
+        let layer_opacity = self.prepare_layer(montage, t)?;
+
+        // 2. Canvas: the video, then the overlay, then the titles.
         let mut title_items: Vec<(u64, Affine2, f32)> = Vec::new();
         let showing: Vec<Title> = montage.titles_at(t).cloned().collect();
         for title in &showing {
@@ -564,7 +676,7 @@ impl Renderer {
                 opacity,
             ));
         }
-        let mut items = Vec::with_capacity(1 + title_items.len());
+        let mut items = Vec::with_capacity(2 + title_items.len());
         if has_video {
             items.push(DrawItem {
                 binding: &self.video_binding,
@@ -572,6 +684,20 @@ impl Renderer {
                 uv_min: Vec2::ZERO,
                 uv_max: Vec2::ONE,
                 opacity: fade,
+                blend: BlendMode::Normal,
+                mask: None,
+                clip: estream_gpu::DrawItem::FULL,
+                morph: None,
+                border: None,
+            });
+        }
+        if let (Some(opacity), Some(layer)) = (layer_opacity, &self.layer) {
+            items.push(DrawItem {
+                binding: &layer.binding,
+                matrix: Affine2::from_scale(canvas_size),
+                uv_min: Vec2::ZERO,
+                uv_max: Vec2::ONE,
+                opacity: opacity * fade,
                 blend: BlendMode::Normal,
                 mask: None,
                 clip: estream_gpu::DrawItem::FULL,

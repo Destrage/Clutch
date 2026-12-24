@@ -904,6 +904,8 @@ export struct MontageForm {
     music-fade-out: float,
     duck: float,
     fade-out: float,
+    /// The overlay of a short ("" = none).
+    overlay-name: string,
     // Export
     export-preset: int,
     /// 0..1 while exporting, -1 otherwise.
@@ -1273,4 +1275,17 @@ export struct ShortForm {
     tpl-description: string,
     tpl-tags: string,
     tpl-privacy: int,
+    /// The overlay choices (None, the shipped ones, Choose a page…) and the one chosen.
+    overlays: [string],
+    overlay: int,
+    /// The overlay page's inputs.
+    overlay-props: [PropRow],
+    /// 0 the clip, 1 the whole short.
+    overlay-span: int,
+    /// Why the overlay can't show ("" = it can).
+    overlay-error: string,
+    /// A shipped overlay, which Customize copies.
+    overlay-shipped: bool,
+    /// The last export failed because of the overlay.
+    offer-plain: bool,
 }

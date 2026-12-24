@@ -68,6 +68,9 @@ pub struct ShortTemplate {
     pub outro: Option<PathBuf>,
     /// Seconds of fade to black at the very end.
     pub fade_out: f32,
+    /// A page over the short: a logo or a whole layout.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub overlay: Option<crate::overlay::Overlay>,
     /// The title, with `{title}`, `{game}` and `{date}` filled from the clip.
     pub title: String,
     pub description: String,
@@ -86,6 +89,7 @@ impl Default for ShortTemplate {
             intro: None,
             outro: None,
             fade_out: DEFAULT_FADE,
+            overlay: None,
             title: DEFAULT_TITLE.into(),
             description: String::new(),
             tags: String::new(),
@@ -179,6 +183,7 @@ pub fn build(template: &ShortTemplate, source: &ShortSource<'_>) -> Montage {
     let mut m = Montage::new(source.name, template.format);
     m.framing = template.framing;
     m.fade_out = template.fade_out.max(0.0);
+    m.overlay = template.overlay.clone();
     if let Some(intro) = template.intro.as_ref().filter(|_| source.intro_secs > 0.0) {
         let id = m.new_id();
         m.segments

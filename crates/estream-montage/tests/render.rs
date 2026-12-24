@@ -5,6 +5,7 @@ use estream_gpu::{GpuContext, GpuOptions};
 use estream_montage::model::{
     Anchor, Format, Framing, Montage, Segment, Title, TitleStyle, Transition,
 };
+use estream_montage::overlay::{LayerPicture, LayerSource, Overlay};
 use estream_montage::render::Renderer;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -291,4 +292,98 @@ fn missing_sources_are_an_error() {
     );
     let mut r = Renderer::new(&gpu(), 320, 180);
     assert!(r.render(&m, 0.5).is_err());
+}
+
+/// An overlay that is green on its left half and see-through on the right.
+struct GreenHalf {
+    rgba: Vec<u8>,
+    answer: Answer,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Answer {
+    Current,
+    Late,
+    Nothing,
+    Fails,
+}
+
+impl LayerSource for GreenHalf {
+    fn picture(
+        &mut self,
+        _: &Overlay,
+        (w, h): (u32, u32),
+        _: f64,
+        _: bool,
+    ) -> Result<Option<LayerPicture<'_>>, String> {
+        self.rgba = (0..w * h)
+            .flat_map(|i| {
+                if i % w < w / 2 {
+                    [0, 255, 0, 255]
+                } else {
+                    [0; 4]
+                }
+            })
+            .collect();
+        match self.answer {
+            Answer::Fails => Err("the page is missing".into()),
+            Answer::Nothing => Ok(None),
+            answer => Ok(Some(LayerPicture {
+                width: w,
+                height: h,
+                rgba: &self.rgba,
+                changed: true,
+                current: answer == Answer::Current,
+            })),
+        }
+    }
+}
+
+fn with_overlay(answer: Answer, exact: bool) -> (Montage, Renderer) {
+    let mut m = montage(
+        Format::LANDSCAPE,
+        &[(&red(), Framing::Fit)],
+        Transition::Cut,
+    );
+    m.overlay = Some(Overlay::default());
+    let mut r = Renderer::new(&gpu(), 320, 180);
+    let rgba = Vec::new();
+    r.set_layers(Box::new(GreenHalf { rgba, answer }), exact);
+    (m, r)
+}
+
+#[test]
+fn an_overlay_is_drawn_over_the_picture_and_fades_at_the_end() {
+    let (mut m, mut r) = with_overlay(Answer::Current, true);
+    r.render(&m, 1.0).unwrap();
+    let rgba = r.read_rgba().unwrap();
+    let (left, right) = (pixel(&r, &rgba, 0.25, 0.5), pixel(&r, &rgba, 0.75, 0.5));
+    assert!(near(left, [0, 255, 0], 4), "over the picture: {left:?}");
+    assert!(near(right, [255, 0, 0], 12), "see-through: {right:?}");
+    assert!(!r.layer_late());
+    // The end fade takes the overlay with it.
+    m.fade_out = 1.0;
+    r.render(&m, 1.999).unwrap();
+    let rgba = r.read_rgba().unwrap();
+    let left = pixel(&r, &rgba, 0.25, 0.5);
+    assert!(near(left, [0, 0, 0], 12), "faded: {left:?}");
+}
+
+#[test]
+fn a_failing_overlay_stops_an_export_but_not_the_preview() {
+    let (m, mut r) = with_overlay(Answer::Fails, true);
+    assert!(r.render(&m, 1.0).is_err());
+
+    let (m, mut r) = with_overlay(Answer::Fails, false);
+    r.render(&m, 1.0).unwrap();
+    assert_eq!(r.layer_error(), Some("the page is missing"));
+    let rgba = r.read_rgba().unwrap();
+    assert!(near(pixel(&r, &rgba, 0.25, 0.5), [255, 0, 0], 12));
+
+    for (answer, late) in [(Answer::Late, true), (Answer::Nothing, true)] {
+        let (m, mut r) = with_overlay(answer, false);
+        r.render(&m, 1.0).unwrap();
+        assert_eq!(r.layer_late(), late);
+        assert_eq!(r.layer_error(), None);
+    }
 }

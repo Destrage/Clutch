@@ -1,0 +1,47 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Logo reveal</title>
+<link rel="stylesheet" href="/templates/shared/base.css">
+<link rel="stylesheet" href="/templates/shared/short.css">
+<style>
+.ring {
+  position: absolute; inset: -12%; border-radius: 50%; opacity: 0;
+  border: 10px solid var(--accent); box-shadow: 0 0 50px var(--accent);
+}
+</style>
+</head>
+<body>
+<div id="stage">
+  <div class="spot" data-show="logo"><div class="ring"></div><img class="logo" data-src="logo" alt=""></div>
+</div>
+<script src="/clutch.js"></script>
+<script src="/templates/shared/short.js"></script>
+<script>
+// Opens large in the middle, holds, then travels to its corner. The spot is already in the corner,
+// so the way there is measured from it.
+Short.ready(() => {
+  const spot = document.querySelector(".spot");
+  const stage = document.getElementById("stage");
+  const x = stage.offsetWidth / 2 - (spot.offsetLeft + spot.offsetWidth / 2);
+  const y = stage.offsetHeight / 2 - (spot.offsetTop + spot.offsetHeight / 2);
+  const middle = (scale) => `translate(${x}px, ${y}px) scale(${scale})`;
+  const big = 620 / Math.max(spot.offsetWidth, 1);
+  Short.play(spot, [
+    { transform: middle(0), opacity: 0, easing: "cubic-bezier(.2,.9,.3,1)" },
+    { transform: middle(big * 1.08), opacity: 1, offset: 0.2, easing: "ease-in-out" },
+    { transform: middle(big), opacity: 1, offset: 0.3 },
+    { transform: middle(big), opacity: 1, offset: 0.62, easing: "cubic-bezier(.6,0,.2,1)" },
+    { transform: "none", opacity: 1 },
+  ], 2400, { easing: "linear" });
+  Short.play(document.querySelector(".ring"), [
+    { transform: "scale(0.4)", opacity: 0 },
+    { transform: "scale(0.7)", opacity: 1, offset: 0.12 },
+    { transform: "scale(1.5)", opacity: 0, offset: 0.4 },
+    { transform: "scale(1.5)", opacity: 0 },
+  ], 2400, { easing: "linear" });
+});
+</script>
+</body>
+</html>
