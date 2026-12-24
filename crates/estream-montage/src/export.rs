@@ -5,6 +5,7 @@
 
 use crate::audio::AudioRenderer;
 use crate::model::{Format, Montage};
+use crate::overlay::LayerSource;
 use crate::render::{RenderError, Renderer};
 use estream_audio::{BLOCK, Block};
 use estream_core::{Rational, Timestamp};
@@ -89,11 +90,12 @@ fn part_path(path: &Path) -> PathBuf {
     path.with_file_name(format!("{stem}.part.mp4"))
 }
 
-/// Exports `montage`. `progress` receives 0..=1 and returns false to cancel.
+/// Exports `montage`. `layers` draws its overlay, when it has one. `progress` receives 0..=1 and returns false to cancel.
 pub fn export(
     gpu: &GpuContext,
     montage: &Montage,
     options: &ExportOptions,
+    layers: Option<Box<dyn LayerSource>>,
     progress: &mut dyn FnMut(f32) -> bool,
 ) -> Result<PathBuf, ExportError> {
     let duration = montage.duration();
@@ -101,7 +103,7 @@ pub fn export(
         return Err(ExportError::Empty);
     }
     let part = part_path(&options.path);
-    let result = write(gpu, montage, options, &part, duration, progress);
+    let result = write(gpu, montage, options, layers, &part, duration, progress);
     match result {
         Ok(()) => {
             std::fs::rename(&part, &options.path)?;
@@ -118,12 +120,16 @@ fn write(
     gpu: &GpuContext,
     montage: &Montage,
     options: &ExportOptions,
+    layers: Option<Box<dyn LayerSource>>,
     part: &Path,
     duration: f64,
     progress: &mut dyn FnMut(f32) -> bool,
 ) -> Result<(), ExportError> {
     let format = options.preset.format(montage);
     let mut renderer = Renderer::new(gpu, format.width, format.height);
+    if let Some(layers) = layers {
+        renderer.set_layers(layers, true);
+    }
     let (width, height) = renderer.size();
     let fps = Rational::fps(format.fps.max(1));
     let settings = RecordingSettings {

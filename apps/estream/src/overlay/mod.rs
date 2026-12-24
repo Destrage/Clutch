@@ -60,6 +60,107 @@ pub fn serve_page(file: &Path, source: &str) -> Option<String> {
     Some(format!("{base}/p/{token}/{source}/{}", encode_path(name)))
 }
 
+/// A page served with the page clock and fixed inputs, for overlays of shorts. It has its own
+/// list of files, and stops being served when dropped.
+pub struct Clocked {
+    /// The page's id (also its browser page's).
+    pub id: String,
+    /// The address of the frame around the page.
+    pub url: String,
+}
+
+struct ClockedFiles {
+    page: PathBuf,
+    /// The frame document around the page.
+    frame: String,
+    /// The page's inputs, as JSON.
+    inputs: String,
+    assets: HashMap<String, PathBuf>,
+}
+
+static CLOCKED: Mutex<Option<HashMap<String, ClockedFiles>>> = Mutex::new(None);
+/// Where a clocked page's files (its logo) are, next to the page.
+const CLOCKED_ASSETS: &str = "clutch-asset/";
+
+/// Serves `file` with the page clock at `width`x`height`. `inputs` gives its input values,
+/// with addresses for the files they name. `None` when the server isn't running.
+pub fn serve_clocked(
+    file: &Path,
+    width: u32,
+    height: u32,
+    inputs: impl FnOnce(&dyn Fn(&Path) -> String) -> Value,
+) -> Option<Clocked> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let (base, token) = BASE.read().ok()?.clone()?;
+    let id = format!("short-overlay-{}", NEXT.fetch_add(1, Ordering::Relaxed));
+    let root = format!("/p/{token}/{id}/");
+    let assets = std::cell::RefCell::new(HashMap::new());
+    let inputs = inputs(&|path| {
+        let asset = asset_id(path);
+        let url = format!("{root}{CLOCKED_ASSETS}{asset}");
+        assets.borrow_mut().insert(asset, path.to_path_buf());
+        url
+    });
+    let page = format!("{root}{}", encode_path(file.file_name()?.to_str()?));
+    let files = ClockedFiles {
+        page: file.to_path_buf(),
+        frame: estream_capture::media::page_clock::frame_html(&page, width, height),
+        // `<` can't close the script early.
+        inputs: inputs.to_string().replace('<', "\\u003c"),
+        assets: assets.into_inner(),
+    };
+    CLOCKED
+        .lock()
+        .ok()?
+        .get_or_insert_with(HashMap::new)
+        .insert(id.clone(), files);
+    Some(Clocked {
+        url: format!("{base}{root}"),
+        id,
+    })
+}
+
+impl Drop for Clocked {
+    fn drop(&mut self) {
+        if let Ok(mut c) = CLOCKED.lock()
+            && let Some(c) = c.as_mut()
+        {
+            c.remove(&self.id);
+        }
+    }
+}
+
+/// What a clocked page's address holds.
+enum ClockedReply {
+    Html(String),
+    File(PathBuf),
+}
+
+/// `rest` of clocked page `id`: its frame (empty), its page with the clock and inputs, one of
+/// its assets, or another file of its folder. `None` when `id` isn't a clocked page.
+fn clocked_reply(id: &str, rest: &str) -> Option<Option<ClockedReply>> {
+    let clocked = CLOCKED.lock().ok()?;
+    let files = clocked.as_ref()?.get(id)?;
+    if rest.is_empty() {
+        return Some(Some(ClockedReply::Html(files.frame.clone())));
+    }
+    if let Some(asset) = rest.strip_prefix(CLOCKED_ASSETS) {
+        return Some(files.assets.get(asset).cloned().map(ClockedReply::File));
+    }
+    let Some(file) = page_file(&files.page, rest) else {
+        return Some(None);
+    };
+    if files.page.canonicalize().ok().as_ref() != Some(&file) {
+        return Some(Some(ClockedReply::File(file)));
+    }
+    let html = std::fs::read(&file).ok()?;
+    let inputs = format!("<script>window.__clutchInputs={};</script>", files.inputs);
+    // The clock goes first, so it's there before anything that could use the time.
+    Some(Some(ClockedReply::Html(
+        estream_capture::media::page_clock::with_clock(&String::from_utf8_lossy(&html), &inputs),
+    )))
+}
+
 /// Percent-encodes a path segment (keeps letters, digits and `-._~`).
 fn encode_path(s: &str) -> String {
     let mut out = String::new();
@@ -478,6 +579,21 @@ fn serve_local_page(
     };
     if !same(t, token) {
         return respond(stream, "403 Forbidden", "text/plain", b"forbidden");
+    }
+    match clocked_reply(source, parts.clone().next().unwrap_or("")) {
+        Some(Some(ClockedReply::Html(html))) => {
+            return respond(
+                stream,
+                "200 OK",
+                "text/html; charset=utf-8",
+                html.as_bytes(),
+            );
+        }
+        Some(Some(ClockedReply::File(file))) if file.is_file() => {
+            return serve_file(stream, &file, req.headers.get("range"));
+        }
+        Some(_) => return respond(stream, "404 Not Found", "text/plain", b"not found"),
+        None => {}
     }
     let page = PAGES
         .read()

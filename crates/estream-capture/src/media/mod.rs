@@ -2,6 +2,7 @@
 
 pub mod browser;
 pub mod image;
+pub mod page_clock;
 pub mod page_fields;
 pub mod text;
 pub mod text_vars;

@@ -41,8 +41,13 @@
     emit(type, data);
   }
 
+  // Overlays of shorts get their inputs with the page and nothing live.
+  const fixed = window.__clutchInputs;
+  if (fixed) state.inputs = fixed;
+
   let delay = 500;
   function connect() {
+    if (fixed) return;
     if (!token) {
       console.warn("Clutch: this page isn't served by Clutch, so it gets no inputs or live state");
       return;

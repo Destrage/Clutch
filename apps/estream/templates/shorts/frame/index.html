@@ -1,0 +1,60 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Frame</title>
+<link rel="stylesheet" href="/templates/shared/base.css">
+<link rel="stylesheet" href="/templates/shared/short.css">
+<style>
+/* Placed for a 16:9 clip shown whole: the picture is 608 high in the middle of a vertical or
+   square short. A 16:9 short has no room around it, so the words sit in its corners. */
+.top, .bottom { position: absolute; left: 64px; right: 64px; display: flex; align-items: center; }
+.top { gap: 28px; justify-content: center; bottom: calc(50% + 304px + 44px); }
+.bottom { justify-content: center; text-align: center; top: calc(50% + 304px + 44px); }
+.square .top { bottom: calc(50% + 304px + 24px); }
+.square .bottom { top: calc(50% + 304px + 24px); }
+.landscape .top { justify-content: flex-start; top: 48px; bottom: auto; }
+.landscape .bottom { justify-content: flex-start; text-align: left; top: auto; bottom: 48px; }
+.top .logo { flex: none; width: calc(190px * var(--size)); height: calc(190px * var(--size)); }
+.square .logo { max-height: 180px; }
+.name { font-size: calc(78px * var(--size)); font-weight: 800; line-height: 1.15; min-width: 0; }
+.title { font-size: calc(58px * var(--size)); font-weight: 700; line-height: 1.22; }
+.name, .title { text-shadow: 0 4px 18px rgba(0, 0, 0, 0.65); }
+.line { position: absolute; left: 0; right: 0; height: 10px; background: var(--accent); }
+.line.a { bottom: calc(50% + 304px); }
+.line.b { top: calc(50% + 304px); }
+.landscape .line { display: none; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div class="line a"></div>
+  <div class="line b"></div>
+  <div class="top" data-show="logo channel">
+    <img class="logo" data-src="logo" alt="">
+    <div class="name fit" data-text="channel"></div>
+  </div>
+  <div class="bottom" data-show="title"><div class="title clamp2" data-text="title"></div></div>
+</div>
+<script src="/clutch.js"></script>
+<script src="/templates/shared/short.js"></script>
+<script>
+Short.ready(() => {
+  const rise = (from) => [
+    { transform: `translateY(${from}px)`, opacity: 0 },
+    { transform: "none", opacity: 1 },
+  ];
+  const nod = [
+    { transform: "none" }, { transform: "scale(1.06)", offset: 0.4 }, { transform: "none" },
+  ];
+  const ease = "cubic-bezier(.2,.9,.25,1)";
+  const all = (s) => document.querySelector(s);
+  Short.play(all(".top"), rise(-160), 800, { again: nod, easing: ease });
+  Short.play(all(".bottom"), rise(160), 800, { again: nod, easing: ease });
+  const draw = [{ transform: "scaleX(0)" }, { transform: "none" }];
+  Short.play(all(".line.a"), draw, 800, { easing: ease });
+  Short.play(all(".line.b"), draw, 800, { easing: ease });
+});
+</script>
+</body>
+</html>

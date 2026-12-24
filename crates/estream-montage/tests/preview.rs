@@ -41,7 +41,7 @@ fn seeks_plays_and_pauses() {
         m.segments.push(Segment::new(id, p, 0.0, 2.0));
     }
     m.normalize();
-    let mut preview = Preview::start(&gpu, Arc::new(m.clone()));
+    let mut preview = Preview::start(&gpu, Arc::new(m.clone()), None);
 
     // Scrubbing shows the frame at the new position.
     preview.seek(3.0);

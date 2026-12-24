@@ -67,6 +67,10 @@ pub enum MontageCommand {
     SetFadeOut {
         secs: f32,
     },
+    /// The page over the picture; `None` takes it away.
+    SetOverlay {
+        overlay: Option<crate::overlay::Overlay>,
+    },
     /// Several edits as one undo step (applied in order, undone in reverse).
     Batch {
         commands: Vec<MontageCommand>,
@@ -252,6 +256,9 @@ impl MontageCommand {
             },
             SetFadeOut { secs } => SetFadeOut {
                 secs: std::mem::replace(&mut m.fade_out, secs.clamp(0.0, 10.0)),
+            },
+            SetOverlay { overlay } => SetOverlay {
+                overlay: std::mem::replace(&mut m.overlay, overlay),
             },
             Batch { commands } => {
                 let before = m.clone();
@@ -516,6 +523,9 @@ mod tests {
             format: Format::VERTICAL,
         });
         round_trip(MontageCommand::SetFadeOut { secs: 1.5 });
+        round_trip(MontageCommand::SetOverlay {
+            overlay: Some(crate::overlay::Overlay::default()),
+        });
     }
 
     #[test]

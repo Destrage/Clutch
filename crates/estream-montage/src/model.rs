@@ -539,6 +539,9 @@ pub struct Montage {
     /// Seconds of fade to black (picture and sound) at the very end.
     #[serde(default)]
     pub fade_out: f32,
+    /// A page drawn over the picture (shorts).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlay: Option<crate::overlay::Overlay>,
     /// The next free id for segments and titles.
     #[serde(default)]
     pub next_id: u64,
@@ -563,6 +566,7 @@ impl Montage {
             music: None,
             mix: Mix::default(),
             fade_out: 0.0,
+            overlay: None,
             next_id: 1,
         }
     }

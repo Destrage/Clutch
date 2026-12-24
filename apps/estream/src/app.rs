@@ -850,6 +850,8 @@ enum PickerTarget {
     Mask(ItemId, String),
     /// A color variable in the Variables panel (held until Apply).
     Variable(estream_core::VariableId),
+    /// A color input of a short's overlay (Make a short).
+    ShortOverlay(String),
 }
 
 /// How long the eyedropper waits for a click before giving up.
@@ -1018,7 +1020,7 @@ fn from_color(c: slint::Color) -> Rgba8 {
     Rgba8::new(c.red(), c.green(), c.blue(), c.alpha())
 }
 
-fn parse_hex_color(s: &str) -> Option<Rgba8> {
+pub(crate) fn parse_hex_color(s: &str) -> Option<Rgba8> {
     let hex = s.trim().trim_start_matches('#');
     let v = u32::from_str_radix(hex, 16).ok()?;
     match hex.len() {
@@ -1033,7 +1035,7 @@ fn parse_hex_color(s: &str) -> Option<Rgba8> {
     }
 }
 
-fn hex(c: Rgba8) -> String {
+pub(crate) fn hex(c: Rgba8) -> String {
     if c.a == 255 {
         format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b)
     } else {
@@ -4585,6 +4587,7 @@ impl App {
         self.tick_clips();
         self.tick_clips_view();
         self.tick_overlays();
+        crate::export_pace::set_live(self.stream.is_some() || self.recording.is_some());
         self.tick_montages();
         self.tick_shorts();
         self.tick_soundboard();
@@ -9406,12 +9409,18 @@ impl App {
         self.clips_ui.stop_playback();
         let templates = self.settings.clips.short_templates.clone();
         let default = self.settings.clips.short_default;
+        let variables = self
+            .engine
+            .as_ref()
+            .map(|e| e.snapshot().variables.clone())
+            .unwrap_or_default();
         let ctx = crate::shorts::Ctx {
             gpu: &self.gpu,
             montages: self.settings.recording.folder.join("Montages"),
             youtube: &self.youtube,
         };
-        self.short_ui.open(&ctx, source, templates, default);
+        self.short_ui
+            .open(&ctx, source, templates, default, variables);
         if let Some(w) = self.window() {
             w.set_short_open(true);
         }
@@ -15423,6 +15432,12 @@ impl App {
         if target == "fill" {
             return Some(PickerTarget::Fill(self.selection?));
         }
+        // Make a short is modal, so a setting's swatch is one of its overlay's.
+        if self.short_ui.is_open()
+            && let Some(key) = target.strip_prefix("prop:")
+        {
+            return Some(PickerTarget::ShortOverlay(key.into()));
+        }
         if let Some(id) = target.strip_prefix("var:") {
             return uuid::Uuid::parse_str(id)
                 .ok()
@@ -15465,7 +15480,10 @@ impl App {
         // Canvas settings only change when applied; everything else edits the project live.
         if !matches!(
             target,
-            PickerTarget::CanvasBg | PickerTarget::CanvasStop(_) | PickerTarget::Variable(_)
+            PickerTarget::CanvasBg
+                | PickerTarget::CanvasStop(_)
+                | PickerTarget::Variable(_)
+                | PickerTarget::ShortOverlay(_)
         ) && let Some(engine) = &self.engine
         {
             engine.hold_history();
@@ -15524,6 +15542,9 @@ impl App {
             PickerTarget::FillStop(_, i) => self.fill_gradient_color(i, color),
             PickerTarget::Mask(_, which) => self.mask_color(&which, color),
             PickerTarget::Variable(id) => self.var_color(id, color),
+            PickerTarget::ShortOverlay(key) => {
+                self.short_text(&format!("overlay-text:{key}"), &hex(from_color(color)));
+            }
         }
     }
 
@@ -18206,7 +18227,7 @@ fn page_input(def: &SourceDef, key: &str) -> Option<estream_capture::media::page
 }
 
 /// Builds a property row for the inspector from a schema property and its current value.
-fn prop_row(p: &estream_engine::Property, value: &serde_json::Value) -> PropRow {
+pub(crate) fn prop_row(p: &estream_engine::Property, value: &serde_json::Value) -> PropRow {
     let mut row = PropRow {
         key: p.key.clone().into(),
         label: p.label.clone().into(),

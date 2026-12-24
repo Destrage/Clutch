@@ -1,0 +1,16 @@
+{
+  "name": "Frame",
+  "inputs": [
+    { "id": "logo", "type": "image", "label": "Logo", "variable": "logo", "hint": "PNG, SVG, WebP or an animated GIF; a see-through background looks best" },
+    { "id": "channel", "label": "Channel name", "variable": "channel" },
+    { "id": "title", "label": "Title", "default": "{title}", "hint": "{title}, {game} and {date} are filled from the clip" },
+    { "id": "accent", "type": "color", "label": "Accent color", "variable": "accent", "default": "#8ec5ff" },
+    { "id": "size", "type": "number", "label": "Size (%)", "min": 40, "max": 200, "step": 5, "default": 100 },
+    { "id": "animation", "type": "select", "label": "Animation", "default": "start", "options": [
+      { "value": "none", "label": "None" },
+      { "value": "start", "label": "At the start" },
+      { "value": "repeat", "label": "Repeat" }
+    ] },
+    { "id": "every", "type": "number", "label": "Repeat every (seconds)", "min": 3, "max": 60, "step": 1, "default": 10 }
+  ]
+}

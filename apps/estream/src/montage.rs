@@ -108,6 +108,21 @@ pub(crate) fn spawn<T: Send + 'static>(
         .map(|_| Job { progress, done })
 }
 
+/// Exports `montage` with its overlay, slower while the user is live.
+pub(crate) fn export(
+    gpu: &GpuContext,
+    montage: &Montage,
+    options: &ExportOptions,
+    progress: &Progress,
+) -> Result<PathBuf, estream_montage::export::ExportError> {
+    let mut pace = crate::export_pace::Pace::new();
+    let layers = crate::short_overlay::PageLayer::boxed();
+    estream_montage::export::export(gpu, montage, options, layers, &mut |x| {
+        pace.frame();
+        progress.set(x)
+    })
+}
+
 /// What music analysis found.
 #[derive(Clone)]
 struct MusicInfo {
@@ -626,7 +641,11 @@ impl MontageUi {
     }
 
     fn open_editor(&mut self, ctx: &Ctx<'_>, path: PathBuf, montage: Montage) {
-        let preview = Preview::start(ctx.gpu, Arc::new(montage.clone()));
+        let preview = Preview::start(
+            ctx.gpu,
+            Arc::new(montage.clone()),
+            crate::short_overlay::PageLayer::boxed(),
+        );
         let music_job = montage.music.as_ref().filter(|m| !m.missing).and_then(|m| {
             Self::start_music_analysis(m.source.clone()).map(|j| (m.source.clone(), j))
         });
@@ -1105,6 +1124,7 @@ impl MontageUi {
                 };
             }
             "fade-out" => return self.edit(MontageCommand::SetFadeOut { secs: v as f32 }),
+            "clear-overlay" => return self.edit(MontageCommand::SetOverlay { overlay: None }),
             "add-title" => {
                 let id = e.montage.new_id();
                 e.selection = Selection::Title(id);
@@ -1319,8 +1339,7 @@ impl MontageUi {
         e.preview.pause();
         e.export_adds_clip = self.add_to_clips;
         e.export = spawn("estream-montage-export", move |p| {
-            estream_montage::export::export(&gpu, &montage, &options, &mut |x| p.set(x))
-                .map_err(|e| e.to_string())
+            export(&gpu, &montage, &options, p).map_err(|e| e.to_string())
         });
         Vec::new()
     }
@@ -1835,6 +1854,12 @@ impl MontageUi {
         form.intro_name = bookend_name(m.intro()).into();
         form.outro_name = bookend_name(m.outro()).into();
         form.fade_out = m.fade_out;
+        form.overlay_name = m
+            .overlay
+            .as_ref()
+            .map(|o| crate::short_overlay::name_of(&o.page))
+            .unwrap_or_default()
+            .into();
         form.duck = m.mix.duck_db;
         form.error = error.into();
         form.export_progress = export_progress.unwrap_or(-1.0);

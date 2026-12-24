@@ -9,6 +9,7 @@ pub mod beats;
 pub mod export;
 pub mod history;
 pub mod model;
+pub mod overlay;
 pub mod preview;
 pub mod render;
 pub mod scan;
@@ -19,3 +20,4 @@ pub use model::{
     Anchor, Crop, Fitted, Format, FrameAt, Framing, Mix, Montage, MontageError, Music, Place,
     Placed, Role, Segment, Shape, Title, TitleStyle, Transition,
 };
+pub use overlay::{LayerPicture, LayerSource, Overlay, Span};

@@ -503,6 +503,14 @@ component Inspector inherits VerticalLayout {
             label: "End fade";
             NumberField { label: ""; value: root.form.fade-out; minimum: 0; maximum: 5; step: 0.1; decimals: 1; suffix: "s"; changed(v) => { root.action("fade-out", 0, v); } }
         }
+        if root.form.overlay-name != "": Field {
+            label: "Overlay";
+            HorizontalLayout {
+                spacing: 6px;
+                Text { text: root.form.overlay-name; color: Theme.text; font-size: Theme.font-s; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                Button { text: "Remove"; kind: "ghost"; tooltip: "Take the overlay off this montage"; clicked => { root.action("clear-overlay", 0, 0); } }
+            }
+        }
         Field {
             label: "Music";
             Button { text: root.form.has-music ? "Replace…" : "Add music…"; kind: "ghost"; clicked => { root.action("pick-music", 0, 0); } }

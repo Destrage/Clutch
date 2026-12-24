@@ -83,6 +83,12 @@ enum Command {
     Home {
         id: String,
     },
+    /// Shows time `t` (ms) in a page with the page clock, as request `n`.
+    Show {
+        id: String,
+        n: u32,
+        t: f64,
+    },
 }
 
 /// A page and the shared memory it writes into.
@@ -660,6 +666,14 @@ fn main() {
                 {
                     let url: CefString = url.as_str().into();
                     frame.load_url(Some(&url));
+                }
+            }
+            Ok(Command::Show { id, n, t }) => {
+                if let Some(frame) = browser_of(&id).and_then(|b| b.main_frame()) {
+                    let code: CefString = format!("window.__clutchShow&&__clutchShow({n},{t})")
+                        .as_str()
+                        .into();
+                    frame.execute_java_script(Some(&code), None, 0);
                 }
             }
             Err(e) => eprintln!("bad command: {e}"),
