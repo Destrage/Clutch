@@ -14,9 +14,9 @@ send it to YouTube or save it for TikTok, Instagram or Facebook.
   `{game}` and `{date}`), a description, tags and YouTube privacy. The user can make, rename,
   edit and delete templates, and mark one as the default. A first template comes from the
   current montage defaults (the saved intro and outro).
-- **Make a short** on a clip or recording in the Clips view (the details panel, and the
-  right-click menu): opens a short panel for that clip with:
-  - the template picker (or none: plain 9:16 Frosted with no intro or outro);
+- **Make a short** on a clip or recording in the Clips view (a button in the details
+  panel): opens a short panel for that clip with:
+  - the template picker (there is always one: the first is made when the panel first opens);
   - the part of the clip to use, starting from its trim range;
   - a preview of the short (the montage preview: intro, clip, outro, framing);
   - title, description and tags filled in from the template, editable for this short.
@@ -40,7 +40,7 @@ send it to YouTube or save it for TikTok, Instagram or Facebook.
 ## Impact
 - Affected specs: `montage` (adds short templates, Make a short, sharing).
 - Affected code:
-  - `apps/estream`: Clips view details panel and menu, a short panel, the short template list
+  - `apps/estream`: Clips view details panel, a short panel, the short template list
     (settings), YouTube video upload (resumable `videos.insert`).
   - `crates/estream-montage`: building a montage from one clip and a template.
 - YouTube sign-in: the existing `youtube.force-ssl` scope allows uploads; no new consent.

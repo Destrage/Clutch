@@ -5,7 +5,7 @@ import "fonts/Figtree.ttf";
 import "fonts/Jost.ttf";
 import { Theme, Platform } from "theme.slint";
 import { Icons } from "icons.slint";
-import { CanvasTab, SceneRow, LayerRow, CanvasBox, Guide, Inspect, PaletteEntry, Preset, SetupLine, SourceType, PropRow, MixerStrip, AudioInspect, SettingsForm, LiveRow, DestinationRow, VideoFilterRow, MediaInspect, AutomationForm, MacroRow, TriggerRow, StepRow, ClipsForm, ClipRow, ClipPlayerState, ClipScrub, MontageForm, StatsForm, StatTile, StatRow, AlertRow, InspectorFolds, CanvasForm, CanvasSize, ShareForm, MaskEditView, MaskInspect, ObsImportForm, PadRow, BoardForm, VarRow, TemplateForm } from "types.slint";
+import { CanvasTab, SceneRow, LayerRow, CanvasBox, Guide, Inspect, PaletteEntry, Preset, SetupLine, SourceType, PropRow, MixerStrip, AudioInspect, SettingsForm, LiveRow, DestinationRow, VideoFilterRow, MediaInspect, AutomationForm, MacroRow, TriggerRow, StepRow, ClipsForm, ClipRow, ClipPlayerState, ClipScrub, MontageForm, ShortForm, StatsForm, StatTile, StatRow, AlertRow, InspectorFolds, CanvasForm, CanvasSize, ShareForm, MaskEditView, MaskInspect, ObsImportForm, PadRow, BoardForm, VarRow, TemplateForm } from "types.slint";
 import { VSplitter, HSplitter, TooltipLayer, Hint, Matching, VarHints, Icon } from "widgets.slint";
 import { Preview } from "preview.slint";
 import { InspectorPanel } from "inspector.slint";
@@ -15,6 +15,7 @@ import { AutomationDialog } from "automation.slint";
 import { StatsDialog } from "stats.slint";
 import { ClipsDialog } from "clips.slint";
 import { MontageDialog } from "montage.slint";
+import { ShortDialog } from "shorts.slint";
 import { LiveDeck } from "deck.slint";
 import { SoundboardPanel, SoundboardEditor } from "soundboard.slint";
 import { VariablesPanel } from "variables.slint";
@@ -341,6 +342,10 @@ export component AppWindow inherits Window {
     callback montage-action(string, int, float);
     callback montage-text(string, string);
     callback montage-key(string, bool, bool);
+    in-out property <bool> short-open;
+    in property <ShortForm> short-form;
+    callback short-action(string, int, float);
+    callback short-text(string, string);
     in-out property <bool> golive-open;
     in property <[string]> golive-platforms;
     in property <int> golive-platform: -1;
@@ -1175,6 +1180,18 @@ export component AppWindow inherits Window {
         dismiss => {
             root.clips-action("close", 0, 0);
             root.clips-open = false;
+            main-keys.focus();
+        }
+    }
+
+    // Make a short, over the Clips page.
+    if root.short-open: ShortDialog {
+        form: root.short-form;
+        action(f, i, v) => { root.short-action(f, i, v); }
+        text(f, s) => { root.short-text(f, s); }
+        dismiss => {
+            root.short-action("close", 0, 0);
+            root.short-open = false;
             main-keys.focus();
         }
     }

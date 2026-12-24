@@ -377,6 +377,8 @@ pub struct App {
     clip_rule_game: usize,
     /// Montages: the saved ones, the New montage wizard and the editor.
     montage_ui: crate::montage::MontageUi,
+    /// Make a short: the panel over the Clips page.
+    short_ui: crate::shorts::ShortUi,
     /// Settings → Performance: what the background probe found (`None` until it finishes),
     /// the profile waiting for confirmation, and the settings from before the last change.
     hardware: Arc<Mutex<Option<crate::performance::Hardware>>>,
@@ -1533,6 +1535,7 @@ impl App {
             signin_size: (0.0, 0.0),
             clip_rule_game: 0,
             montage_ui: crate::montage::MontageUi::default(),
+            short_ui: crate::shorts::ShortUi::default(),
             hardware: Arc::default(),
             encoder_probe: Arc::default(),
             perf_pending: None,
@@ -4583,6 +4586,7 @@ impl App {
         self.tick_clips_view();
         self.tick_overlays();
         self.tick_montages();
+        self.tick_shorts();
         self.tick_soundboard();
         self.tick_automation();
         self.tick_shared_macros();
@@ -9346,6 +9350,166 @@ impl App {
         }
     }
 
+    // ------------------------------------------------------------ shorts
+
+    /// Opens Make a short for the clip or recording at `path`, from its trim range. The first
+    /// template is made from the montage intro and outro when there are none yet.
+    fn open_short(&mut self, path: PathBuf) {
+        let Some(entry) = self.shown_library().get(&path).cloned() else {
+            return;
+        };
+        let meta = &entry.meta;
+        let mut duration = meta.duration;
+        if duration <= 0.0 {
+            duration = estream_media::probe_duration(&path).unwrap_or(0.0);
+        }
+        if duration <= 0.0 {
+            self.toast("Couldn't read this file's length".into(), true);
+            return;
+        }
+        let selected = self.clips_ui.selected.as_ref() == Some(&path);
+        let (start, end) = if selected && self.clips_ui.trim_out > self.clips_ui.trim_in + 0.05 {
+            (self.clips_ui.trim_in, self.clips_ui.trim_out)
+        } else {
+            (0.0, duration)
+        };
+        let game = meta.game.clone().or_else(|| self.game_folder_of(&path));
+        // The user's title, else the strongest moment, else the game (file names of
+        // recordings read badly as a title).
+        let title = meta
+            .title
+            .clone()
+            .filter(|t| !t.trim().is_empty())
+            .or_else(|| (!meta.events.is_empty()).then(|| meta.display_title()))
+            .or_else(|| game.clone())
+            .unwrap_or_else(|| "Clip".into());
+        let source = crate::shorts::Source {
+            game,
+            created: meta.created.with_timezone(&chrono::Local),
+            events: meta.events.iter().map(|e| e.at).collect(),
+            path,
+            title,
+            duration,
+            start,
+            end,
+        };
+        let clips = &mut self.settings.clips;
+        if clips.short_templates.is_empty() {
+            let first = estream_montage::short::ShortTemplate::first(
+                clips.montage_intro.clone(),
+                clips.montage_outro.clone(),
+            );
+            clips.short_default = first.id;
+            clips.short_templates.push(first);
+            self.settings.save(&self.paths.settings());
+        }
+        self.clips_ui.stop_playback();
+        let templates = self.settings.clips.short_templates.clone();
+        let default = self.settings.clips.short_default;
+        let ctx = crate::shorts::Ctx {
+            gpu: &self.gpu,
+            montages: self.settings.recording.folder.join("Montages"),
+            youtube: &self.youtube,
+        };
+        self.short_ui.open(&ctx, source, templates, default);
+        if let Some(w) = self.window() {
+            w.set_short_open(true);
+        }
+        self.refresh_clips();
+        self.refresh_short();
+    }
+
+    fn refresh_short(&mut self) {
+        let Some(w) = self.window() else { return };
+        let ctx = crate::shorts::Ctx {
+            gpu: &self.gpu,
+            montages: self.settings.recording.folder.join("Montages"),
+            youtube: &self.youtube,
+        };
+        w.set_short_form(self.short_ui.form(&ctx));
+    }
+
+    fn tick_shorts(&mut self) {
+        let ctx = crate::shorts::Ctx {
+            gpu: &self.gpu,
+            montages: self.settings.recording.folder.join("Montages"),
+            youtube: &self.youtube,
+        };
+        let (changed, effects) = self.short_ui.tick(&ctx);
+        self.short_effects(effects);
+        if changed {
+            self.refresh_short();
+        }
+    }
+
+    fn short_effects(&mut self, effects: Vec<crate::shorts::Effect>) {
+        use crate::shorts::Effect;
+        for effect in effects {
+            match effect {
+                Effect::Toast(text, error) => self.toast(text, error),
+                Effect::SaveTemplates(templates, default) => {
+                    self.settings.clips.short_templates = templates;
+                    self.settings.clips.short_default = default;
+                    self.settings.save(&self.paths.settings());
+                }
+                Effect::OpenEditor(path, montage) => {
+                    if let Some(w) = self.window() {
+                        w.set_short_open(false);
+                    }
+                    self.clips_ui.stop_playback();
+                    let ctx = crate::montage::Ctx {
+                        gpu: &self.gpu,
+                        montages: self.settings.recording.folder.join("Montages"),
+                        recordings: self.settings.recording.folder.clone(),
+                        library: &self.clipper.library,
+                        intro: self.settings.clips.montage_intro.clone(),
+                        outro: self.settings.clips.montage_outro.clone(),
+                    };
+                    self.montage_ui.edit_file(&ctx, path, *montage);
+                    self.refresh_montages();
+                    if let Some(w) = self.window() {
+                        w.set_clips_open(false);
+                        w.set_automation_open(false);
+                        w.set_montage_open(true);
+                    }
+                }
+                Effect::ConnectYouTube => {
+                    if let Some(w) = self.window() {
+                        w.set_short_open(false);
+                    }
+                    self.short_ui.close();
+                    self.open_stream_settings();
+                }
+            }
+        }
+    }
+
+    pub fn short_action(&mut self, field: &str, index: i32, value: f32) {
+        if field == "close" {
+            self.short_ui.close();
+            return;
+        }
+        let ctx = crate::shorts::Ctx {
+            gpu: &self.gpu,
+            montages: self.settings.recording.folder.join("Montages"),
+            youtube: &self.youtube,
+        };
+        let effects = self.short_ui.action(&ctx, field, index, value);
+        self.short_effects(effects);
+        self.refresh_short();
+    }
+
+    pub fn short_text(&mut self, field: &str, text: &str) {
+        let ctx = crate::shorts::Ctx {
+            gpu: &self.gpu,
+            montages: self.settings.recording.folder.join("Montages"),
+            youtube: &self.youtube,
+        };
+        let effects = self.short_ui.text(&ctx, field, text);
+        self.short_effects(effects);
+        self.refresh_short();
+    }
+
     /// Sends the grid's scrub preview: the hovered entry's frames once they are made.
     fn push_clip_scrub(&self) {
         let Some(w) = self.window() else { return };
@@ -10054,6 +10218,12 @@ impl App {
             "trim-cancel" => self.clips_ui.cancel_trim(),
             "make-montage" => {
                 self.open_montages(true);
+                return;
+            }
+            "make-short" => {
+                if let Some(p) = at(self) {
+                    self.open_short(p);
+                }
                 return;
             }
             _ => {}
@@ -18477,6 +18647,8 @@ pub fn install(app: &Shared, w: &AppWindow) -> Vec<slint::Timer> {
     }
     on!(on_clips_action, |a, f, i, v| a.clips_action(&f, i, v));
     on!(on_montage_action, |a, f, i, v| a.montage_action(&f, i, v));
+    on!(on_short_action, |a, f, i, v| a.short_action(&f, i, v));
+    on!(on_short_text, |a, f, s| a.short_text(&f, &s));
     on!(on_montage_text, |a, f, s| a.montage_text(&f, &s));
     on!(on_montage_key, |a, t, c, s| a.montage_key(&t, c, s));
     on!(on_clips_text, |a, f, s| a.clips_text(&f, &s));

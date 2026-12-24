@@ -1,0 +1,279 @@
+// Make a short: one part of a clip with a short template (intro, outro, look, post text),
+// previewed, then saved or shared to YouTube, TikTok, Instagram or Facebook.
+
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { ShortForm } from "types.slint";
+import { Button, IconButton, TextField, TextArea, NumberField, Select, RangeSlider, Slider, SectionTitle } from "widgets.slint";
+import { Modal } from "overlays.slint";
+
+component Row inherits HorizontalLayout {
+    in property <string> label;
+    spacing: 8px;
+    Text { text: root.label; width: 90px; color: Theme.text-muted; font-size: Theme.font-s; vertical-alignment: center; }
+    @children
+}
+
+// An intro or outro of the template: its file, Choose… and remove.
+component BookendRow inherits Row {
+    in property <string> name;
+    callback pick();
+    callback clear();
+    Text {
+        text: root.name == "" ? "None" : root.name;
+        color: root.name == "" ? Theme.text-faint : Theme.text;
+        font-size: Theme.font-s;
+        vertical-alignment: center;
+        horizontal-stretch: 1;
+        overflow: elide;
+    }
+    Button { text: root.name == "" ? "Choose…" : "Replace…"; kind: "ghost"; clicked => { root.pick(); } }
+    if root.name != "": IconButton { icon: Icons.x; tooltip: "No " + root.label.to-lowercase(); clicked => { root.clear(); } }
+}
+
+export component ShortDialog inherits Modal {
+    in property <ShortForm> form;
+    callback action(string, int, float);
+    callback text(string, string);
+
+    card-width: 1000px;
+    card-top: 30px;
+
+    pure function clock(seconds: float) -> string {
+        let s = floor(max(seconds, 0));
+        let m = floor(s / 60);
+        let rest = s - m * 60;
+        return m + ":" + (rest < 10 ? "0" : "") + rest;
+    }
+
+    FocusScope {
+        height: 0px;
+        init => { self.focus(); }
+        key-pressed(e) => {
+            if (e.text == Key.Escape) {
+                root.dismiss();
+                return EventResult.accept;
+            }
+            return EventResult.reject;
+        }
+    }
+
+    // Header
+    HorizontalLayout {
+        padding: 18px;
+        padding-bottom: 6px;
+        spacing: 10px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            Text { text: "Make a short"; color: Theme.text; font-family: Theme.font-display; font-size: Theme.font-xl; font-weight: 600; }
+            Text { text: root.form.clip-name; color: Theme.text-faint; font-size: Theme.font-s; overflow: elide; }
+        }
+        Button {
+            text: "Open in editor";
+            has-icon: true;
+            icon: Icons.film;
+            kind: "ghost";
+            tooltip: "Keep editing this short in the montage editor";
+            enabled: !root.form.busy;
+            clicked => { root.action("open-editor", 0, 0); }
+        }
+        Button { text: "Close"; kind: "ghost"; clicked => { root.dismiss(); } }
+    }
+
+    HorizontalLayout {
+        padding: 18px;
+        padding-top: 8px;
+        spacing: 20px;
+
+        // Preview and the part of the clip.
+        VerticalLayout {
+            width: 300px;
+            spacing: 8px;
+            alignment: start;
+            Rectangle {
+                height: min(300px / max(root.form.aspect, 0.1), 480px);
+                Rectangle {
+                    // The short's shape, centred.
+                    width: min(parent.width, parent.height * root.form.aspect);
+                    height: self.width / max(root.form.aspect, 0.1);
+                    border-radius: Theme.radius-m;
+                    background: #000000;
+                    clip: true;
+                    if root.form.has-preview: Image { width: parent.width; height: parent.height; source: root.form.preview; image-fit: contain; }
+                    if !root.form.has-preview: Text { text: "Loading preview…"; color: Theme.text-faint; font-size: Theme.font-s; }
+                    TouchArea { clicked => { root.action("play", 0, 0); } }
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                IconButton {
+                    icon: root.form.playing ? Icons.pause : Icons.play;
+                    tooltip: root.form.playing ? "Pause" : "Play";
+                    clicked => { root.action("play", 0, 0); }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    Slider {
+                        y: (parent.height - self.height) / 2;
+                        width: parent.width;
+                        label: "Preview position";
+                        value: root.form.position;
+                        minimum: 0;
+                        maximum: max(root.form.total, 0.1);
+                        changed(v) => { root.action("seek", 0, v); }
+                    }
+                }
+                Text { text: root.clock(root.form.position) + " / " + root.clock(root.form.total); color: Theme.text-muted; font-size: Theme.font-xs; vertical-alignment: center; }
+            }
+            SectionTitle { text: "PART OF THE CLIP"; }
+            RangeSlider {
+                label: "Part of the clip";
+                low: root.form.start;
+                high: root.form.end;
+                minimum: 0;
+                maximum: max(root.form.duration, 0.1);
+                low-changed(v) => { root.action("start", 0, v); }
+                high-changed(v) => { root.action("end", 0, v); }
+            }
+            Text { text: root.form.summary; color: Theme.text-faint; font-size: Theme.font-xs; wrap: word-wrap; }
+            if root.form.total > 60.5: Text {
+                text: "YouTube treats videos over 3 minutes as regular videos, and some platforms cut shorts at 60 seconds.";
+                color: Theme.text-faint;
+                font-size: Theme.font-xs;
+                wrap: word-wrap;
+            }
+        }
+
+        Rectangle { width: 1px; background: Theme.border; }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 10px;
+            alignment: start;
+            HorizontalLayout {
+                spacing: 8px;
+                Select {
+                    horizontal-stretch: 1;
+                    label: "Template";
+                    options: root.form.templates;
+                    current-index: root.form.template;
+                    selected(i) => { root.action("template", i, 0); }
+                }
+                Button {
+                    horizontal-stretch: 0;
+                    text: root.form.editing ? "Done editing" : "Edit template";
+                    has-icon: true;
+                    icon: Icons.pencil;
+                    kind: root.form.editing ? "primary" : "ghost";
+                    clicked => { root.action("tpl-edit", 0, 0); }
+                }
+                Button { horizontal-stretch: 0; text: "New"; has-icon: true; icon: Icons.plus; kind: "ghost"; tooltip: "A new template, starting as a copy of this one"; clicked => { root.action("tpl-new", 0, 0); } }
+            }
+            Text { text: root.form.look; color: Theme.text-faint; font-size: Theme.font-xs; }
+
+            // The template itself: changes are saved and apply to shorts made from it.
+            if root.form.editing: VerticalLayout {
+                spacing: 8px;
+                Text {
+                    text: "Changes are saved to the template. Text you typed for this short stays.";
+                    color: Theme.text-faint;
+                    font-size: Theme.font-xs;
+                    wrap: word-wrap;
+                }
+                Row {
+                    label: "Name";
+                    TextField { label: ""; text: root.form.tpl-name; accepted(t) => { root.text("tpl-name", t); } }
+                }
+                Row {
+                    label: "Shape";
+                    Select { label: ""; options: ["16:9", "9:16", "1:1"]; current-index: root.form.tpl-shape; selected(i) => { root.action("tpl-shape", i, 0); } }
+                    Select { label: ""; options: ["720p", "1080p", "1440p", "2160p"]; current-index: root.form.tpl-size; selected(i) => { root.action("tpl-size", i, 0); } }
+                    Select { label: ""; options: ["30 fps", "60 fps"]; current-index: root.form.tpl-fps; selected(i) => { root.action("tpl-fps", i, 0); } }
+                }
+                Row {
+                    label: "Framing";
+                    Select { label: ""; options: ["Frosted", "Zoom to fill", "Fit", "Custom"]; current-index: root.form.tpl-framing; selected(i) => { root.action("tpl-framing", i, 0); } }
+                }
+                BookendRow { label: "Intro"; name: root.form.tpl-intro; pick => { root.action("tpl-pick-intro", 0, 0); } clear => { root.action("tpl-clear-intro", 0, 0); } }
+                BookendRow { label: "Outro"; name: root.form.tpl-outro; pick => { root.action("tpl-pick-outro", 0, 0); } clear => { root.action("tpl-clear-outro", 0, 0); } }
+                Row {
+                    label: "End fade";
+                    NumberField { width: 110px; label: ""; value: root.form.tpl-fade; minimum: 0; maximum: 5; step: 0.1; decimals: 1; suffix: "s"; changed(v) => { root.action("tpl-fade", 0, v); } }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                Row {
+                    label: "Title";
+                    TextField { label: ""; placeholder: "{title} #shorts"; text: root.form.tpl-title; edited(t) => { root.text("tpl-title", t); } }
+                }
+                Text { text: "{title}, {game} and {date} are filled from the clip."; color: Theme.text-faint; font-size: Theme.font-xs; }
+                Row {
+                    label: "Description";
+                    TextArea { label: ""; base-height: 56px; text: root.form.tpl-description; edited(t) => { root.text("tpl-description", t); } }
+                }
+                Row {
+                    label: "Tags";
+                    TextField { label: ""; placeholder: "shorts, gaming"; text: root.form.tpl-tags; edited(t) => { root.text("tpl-tags", t); } }
+                }
+                Row {
+                    label: "YouTube";
+                    Select { label: ""; options: ["Private", "Unlisted", "Public"]; current-index: root.form.tpl-privacy; selected(i) => { root.action("tpl-privacy", i, 0); } }
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    Button { text: root.form.is-default ? "Default template" : "Make default"; kind: "ghost"; enabled: !root.form.is-default; clicked => { root.action("tpl-default", 0, 0); } }
+                    Button { text: "Delete template"; has-icon: true; icon: Icons.trash; kind: "danger"; enabled: root.form.can-delete; clicked => { root.action("tpl-delete", 0, 0); } }
+                }
+            }
+
+            // This short's text.
+            if !root.form.editing: VerticalLayout {
+                spacing: 8px;
+                Row { label: "Title"; TextField { label: "Title"; text: root.form.title; edited(t) => { root.text("title", t); } } }
+                Row { label: "Description"; TextArea { label: "Description"; base-height: 64px; text: root.form.description; edited(t) => { root.text("description", t); } } }
+                Row { label: "Tags"; TextField { label: "Tags"; placeholder: "Separated by commas"; text: root.form.tags; edited(t) => { root.text("tags", t); } } }
+                Row { label: "On YouTube"; Select { label: "On YouTube"; options: ["Private", "Unlisted", "Public"]; current-index: root.form.privacy; selected(i) => { root.action("privacy", i, 0); } } }
+            }
+
+            SectionTitle { text: "SHARE"; }
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                Button { text: "Save"; has-icon: true; icon: Icons.save; kind: "primary"; enabled: !root.form.busy; tooltip: "Export the short and show it in its folder"; clicked => { root.action("save", 0, 0); } }
+                Button { text: "YouTube"; has-icon: true; icon: Icons.play; enabled: !root.form.busy; tooltip: root.form.youtube-connected ? "Upload to your YouTube channel" : "Connect YouTube to upload from Clutch"; clicked => { root.action("youtube", 0, 0); } }
+                Button { text: "TikTok"; kind: "ghost"; enabled: !root.form.busy; tooltip: "Export, copy the title and tags, and open TikTok's upload page"; clicked => { root.action("tiktok", 0, 0); } }
+                Button { text: "Instagram"; kind: "ghost"; enabled: !root.form.busy; tooltip: "Export, copy the title and tags, and open Instagram"; clicked => { root.action("instagram", 0, 0); } }
+                Button { text: "Facebook"; kind: "ghost"; enabled: !root.form.busy; tooltip: "Export, copy the title and tags, and open Facebook's reel page"; clicked => { root.action("facebook", 0, 0); } }
+            }
+            if root.form.busy: HorizontalLayout {
+                spacing: 8px;
+                Text { text: root.form.busy-text + "… " + round(root.form.progress * 100) + "%"; color: Theme.text-muted; font-size: Theme.font-s; vertical-alignment: center; }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 6px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 3px;
+                    background: Theme.surface-3;
+                    Rectangle { x: 0; width: parent.width * clamp(root.form.progress, 0, 1); border-radius: 3px; background: Theme.accent; }
+                }
+                Button { text: "Cancel"; kind: "ghost"; clicked => { root.action("cancel", 0, 0); } }
+            }
+            if root.form.status != "": Text {
+                text: root.form.status;
+                color: root.form.status-error ? Theme.live : Theme.text-muted;
+                font-size: Theme.font-s;
+                wrap: word-wrap;
+            }
+            if root.form.link != "" || root.form.offer-studio || root.form.offer-connect || root.form.has-file: HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                if root.form.link != "": Text { text: root.form.link; color: Theme.accent; font-size: Theme.font-s; vertical-alignment: center; }
+                if root.form.link != "": Button { text: "Open"; has-icon: true; icon: Icons.globe; kind: "ghost"; clicked => { root.action("open-link", 0, 0); } }
+                if root.form.link != "": Button { text: "Copy"; has-icon: true; icon: Icons.copy; kind: "ghost"; clicked => { root.action("copy-link", 0, 0); } }
+                if root.form.offer-connect: Button { text: "Connect YouTube"; kind: "primary"; clicked => { root.action("connect", 0, 0); } }
+                if root.form.offer-studio: Button { text: "Upload in YouTube Studio"; has-icon: true; icon: Icons.globe; kind: "ghost"; clicked => { root.action("studio", 0, 0); } }
+                if root.form.has-file: Button { text: "Show file"; has-icon: true; icon: Icons.folder; kind: "ghost"; clicked => { root.action("reveal", 0, 0); } }
+            }
+        }
+    }
+}
