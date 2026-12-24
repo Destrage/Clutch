@@ -763,6 +763,10 @@ pub struct ClipSettings {
     pub montage_intro: Option<PathBuf>,
     /// Played last in every new montage.
     pub montage_outro: Option<PathBuf>,
+    /// Templates for shorts (`add-quick-shorts`); none until Make a short is first opened.
+    pub short_templates: Vec<estream_montage::short::ShortTemplate>,
+    /// The id of the template Make a short starts with.
+    pub short_default: u64,
 }
 
 impl Default for ClipSettings {
@@ -790,6 +794,8 @@ impl Default for ClipSettings {
             library_list: false,
             montage_intro: None,
             montage_outro: None,
+            short_templates: Vec::new(),
+            short_default: 0,
         };
         s.fill_rules();
         s
@@ -1467,6 +1473,24 @@ mod tests {
         assert_eq!(serde_json::to_value(s.ui_zoom).unwrap(), 150);
 
         assert!(Settings::parse_lenient("{ not json").is_err());
+    }
+
+    #[test]
+    fn older_settings_load_without_short_templates() {
+        let text = r#"{ "clips": { "montage_intro": "C:/in.mp4", "hotkey": "F9" } }"#;
+        let (s, dropped) = Settings::parse_lenient(text).unwrap();
+        assert!(dropped.is_empty());
+        assert!(s.clips.short_templates.is_empty());
+        assert_eq!(s.clips.short_default, 0);
+        assert_eq!(s.clips.hotkey, "F9");
+        // And they survive a save.
+        let mut s = s;
+        s.clips.short_templates = vec![estream_montage::short::ShortTemplate::first(
+            s.clips.montage_intro.clone(),
+            None,
+        )];
+        let back: Settings = serde_json::from_value(serde_json::to_value(&s).unwrap()).unwrap();
+        assert_eq!(back.clips.short_templates, s.clips.short_templates);
     }
 
     #[test]

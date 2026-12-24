@@ -36,6 +36,7 @@ mod services;
 mod settings;
 mod share;
 mod shell;
+mod shorts;
 mod soundboard;
 mod speedtest;
 mod talk_keys;
@@ -51,6 +52,7 @@ mod variables_ui;
 mod viewers;
 mod youtube;
 mod youtube_quota;
+mod youtube_upload;
 mod zoom;
 
 #[allow(clippy::all, clippy::unwrap_used, clippy::expect_used)]

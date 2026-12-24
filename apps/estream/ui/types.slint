@@ -1214,3 +1214,63 @@ export struct TemplateForm {
     camera: int,
     error: string,
 }
+
+/// Make a short: one part of a clip with a short template, then Save or share.
+export struct ShortForm {
+    clip-name: string,
+    /// Template names ("(default)" after the default one).
+    templates: [string],
+    template: int,
+    is-default: bool,
+    can-delete: bool,
+    /// The clip's length and the part used, in seconds.
+    duration: float,
+    start: float,
+    end: float,
+    /// Width ÷ height of the short.
+    aspect: float,
+    /// e.g. "1080 × 1920 · 60 fps · Frosted".
+    look: string,
+    /// e.g. "0:35 long · the clip from 0:12 to 0:40".
+    summary: string,
+    total: float,
+    position: float,
+    playing: bool,
+    preview: image,
+    has-preview: bool,
+    title: string,
+    description: string,
+    tags: string,
+    /// 0 private, 1 unlisted, 2 public.
+    privacy: int,
+    youtube-connected: bool,
+    busy: bool,
+    progress: float,
+    busy-text: string,
+    status: string,
+    status-error: bool,
+    /// The uploaded video's link ("" = none).
+    link: string,
+    offer-studio: bool,
+    offer-connect: bool,
+    /// An export of this short exists.
+    has-file: bool,
+    // The template editor.
+    editing: bool,
+    tpl-name: string,
+    /// 0 16:9, 1 9:16, 2 1:1.
+    tpl-shape: int,
+    /// 0 720p, 1 1080p, 2 1440p, 3 2160p.
+    tpl-size: int,
+    /// 0 30 fps, 1 60 fps.
+    tpl-fps: int,
+    /// 0 Frosted, 1 Zoom to fill, 2 Fit, 3 Custom.
+    tpl-framing: int,
+    tpl-intro: string,
+    tpl-outro: string,
+    tpl-fade: float,
+    tpl-title: string,
+    tpl-description: string,
+    tpl-tags: string,
+    tpl-privacy: int,
+}

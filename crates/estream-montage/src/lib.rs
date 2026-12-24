@@ -12,6 +12,7 @@ pub mod model;
 pub mod preview;
 pub mod render;
 pub mod scan;
+pub mod short;
 
 pub use history::{History, MontageCommand};
 pub use model::{

@@ -77,7 +77,8 @@ pub fn is_youtube_api(url: &str) -> bool {
 }
 
 /// The units a call costs: reading chat 5, sending a chat message 20, changing a video or its
-/// thumbnail 50, everything else Clutch uses 1.
+/// thumbnail 50, uploading a video 1,600,
+/// everything else Clutch uses 1.
 pub fn cost(method: &str, url: &str) -> u64 {
     let path = url
         .split("/youtube/v3/")
@@ -90,6 +91,8 @@ pub fn cost(method: &str, url: &str) -> u64 {
         (_, "liveChat/messages/stream") | ("GET", "liveChat/messages") => 5,
         ("POST", "liveChat/messages") => 20,
         ("PUT", "videos") | ("POST", "thumbnails/set") => 50,
+        // Uploading a video.
+        ("POST", "videos") => 1600,
         _ => 1,
     }
 }
@@ -241,6 +244,13 @@ mod tests {
             20
         );
         assert_eq!(cost("PUT", &format!("{API}/videos?part=snippet")), 50);
+        assert_eq!(
+            cost(
+                "POST",
+                "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status"
+            ),
+            1600
+        );
         assert_eq!(
             cost(
                 "POST",

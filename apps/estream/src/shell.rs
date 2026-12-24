@@ -59,7 +59,10 @@ pub fn open(path: &Path) -> io::Result<()> {
 pub fn reveal(path: &Path) -> io::Result<()> {
     #[cfg(windows)]
     {
-        spawn(Command::new("explorer").arg(format!("/select,{}", path.display())))
+        // Explorer wants `/select,"<path>"`: an argument quoted as a whole (as `arg` does for a
+        // path with spaces) isn't understood, and Explorer opens Documents instead.
+        use std::os::windows::process::CommandExt;
+        spawn(Command::new("explorer").raw_arg(format!("/select,\"{}\"", path.display())))
     }
     #[cfg(target_os = "macos")]
     {

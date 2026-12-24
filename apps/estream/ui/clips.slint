@@ -652,6 +652,11 @@ export component ClipsDialog inherits Modal {
             HorizontalLayout {
                 spacing: 6px;
                 alignment: start;
+                Button { text: "Make a short"; has-icon: true; icon: Icons.film; kind: "primary"; tooltip: root.form.trim-out > root.form.trim-in + 0.05 ? "Make a short from the trimmed part, with a template" : "Make a short with a template"; clicked => { root.action("make-short", root.form.selected, 0); } }
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
                 Button { text: "Open in player"; has-icon: true; icon: Icons.app-window; kind: "ghost"; tooltip: "Open in your default video player"; clicked => { root.action("open-external", root.form.selected, 0); } }
                 Button { text: "Show in folder"; has-icon: true; icon: Icons.folder; kind: "ghost"; clicked => { root.action("reveal", root.form.selected, 0); } }
                 Button { text: "Copy"; has-icon: true; icon: Icons.copy; kind: "ghost"; tooltip: "Copy the file, to paste into Discord or a folder"; clicked => { root.action("copy", root.form.selected, 0); } }

@@ -68,28 +68,31 @@ enum Selection {
 
 /// A background job's progress (0..=1000) and cancel flag.
 #[derive(Default)]
-struct Progress {
+pub(crate) struct Progress {
     permille: AtomicU32,
     cancel: AtomicBool,
 }
 
 impl Progress {
-    fn get(&self) -> f32 {
+    pub(crate) fn get(&self) -> f32 {
         self.permille.load(Ordering::Relaxed) as f32 / 1000.0
     }
-    fn set(&self, p: f32) -> bool {
+    pub(crate) fn set(&self, p: f32) -> bool {
         self.permille
             .store((p.clamp(0.0, 1.0) * 1000.0) as u32, Ordering::Relaxed);
         !self.cancel.load(Ordering::Acquire)
     }
+    pub(crate) fn cancel(&self) {
+        self.cancel.store(true, Ordering::Release);
+    }
 }
 
-struct Job<T> {
-    progress: Arc<Progress>,
-    done: Receiver<T>,
+pub(crate) struct Job<T> {
+    pub(crate) progress: Arc<Progress>,
+    pub(crate) done: Receiver<T>,
 }
 
-fn spawn<T: Send + 'static>(
+pub(crate) fn spawn<T: Send + 'static>(
     name: &str,
     work: impl FnOnce(&Progress) -> T + Send + 'static,
 ) -> Option<Job<T>> {
@@ -240,12 +243,12 @@ fn shape_of(index: usize) -> Shape {
 
 /// The format of a shape index (0 16:9, 1 9:16, 2 1:1), a size index (in [`Format::SIZES`])
 /// and a frame rate index (0 30 fps, 1 60 fps).
-fn format_of(shape: usize, size: usize, fps: usize) -> Format {
+pub(crate) fn format_of(shape: usize, size: usize, fps: usize) -> Format {
     let short = Format::SIZES[size.min(Format::SIZES.len() - 1)];
     Format::of_shape(shape_of(shape), short, if fps == 0 { 30 } else { 60 })
 }
 
-fn index_of(format: Format) -> i32 {
+pub(crate) fn index_of(format: Format) -> i32 {
     match format.shape() {
         Shape::Horizontal => 0,
         Shape::Vertical => 1,
@@ -254,7 +257,7 @@ fn index_of(format: Format) -> i32 {
 }
 
 /// The size index nearest to the format's short side.
-fn size_index(format: Format) -> usize {
+pub(crate) fn size_index(format: Format) -> usize {
     let short = format.short_side();
     Format::SIZES
         .iter()
@@ -263,20 +266,20 @@ fn size_index(format: Format) -> usize {
         .map_or(1, |(i, _)| i)
 }
 
-fn fps_index(format: Format) -> usize {
+pub(crate) fn fps_index(format: Format) -> usize {
     usize::from(format.fps > 45)
 }
 
-fn framing_index(framing: Framing) -> usize {
+pub(crate) fn framing_index(framing: Framing) -> usize {
     Framing::ALL.iter().position(|f| *f == framing).unwrap_or(0)
 }
 
-fn framing_at(index: usize) -> Framing {
+pub(crate) fn framing_at(index: usize) -> Framing {
     Framing::ALL.get(index).copied().unwrap_or(Framing::Frosted)
 }
 
 /// A file's length in seconds (0 if it can't be read).
-fn duration_of(path: &Path) -> f64 {
+pub(crate) fn duration_of(path: &Path) -> f64 {
     estream_media::frames::FrameReader::open(path)
         .map(|r| r.duration)
         .unwrap_or(0.0)
@@ -291,14 +294,14 @@ fn role_label(role: Role) -> &'static str {
     }
 }
 
-fn file_name(path: &Path) -> String {
+pub(crate) fn file_name(path: &Path) -> String {
     path.file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default()
 }
 
 /// Asks for a video to use as the intro or outro.
-fn pick_video(title: &str) -> Option<PathBuf> {
+pub(crate) fn pick_video(title: &str) -> Option<PathBuf> {
     crate::file_dialog::new()
         .set_title(title)
         .add_filter("Video", &["mp4", "mkv", "mov", "webm"])
@@ -318,7 +321,7 @@ fn is_video(path: &Path) -> bool {
 }
 
 /// A file name that doesn't exist yet in `dir`: `<name>.<ext>`, `<name> (2).<ext>`, …
-fn unique(dir: &Path, name: &str, ext: &str) -> PathBuf {
+pub(crate) fn unique(dir: &Path, name: &str, ext: &str) -> PathBuf {
     let name = estream_clips::library::sanitize(name);
     let mut path = dir.join(format!("{name}.{ext}"));
     let mut n = 2;
@@ -342,6 +345,12 @@ impl MontageUi {
     pub fn new_with_clips(&mut self, ctx: &Ctx<'_>, clips: Vec<PathBuf>) {
         self.start_wizard(ctx);
         self.picked_clips = clips.into_iter().collect();
+    }
+
+    /// Opens `montage` (saved at `path`) in the editor.
+    pub fn edit_file(&mut self, ctx: &Ctx<'_>, path: PathBuf, montage: Montage) {
+        self.open_editor(ctx, path, montage);
+        self.refresh_home(ctx);
     }
 
     /// Closing the dialog: stop playback (an export keeps going).
@@ -1512,7 +1521,14 @@ impl MontageUi {
                     Ok(Ok(path)) => {
                         e.export = None;
                         let duration = e.montage.duration();
-                        effects.push(Effect::Toast(format!("Exported {}", path.display()), false));
+                        // Shows the file where it landed, selected in the file manager.
+                        if let Err(err) = crate::shell::reveal(&path) {
+                            tracing::warn!(error = %err, "couldn't show the exported montage");
+                        }
+                        effects.push(Effect::Toast(
+                            format!("Exported to {}", path.display()),
+                            false,
+                        ));
                         if e.export_adds_clip {
                             effects.push(Effect::AddClip {
                                 path,
