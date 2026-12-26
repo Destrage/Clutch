@@ -20,6 +20,7 @@ mod golive;
 mod http;
 mod interact;
 mod kick;
+mod live_sounds;
 mod livechat;
 mod macro_rows;
 mod mask_edit;

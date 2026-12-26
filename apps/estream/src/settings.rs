@@ -438,6 +438,8 @@ pub struct Settings {
     pub event_sounds: std::collections::HashMap<crate::livechat::event::StreamEventKind, PathBuf>,
     /// Event sound volume, 0..1.
     pub event_sound_volume: f32,
+    /// Sounds for problems while live.
+    pub live_sounds: crate::live_sounds::LiveSoundSettings,
     /// The overlay server's port (another free one is used when it's taken) and secret token.
     pub overlay_port: u16,
     pub overlay_token: String,
@@ -1001,6 +1003,7 @@ impl Default for Settings {
             chat_chime: true,
             event_sounds: Default::default(),
             event_sound_volume: 0.8,
+            live_sounds: Default::default(),
             overlay_port: 4466,
             overlay_token: String::new(),
             chat_emotes: true,

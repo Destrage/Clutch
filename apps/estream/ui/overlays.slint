@@ -2438,6 +2438,46 @@ export component SettingsDialog inherits Modal {
 
                 if root.page == 9: VerticalLayout {
                     spacing: 18px;
+                    SectionTitle { text: "WHILE YOU'RE LIVE"; }
+                    Text {
+                        text: "Sounds for problems you might miss during a game, on your monitoring device. Clutch doesn't add them to your stream or recordings.";
+                        color: Theme.text-muted;
+                        font-size: Theme.font-s;
+                        wrap: word-wrap;
+                    }
+                    if root.form.live-sounds-captured: Text {
+                        text: "Desktop Audio would send these to your viewers right now. Mute it in the mixer to keep them to yourself.";
+                        color: Theme.warn;
+                        font-size: Theme.font-s;
+                        wrap: word-wrap;
+                    }
+                    for row[i] in root.form.live-sounds: SettingRow {
+                        label: row.label;
+                        hint: row.hint;
+                        inline: true;
+                        HorizontalLayout {
+                            alignment: start;
+                            spacing: 8px;
+                            IconButton { icon: Icons.play; tooltip: "Play it"; clicked => { root.set("live-sound-play", i); } }
+                            VerticalLayout {
+                                alignment: center;
+                                Toggle { checked: row.on; toggled(v) => { root.set("live-sound", v ? i + 100 : i); } }
+                            }
+                        }
+                    }
+                    SettingRow {
+                        label: "Volume of these sounds";
+                        ValueSlider {
+                            label: "Volume";
+                            value: root.form.live-sound-volume * 100;
+                            minimum: 0;
+                            maximum: 100;
+                            step: 1;
+                            decimals: 0;
+                            suffix: "%";
+                            changed(v) => { root.set("live-sound-volume", v / 100); }
+                        }
+                    }
                     SectionTitle { text: "EVENT SOUNDS"; }
                     Text {
                         text: "A sound for each kind of stream event, on your monitoring device (viewers don't hear it). Kinds without your own sound play Clutch's built-in one. The bell in the chat header mutes them all.";
