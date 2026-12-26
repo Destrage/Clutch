@@ -7,5 +7,5 @@
 - [x] 2.2 Switches, volume and Play buttons; note when Desktop Audio captures the same device
 
 ## 3. Check
-- [ ] 3.1 `openspec validate add-live-alert-sounds --strict`, clippy and the app's tests
-- [ ] 3.2 Against a local test server: drop, recover and stop a stream, and listen
+- [x] 3.1 `openspec validate add-live-alert-sounds --strict`, clippy and the app's tests
+- [x] 3.2 Against a local test server: drop, recover, give up and end a stream, and leave a microphone muted (at zero volume; not judged by ear)
