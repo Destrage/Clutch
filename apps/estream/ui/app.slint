@@ -13,7 +13,7 @@ import { TopBar, ScenesPanel, SourcesPanel, MixerPanel, StatusBar, TransitionCol
 import { CommandPalette, AddSourceDialog, SetupWizard, SetupDialog, RecoveryPrompt, GameAudioPrompt, Toast, SettingsDialog, LivePanel, ShaderDialog, CanvasSettingsDialog, ShareDialog, ObsImportDialog, TemplateDialog } from "overlays.slint";
 import { AutomationDialog } from "automation.slint";
 import { StatsDialog } from "stats.slint";
-import { ClipsDialog } from "clips.slint";
+import { ClipsDialog, ClipFullscreen } from "clips.slint";
 import { MontageDialog } from "montage.slint";
 import { ShortDialog } from "shorts.slint";
 import { LiveDeck } from "deck.slint";
@@ -332,6 +332,8 @@ export component AppWindow inherits Window {
     in-out property <int> automation-tab;
     in-out property <bool> stats-open;
     in-out property <bool> clips-open;
+    /// The selected clip covers the screen (set by the app, with the window's fullscreen).
+    in property <bool> clip-fullscreen;
     in property <ClipsForm> clips-form;
     in property <ClipPlayerState> clip-player;
     in property <ClipScrub> clip-scrub;
@@ -1175,6 +1177,7 @@ export component AppWindow inherits Window {
         form: root.clips-form;
         player: root.clip-player;
         scrub: root.clip-scrub;
+        fullscreen: root.clip-fullscreen;
         action(f, i, v) => { root.clips-action(f, i, v); }
         text(f, s) => { root.clips-text(f, s); }
         dismiss => {
@@ -1182,6 +1185,14 @@ export component AppWindow inherits Window {
             root.clips-open = false;
             main-keys.focus();
         }
+    }
+
+    if root.clips-open && root.clip-fullscreen: ClipFullscreen {
+        width: root.width;
+        height: root.height;
+        form: root.clips-form;
+        player: root.clip-player;
+        action(f, i, v) => { root.clips-action(f, i, v); }
     }
 
     // Make a short, over the Clips page.

@@ -3,7 +3,7 @@
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { ClipsForm, ClipRow, ClipPlayerState, ClipScrub } from "types.slint";
-import { Button, IconButton, TextField, NumberField, Select, Slider, RangeSlider, SectionTitle, EmptyState, Badge } from "widgets.slint";
+import { Button, IconButton, TextField, NumberField, Select, Slider, RangeSlider, SectionTitle, EmptyState, Badge, Hint } from "widgets.slint";
 import { Modal } from "overlays.slint";
 
 // A click on an entry, with the modifiers held when it was pressed.
@@ -172,12 +172,168 @@ component ClipListRow inherits Rectangle {
     }
 }
 
+// The player's controls: play/pause, seek bar with event ticks, time, volume, fullscreen.
+component PlayerControls inherits HorizontalLayout {
+    in property <ClipsForm> form;
+    in property <ClipPlayerState> player;
+    in property <bool> fullscreen;
+    callback action(string, int, float);
+    callback toggle-fullscreen();
+    /// "1:05" for 65 seconds.
+    pure function clock(seconds: float) -> string {
+        let s = floor(max(seconds, 0));
+        let m = floor(s / 60);
+        let rest = s - m * 60;
+        return m + ":" + (rest < 10 ? "0" : "") + rest;
+    }
+    spacing: 8px;
+    IconButton {
+        icon: root.player.playing ? Icons.pause : Icons.play;
+        tooltip: root.player.playing ? "Pause (Space)" : "Play (Space)";
+        clicked => { root.action("play-toggle", root.form.selected, 0); }
+    }
+    Rectangle {
+        horizontal-stretch: 1;
+        Slider {
+            y: (parent.height - self.height) / 2;
+            width: parent.width;
+            label: "Playback position";
+            value: root.player.position;
+            minimum: 0;
+            maximum: max(root.form.duration, 0.1);
+            changed(v) => { root.action("seek", root.form.selected, v); }
+            committed => { root.action("seek-done", root.form.selected, 0); }
+        }
+        for t[i] in root.form.ticks: Rectangle {
+            x: (parent.width - 14px) * clamp(t.at / max(root.form.duration, 0.1), 0, 1) + 7px - 3px;
+            y: 0;
+            width: 6px;
+            height: 7px;
+            border-radius: 2px;
+            background: #ffd54a;
+            accessible-role: button;
+            accessible-label: t.label;
+            TouchArea {
+                mouse-cursor: MouseCursor.pointer;
+                clicked => { root.action("seek-event", i, 0); }
+            }
+        }
+    }
+    Text {
+        text: root.clock(root.player.position) + " / " + root.clock(root.form.duration);
+        color: Theme.text-muted;
+        font-size: Theme.font-xs;
+        vertical-alignment: center;
+    }
+    IconButton {
+        icon: root.player.muted || root.player.volume <= 0 ? Icons.volume-x : Icons.volume;
+        toggled: root.player.muted;
+        tooltip: root.player.muted ? "Unmute (M)" : "Mute (M)";
+        clicked => { root.action("mute", root.form.selected, 0); }
+    }
+    VerticalLayout {
+        alignment: center;
+        Slider {
+            width: 70px;
+            label: "Volume";
+            value: root.player.volume;
+            changed(v) => { root.action("volume", root.form.selected, v); }
+        }
+    }
+    IconButton {
+        icon: root.fullscreen ? Icons.minimize : Icons.maximize;
+        tooltip: root.fullscreen ? "Leave fullscreen (Esc)" : "Fullscreen (F)";
+        clicked => {
+            // The button goes away with the view, so it can't clear its own tooltip.
+            Hint.text = "";
+            root.toggle-fullscreen();
+        }
+    }
+}
+
+// The selected clip over the whole window (which the app makes fullscreen). Keys stay with
+// the Clips page underneath.
+export component ClipFullscreen inherits Rectangle {
+    in property <ClipsForm> form;
+    in property <ClipPlayerState> player;
+    callback action(string, int, float);
+
+    /// No pointer movement for a while.
+    property <bool> idle;
+    property <bool> controls-shown: !root.player.playing || !root.idle || bar-area.has-hover;
+    function leave() { root.action("fullscreen", 0, 0); }
+    function moved() {
+        root.idle = false;
+        idle-timer.restart();
+    }
+
+    background: #000000;
+    accessible-role: groupbox;
+    accessible-label: "Fullscreen player";
+
+    idle-timer := Timer {
+        interval: 2.5s;
+        running: root.player.playing && !root.idle;
+        triggered => { root.idle = true; }
+    }
+    if root.player.active && root.player.has-frame: Image {
+        width: parent.width;
+        height: parent.height;
+        source: root.player.frame;
+        image-fit: contain;
+    }
+    if !(root.player.active && root.player.has-frame) && root.form.has-preview: Image {
+        width: parent.width;
+        height: parent.height;
+        source: root.form.preview;
+        image-fit: contain;
+    }
+    // Around the controls too, so it sees every pointer movement.
+    TouchArea {
+        mouse-cursor: root.controls-shown ? MouseCursor.default : MouseCursor.none;
+        changed mouse-x => { root.moved(); }
+        changed mouse-y => { root.moved(); }
+        clicked => { root.action("play-toggle", root.form.selected, 0); }
+        double-clicked => { root.leave(); }
+
+        bar := Rectangle {
+            visible: root.controls-shown;
+            width: min(parent.width - 48px, 1100px);
+            height: 52px;
+            x: (parent.width - self.width) / 2;
+            y: parent.height - self.height - 40px;
+            border-radius: Theme.radius-l;
+            background: Theme.surface.with-alpha(0.92);
+            // Clicks between the controls don't play or pause.
+            bar-area := TouchArea {
+                PlayerControls {
+                    width: parent.width;
+                    height: parent.height;
+                    padding: 12px;
+                    form: root.form;
+                    player: root.player;
+                    fullscreen: true;
+                    action(f, i, v) => { root.action(f, i, v); }
+                    toggle-fullscreen => { root.leave(); }
+                }
+            }
+        }
+    }
+}
+
 export component ClipsDialog inherits Modal {
     in property <ClipsForm> form;
     in property <ClipPlayerState> player;
     in property <ClipScrub> scrub;
+    /// The selected clip covers the whole screen (ClipFullscreen, drawn by the window).
+    in property <bool> fullscreen;
     callback action(string, int, float);
     callback text(string, string);
+    function toggle-fullscreen() {
+        // Away from a text field, so the player's keys work.
+        keys.focus();
+        root.action("fullscreen", 0, root.fullscreen ? 0 : 1);
+    }
 
     // Several entries picked: the details panel shows the selection instead of one entry.
     property <bool> multi: root.form.picked-count > 1;
@@ -217,18 +373,15 @@ export component ClipsDialog inherits Modal {
         running: root.confirm-delete;
         triggered => { root.confirm-delete = false; }
     }
-    /// "1:05" for 65 seconds.
-    pure function clock(seconds: float) -> string {
-        let s = floor(max(seconds, 0));
-        let m = floor(s / 60);
-        let rest = s - m * 60;
-        return m + ":" + (rest < 10 ? "0" : "") + rest;
-    }
 
-    FocusScope {
+    keys := FocusScope {
         height: 0px;
         init => { self.focus(); }
         key-pressed(e) => {
+            if (root.fullscreen && e.text == Key.Escape) {
+                root.toggle-fullscreen();
+                return EventResult.accept;
+            }
             if (e.text == Key.Escape) {
                 // Esc clears a selection first, then closes.
                 if (root.multi) {
@@ -238,15 +391,16 @@ export component ClipsDialog inherits Modal {
                 }
                 return EventResult.accept;
             }
-            if (e.modifiers.control && (e.text == "a" || e.text == "A")) {
+            // The library is out of sight in fullscreen: its keys do nothing there.
+            if (!root.fullscreen && e.modifiers.control && (e.text == "a" || e.text == "A")) {
                 root.action("pick-all", 0, 0);
                 return EventResult.accept;
             }
-            if (e.text == Key.Delete && (root.form.selected >= 0 || root.multi)) {
+            if (!root.fullscreen && e.text == Key.Delete && (root.form.selected >= 0 || root.multi)) {
                 root.delete-pressed();
                 return EventResult.accept;
             }
-            // The player: Space plays or pauses, the arrows skip 5 s, M mutes.
+            // The player: Space plays or pauses, the arrows skip 5 s, M mutes, F is fullscreen.
             if (root.form.selected >= 0 && !root.multi) {
                 if (e.text == " ") {
                     root.action("play-toggle", root.form.selected, 0);
@@ -254,6 +408,10 @@ export component ClipsDialog inherits Modal {
                 }
                 if (e.text == Key.LeftArrow || e.text == Key.RightArrow) {
                     root.action("seek-by", root.form.selected, e.text == Key.LeftArrow ? -5 : 5);
+                    return EventResult.accept;
+                }
+                if (!e.modifiers.control && !e.modifiers.alt && (e.text == "f" || e.text == "F")) {
+                    root.toggle-fullscreen();
                     return EventResult.accept;
                 }
                 if (e.text == "m" || e.text == "M") {
@@ -315,7 +473,7 @@ export component ClipsDialog inherits Modal {
         padding: 18px;
         padding-top: 8px;
         spacing: 18px;
-        height: root.as-page ? max(600px, root.height - 70px) : 600px;
+        height: root.as-page ? root.height - 70px : 600px;
 
         // Library
         VerticalLayout {
@@ -440,7 +598,7 @@ export component ClipsDialog inherits Modal {
                 Button { text: "Add to all"; kind: "ghost"; clicked => { root.text("pick-tag-add", many-tag.text); } }
                 Button { text: "Remove from all"; kind: "ghost"; clicked => { root.text("pick-tag-remove", many-tag.text); } }
             }
-            if root.form.tag-suggestions.length > 0: HorizontalLayout {
+            if root.form.tag-suggestions.length > 0: FlexboxLayout {
                 spacing: 4px;
                 alignment: start;
                 for t in root.form.tag-suggestions: Button {
@@ -478,273 +636,248 @@ export component ClipsDialog inherits Modal {
                     : "Select a clip to rename it, mark it as a favorite or trim it. Double-click to play.";
             }
         }
-        if root.form.selected >= 0 && !root.multi: VerticalLayout {
+        if root.form.selected >= 0 && !root.multi: details-scroll := Flickable {
             width: root.detail-width;
-            spacing: 10px;
-            alignment: start;
-            Rectangle {
-                width: root.detail-width;
-                height: root.detail-width * 9 / 16;
-                border-radius: Theme.radius-m;
-                background: #000000;
-                clip: true;
-                if root.player.active && root.player.has-frame: Image {
-                    width: parent.width;
-                    height: parent.height;
-                    source: root.player.frame;
-                    image-fit: contain;
-                }
-                if !(root.player.active && root.player.has-frame) && root.form.has-preview: Image {
-                    width: parent.width;
-                    height: parent.height;
-                    source: root.form.preview;
-                    image-fit: contain;
-                }
-                if !root.player.active && !root.form.has-preview: Text { text: "Loading frame…"; color: Theme.text-faint; font-size: Theme.font-s; }
-                // Click the picture to play or pause.
-                TouchArea {
-                    clicked => { root.action("play-toggle", root.form.selected, 0); }
-                    double-clicked => { root.action("play-toggle", root.form.selected, 0); }
-                }
-            }
-            // Player controls: play/pause, seek bar with event ticks, time, volume.
-            HorizontalLayout {
-                spacing: 8px;
-                IconButton {
-                    icon: root.player.playing ? Icons.pause : Icons.play;
-                    tooltip: root.player.playing ? "Pause (Space)" : "Play (Space)";
-                    clicked => { root.action("play-toggle", root.form.selected, 0); }
-                }
+            // Wheel only: dragging stays with the sliders and fields inside.
+            interactive: false;
+            // Without it a row wider than the pane widens the content and shifts it right.
+            content-width: self.width;
+            // Up to the last row as laid out: preferred-height doesn't count how the rows wrap at
+            // this width. The layout's own height only has to be more than it ever needs.
+            content-height: max(self.height, details-end.y);
+            details := VerticalLayout {
+                x: 0;
+                y: 0;
+                height: 4000px;
+                width: details-scroll.width;
+                spacing: 10px;
+                alignment: start;
                 Rectangle {
-                    horizontal-stretch: 1;
-                    Slider {
-                        y: (parent.height - self.height) / 2;
+                    width: root.detail-width;
+                    height: root.detail-width * 9 / 16;
+                    border-radius: Theme.radius-m;
+                    background: #000000;
+                    clip: true;
+                    if root.player.active && root.player.has-frame: Image {
                         width: parent.width;
-                        label: "Playback position";
-                        value: root.player.position;
-                        minimum: 0;
-                        maximum: max(root.form.duration, 0.1);
-                        changed(v) => { root.action("seek", root.form.selected, v); }
-                        committed => { root.action("seek-done", root.form.selected, 0); }
+                        height: parent.height;
+                        source: root.player.frame;
+                        image-fit: contain;
                     }
-                    for t[i] in root.form.ticks: Rectangle {
-                        x: (parent.width - 14px) * clamp(t.at / max(root.form.duration, 0.1), 0, 1) + 7px - 3px;
-                        y: 0;
-                        width: 6px;
-                        height: 7px;
-                        border-radius: 2px;
-                        background: #ffd54a;
+                    if !(root.player.active && root.player.has-frame) && root.form.has-preview: Image {
+                        width: parent.width;
+                        height: parent.height;
+                        source: root.form.preview;
+                        image-fit: contain;
+                    }
+                    if !root.player.active && !root.form.has-preview: Text { text: "Loading frame…"; color: Theme.text-faint; font-size: Theme.font-s; }
+                    // Click the picture to play or pause, double-click for fullscreen.
+                    TouchArea {
+                        clicked => { root.action("play-toggle", root.form.selected, 0); }
+                        double-clicked => { root.toggle-fullscreen(); }
+                    }
+                }
+                PlayerControls {
+                    form: root.form;
+                    player: root.player;
+                    action(f, i, v) => { root.action(f, i, v); }
+                    toggle-fullscreen => { root.toggle-fullscreen(); }
+                }
+                // Audio tracks: the full mix, or any of the clip's own tracks (each source's sound).
+                if root.player.tracks.length > 0: FlexboxLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    Text {
+                        text: "Hear";
+                        color: Theme.text-muted;
+                        font-size: Theme.font-xs;
+                        vertical-alignment: center;
+                    }
+                    Button {
+                        text: "Full mix";
+                        kind: root.player.full-mix ? "primary" : "ghost";
+                        tooltip: "Play every sound, as recorded";
+                        accessible-label: "Full mix" + (root.player.full-mix ? ", playing" : "");
+                        clicked => { root.action("audio-track", 0, 0); }
+                    }
+                    for t[i] in root.player.tracks: Button {
+                        text: t.name;
+                        kind: t.on ? "primary" : "ghost";
+                        tooltip: t.on ? "Stop playing " + t.name : "Play " + t.name + (root.player.full-mix ? " on its own" : " too");
+                        accessible-label: t.name + " track" + (t.on ? ", playing" : "");
+                        clicked => { root.action("audio-track", i, 1); }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    TextField {
+                        label: root.form.recordings ? "Recording title" : "Clip title";
+                        text: root.form.title;
+                        accepted(t) => { root.text("title", t); }
+                    }
+                    IconButton {
+                        icon: Icons.star;
+                        toggled: root.form.favorite;
+                        tooltip: root.form.favorite ? "Remove from favorites" : "Add to favorites (never deleted automatically)";
+                        clicked => { root.action("favorite", root.form.selected, 0); }
+                    }
+                }
+                Text { text: root.form.subtitle; color: Theme.text-muted; font-size: Theme.font-s; overflow: elide; }
+                if root.form.events != "": Text { text: root.form.events; color: Theme.text-faint; font-size: Theme.font-xs; wrap: word-wrap; }
+                // Tags: chips with a remove button, a field to add one, and tags used elsewhere.
+                FlexboxLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    cross-axis-alignment: center;
+                    Image { width: 14px; height: 14px; source: Icons.tag; colorize: Theme.text-faint; }
+                    for t in root.form.clip-tags: Rectangle {
+                        height: 24px * Theme.grow;
+                        width: chip-text.preferred-width + 30px;
+                        border-radius: 12px;
+                        background: Theme.surface-3;
                         accessible-role: button;
-                        accessible-label: t.label;
-                        TouchArea {
+                        accessible-label: "Remove tag " + t;
+                        chip-text := Text { x: 10px; text: t; color: Theme.text; font-size: Theme.font-xs; vertical-alignment: center; height: parent.height; }
+                        Image {
+                            x: parent.width - 18px;
+                            width: 10px;
+                            height: 10px;
+                            source: Icons.x;
+                            colorize: chip-ta.has-hover ? Theme.text : Theme.text-faint;
+                        }
+                        chip-ta := TouchArea {
                             mouse-cursor: MouseCursor.pointer;
-                            clicked => { root.action("seek-event", i, 0); }
+                            clicked => { root.text("tag-remove", t); }
+                        }
+                    }
+                    add-tag := TextField {
+                        width: 130px;
+                        horizontal-stretch: 0;
+                        label: "Add a tag";
+                        placeholder: "Add a tag";
+                        accepted(t) => {
+                            root.text("tag-add", t);
+                            self.text = "";
                         }
                     }
                 }
-                Text {
-                    text: root.clock(root.player.position) + " / " + root.clock(root.form.duration);
-                    color: Theme.text-muted;
-                    font-size: Theme.font-xs;
-                    vertical-alignment: center;
-                }
-                IconButton {
-                    icon: root.player.muted || root.player.volume <= 0 ? Icons.volume-x : Icons.volume;
-                    toggled: root.player.muted;
-                    tooltip: root.player.muted ? "Unmute (M)" : "Mute (M)";
-                    clicked => { root.action("mute", root.form.selected, 0); }
-                }
-                Slider {
-                    width: 70px;
-                    label: "Volume";
-                    value: root.player.volume;
-                    changed(v) => { root.action("volume", root.form.selected, v); }
-                }
-            }
-            // Audio tracks: the full mix, or any of the clip's own tracks (each source's sound).
-            if root.player.tracks.length > 0: HorizontalLayout {
-                spacing: 6px;
-                alignment: start;
-                Text {
-                    text: "Hear";
-                    color: Theme.text-muted;
-                    font-size: Theme.font-xs;
-                    vertical-alignment: center;
-                }
-                Button {
-                    text: "Full mix";
-                    kind: root.player.full-mix ? "primary" : "ghost";
-                    tooltip: "Play every sound, as recorded";
-                    accessible-label: "Full mix" + (root.player.full-mix ? ", playing" : "");
-                    clicked => { root.action("audio-track", 0, 0); }
-                }
-                for t[i] in root.player.tracks: Button {
-                    text: t.name;
-                    kind: t.on ? "primary" : "ghost";
-                    tooltip: t.on ? "Stop playing " + t.name : "Play " + t.name + (root.player.full-mix ? " on its own" : " too");
-                    accessible-label: t.name + " track" + (t.on ? ", playing" : "");
-                    clicked => { root.action("audio-track", i, 1); }
-                }
-            }
-            HorizontalLayout {
-                spacing: 8px;
-                TextField {
-                    label: root.form.recordings ? "Recording title" : "Clip title";
-                    text: root.form.title;
-                    accepted(t) => { root.text("title", t); }
-                }
-                IconButton {
-                    icon: Icons.star;
-                    toggled: root.form.favorite;
-                    tooltip: root.form.favorite ? "Remove from favorites" : "Add to favorites (never deleted automatically)";
-                    clicked => { root.action("favorite", root.form.selected, 0); }
-                }
-            }
-            Text { text: root.form.subtitle; color: Theme.text-muted; font-size: Theme.font-s; overflow: elide; }
-            if root.form.events != "": Text { text: root.form.events; color: Theme.text-faint; font-size: Theme.font-xs; wrap: word-wrap; }
-            // Tags: chips with a remove button, a field to add one, and tags used elsewhere.
-            HorizontalLayout {
-                spacing: 6px;
-                alignment: start;
-                Image { width: 14px; height: 14px; y: (28px * Theme.grow - 14px) / 2; source: Icons.tag; colorize: Theme.text-faint; }
-                for t in root.form.clip-tags: Rectangle {
-                    height: 24px * Theme.grow;
-                    y: (28px * Theme.grow - self.height) / 2;
-                    width: chip-text.preferred-width + 30px;
-                    border-radius: 12px;
-                    background: Theme.surface-3;
-                    accessible-role: button;
-                    accessible-label: "Remove tag " + t;
-                    chip-text := Text { x: 10px; text: t; color: Theme.text; font-size: Theme.font-xs; vertical-alignment: center; height: parent.height; }
-                    Image {
-                        x: parent.width - 18px;
-                        width: 10px;
-                        height: 10px;
-                        source: Icons.x;
-                        colorize: chip-ta.has-hover ? Theme.text : Theme.text-faint;
-                    }
-                    chip-ta := TouchArea {
-                        mouse-cursor: MouseCursor.pointer;
-                        clicked => { root.text("tag-remove", t); }
+                if root.form.tag-suggestions.length > 0: FlexboxLayout {
+                    spacing: 4px;
+                    alignment: start;
+                    for t in root.form.tag-suggestions: Button {
+                        text: "+ " + t;
+                        kind: "ghost";
+                        tooltip: "Add the tag " + t;
+                        clicked => { root.text("tag-add", t); }
                     }
                 }
-                add-tag := TextField {
-                    width: 130px;
-                    horizontal-stretch: 0;
-                    label: "Add a tag";
-                    placeholder: "Add a tag";
-                    accepted(t) => {
-                        root.text("tag-add", t);
-                        self.text = "";
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    Button { text: "Make a short"; has-icon: true; icon: Icons.film; kind: "primary"; tooltip: root.form.trim-out > root.form.trim-in + 0.05 ? "Make a short from the trimmed part, with a template" : "Make a short with a template"; clicked => { root.action("make-short", root.form.selected, 0); } }
+                }
+                FlexboxLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    Button { text: "Open in player"; has-icon: true; icon: Icons.app-window; kind: "ghost"; tooltip: "Open in your default video player"; clicked => { root.action("open-external", root.form.selected, 0); } }
+                    Button { text: "Show in folder"; has-icon: true; icon: Icons.folder; kind: "ghost"; clicked => { root.action("reveal", root.form.selected, 0); } }
+                    Button { text: "Copy"; has-icon: true; icon: Icons.copy; kind: "ghost"; tooltip: "Copy the file, to paste into Discord or a folder"; clicked => { root.action("copy", root.form.selected, 0); } }
+                    Button {
+                        text: root.confirm-delete && root.armed-for == root.form.selected ? "Delete for good?" : "Delete";
+                        has-icon: true;
+                        icon: Icons.trash;
+                        kind: "danger";
+                        tooltip: root.form.recordings ? "Deletes the recording file; press twice" : "Deletes the clip file; press twice";
+                        clicked => { root.delete-pressed(); }
                     }
                 }
-            }
-            if root.form.tag-suggestions.length > 0: HorizontalLayout {
-                spacing: 4px;
-                alignment: start;
-                for t in root.form.tag-suggestions: Button {
-                    text: "+ " + t;
-                    kind: "ghost";
-                    tooltip: "Add the tag " + t;
-                    clicked => { root.text("tag-add", t); }
-                }
-            }
-            HorizontalLayout {
-                spacing: 6px;
-                alignment: start;
-                Button { text: "Make a short"; has-icon: true; icon: Icons.film; kind: "primary"; tooltip: root.form.trim-out > root.form.trim-in + 0.05 ? "Make a short from the trimmed part, with a template" : "Make a short with a template"; clicked => { root.action("make-short", root.form.selected, 0); } }
-            }
-            HorizontalLayout {
-                spacing: 6px;
-                alignment: start;
-                Button { text: "Open in player"; has-icon: true; icon: Icons.app-window; kind: "ghost"; tooltip: "Open in your default video player"; clicked => { root.action("open-external", root.form.selected, 0); } }
-                Button { text: "Show in folder"; has-icon: true; icon: Icons.folder; kind: "ghost"; clicked => { root.action("reveal", root.form.selected, 0); } }
-                Button { text: "Copy"; has-icon: true; icon: Icons.copy; kind: "ghost"; tooltip: "Copy the file, to paste into Discord or a folder"; clicked => { root.action("copy", root.form.selected, 0); } }
-                Button {
-                    text: root.confirm-delete && root.armed-for == root.form.selected ? "Delete for good?" : "Delete";
-                    has-icon: true;
-                    icon: Icons.trash;
-                    kind: "danger";
-                    tooltip: root.form.recordings ? "Deletes the recording file; press twice" : "Deletes the clip file; press twice";
-                    clicked => { root.delete-pressed(); }
-                }
-            }
 
-            SectionTitle { text: "TRIM"; }
-            if root.form.recordings && root.form.ticks.length > 0: Text {
-                text: "Click a marker on the seek bar to trim around that moment, then save it as a clip.";
-                color: Theme.text-faint;
-                font-size: Theme.font-xs;
-                wrap: word-wrap;
-            }
-            RangeSlider {
-                label: "Trim";
-                low: root.form.trim-in;
-                high: root.form.trim-out;
-                minimum: 0;
-                maximum: max(root.form.duration, 0.1);
-                low-changed(v) => { root.action("trim-in", root.form.selected, v); }
-                high-changed(v) => { root.action("trim-out", root.form.selected, v); }
-            }
-            HorizontalLayout {
-                spacing: 8px;
-                Text { text: "In"; color: Theme.text-muted; font-size: Theme.font-s; vertical-alignment: center; }
-                NumberField {
-                    width: 90px;
-                    label: "";
-                    value: root.form.trim-in;
+                SectionTitle { text: "TRIM"; }
+                if root.form.recordings && root.form.ticks.length > 0: Text {
+                    text: "Click a marker on the seek bar to trim around that moment, then save it as a clip.";
+                    color: Theme.text-faint;
+                    font-size: Theme.font-xs;
+                    wrap: word-wrap;
+                }
+                RangeSlider {
+                    label: "Trim";
+                    low: root.form.trim-in;
+                    high: root.form.trim-out;
                     minimum: 0;
-                    maximum: root.form.duration;
-                    step: 0.1;
-                    decimals: 1;
-                    suffix: "s";
-                    changed(v) => { root.action("trim-in", root.form.selected, v); }
+                    maximum: max(root.form.duration, 0.1);
+                    low-changed(v) => { root.action("trim-in", root.form.selected, v); }
+                    high-changed(v) => { root.action("trim-out", root.form.selected, v); }
                 }
-                Button { text: "Set"; kind: "ghost"; tooltip: "Start the trim at the playback position"; clicked => { root.action("trim-in", root.form.selected, root.player.position); } }
-                Rectangle { horizontal-stretch: 1; }
-                Text { text: "Out"; color: Theme.text-muted; font-size: Theme.font-s; vertical-alignment: center; }
-                NumberField {
-                    width: 90px;
-                    label: "";
-                    value: root.form.trim-out;
-                    minimum: 0;
-                    maximum: root.form.duration;
-                    step: 0.1;
-                    decimals: 1;
-                    suffix: "s";
-                    changed(v) => { root.action("trim-out", root.form.selected, v); }
-                }
-                Button { text: "Set"; kind: "ghost"; tooltip: "End the trim at the playback position"; clicked => { root.action("trim-out", root.form.selected, root.player.position); } }
-            }
-            HorizontalLayout {
-                spacing: 8px;
-                Select {
-                    width: 210px;
-                    label: "Trim mode";
-                    options: ["Fast (cuts at keyframes)", "Exact (re-encodes)"];
-                    current-index: root.form.trim-mode;
-                    selected(i) => { root.action("trim-mode", i, 0); }
-                }
-                Rectangle { horizontal-stretch: 1; }
-                if root.form.progress < 0: Button {
-                    text: "Save as new clip";
-                    has-icon: true;
-                    icon: Icons.scissors;
-                    enabled: root.form.trim-out > root.form.trim-in;
-                    clicked => { root.action("trim-new", root.form.selected, 0); }
-                }
-                if root.form.progress < 0: Button {
-                    text: "Replace";
-                    kind: "ghost";
-                    enabled: root.form.trim-out > root.form.trim-in;
-                    tooltip: root.form.recordings ? "Trim this recording in place" : "Trim this clip in place";
-                    clicked => { root.action("trim-replace", root.form.selected, 0); }
-                }
-                if root.form.progress >= 0: HorizontalLayout {
+                FlexboxLayout {
                     spacing: 8px;
-                    Text { text: "Trimming… " + round(root.form.progress * 100) + "%"; color: Theme.text-muted; font-size: Theme.font-s; vertical-alignment: center; }
-                    Button { text: "Cancel"; kind: "ghost"; clicked => { root.action("trim-cancel", 0, 0); } }
+                    alignment: space-between;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text { text: "In"; color: Theme.text-muted; font-size: Theme.font-s; vertical-alignment: center; }
+                        NumberField {
+                            width: 90px;
+                            label: "";
+                            value: root.form.trim-in;
+                            minimum: 0;
+                            maximum: root.form.duration;
+                            step: 0.1;
+                            decimals: 1;
+                            suffix: "s";
+                            changed(v) => { root.action("trim-in", root.form.selected, v); }
+                        }
+                        Button { text: "Set"; kind: "ghost"; tooltip: "Start the trim at the playback position"; clicked => { root.action("trim-in", root.form.selected, root.player.position); } }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text { text: "Out"; color: Theme.text-muted; font-size: Theme.font-s; vertical-alignment: center; }
+                        NumberField {
+                            width: 90px;
+                            label: "";
+                            value: root.form.trim-out;
+                            minimum: 0;
+                            maximum: root.form.duration;
+                            step: 0.1;
+                            decimals: 1;
+                            suffix: "s";
+                            changed(v) => { root.action("trim-out", root.form.selected, v); }
+                        }
+                        Button { text: "Set"; kind: "ghost"; tooltip: "End the trim at the playback position"; clicked => { root.action("trim-out", root.form.selected, root.player.position); } }
+                    }
                 }
+                FlexboxLayout {
+                    spacing: 8px;
+                    alignment: space-between;
+                    Select {
+                        width: 210px;
+                        label: "Trim mode";
+                        options: ["Fast (cuts at keyframes)", "Exact (re-encodes)"];
+                        current-index: root.form.trim-mode;
+                        selected(i) => { root.action("trim-mode", i, 0); }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        if root.form.progress < 0: Button {
+                            text: "Save as new clip";
+                            has-icon: true;
+                            icon: Icons.scissors;
+                            enabled: root.form.trim-out > root.form.trim-in;
+                            clicked => { root.action("trim-new", root.form.selected, 0); }
+                        }
+                        if root.form.progress < 0: Button {
+                            text: "Replace";
+                            kind: "ghost";
+                            enabled: root.form.trim-out > root.form.trim-in;
+                            tooltip: root.form.recordings ? "Trim this recording in place" : "Trim this clip in place";
+                            clicked => { root.action("trim-replace", root.form.selected, 0); }
+                        }
+                        if root.form.progress >= 0: HorizontalLayout {
+                            spacing: 8px;
+                            Text { text: "Trimming… " + round(root.form.progress * 100) + "%"; color: Theme.text-muted; font-size: Theme.font-s; vertical-alignment: center; }
+                            Button { text: "Cancel"; kind: "ghost"; clicked => { root.action("trim-cancel", 0, 0); } }
+                        }
+                    }
+                }
+                details-end := Rectangle { height: 0px; }
             }
         }
     }

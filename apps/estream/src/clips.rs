@@ -1054,8 +1054,9 @@ pub struct ClipsUi {
     /// The audio streams chosen to play mixed (`None`: the full mix).
     audio_choice: Option<Vec<usize>>,
     yuv: Option<std::sync::Arc<estream_gpu::YuvConverter>>,
-    /// The player closed since the UI last heard: the next tick shows it stopped, from the start.
-    player_closed: bool,
+    /// The player closed or another clip was selected since the UI last heard: the next tick
+    /// shows it stopped, with that clip's tracks.
+    player_changed: bool,
 }
 
 /// How often a seek bar drag seeks (each seek restarts decoding).
@@ -1208,7 +1209,7 @@ impl Default for ClipsUi {
             audio_tracks: Vec::new(),
             audio_choice: None,
             yuv: None,
-            player_closed: false,
+            player_changed: false,
         }
     }
 }
@@ -1372,6 +1373,7 @@ impl ClipsUi {
                 .map(|(p, _)| estream_media::player::audio_stream_names(p))
                 .unwrap_or_default();
             self.audio_choice = None;
+            self.player_changed = true;
         }
         self.selected = clip.map(|(p, _)| p.to_path_buf());
         self.trim_in = 0.0;
@@ -1420,7 +1422,7 @@ impl ClipsUi {
 
     /// Closes the player (and its file). Call before deleting or replacing the file.
     pub fn stop_playback(&mut self) {
-        self.player_closed |= self.playback.is_some();
+        self.player_changed |= self.playback.is_some();
         self.playback = None;
     }
 
@@ -1508,7 +1510,7 @@ impl ClipsUi {
             .get_or_insert_with(|| estream_gpu::YuvConverter::new(gpu))
             .clone();
         let Some(p) = &mut self.playback else {
-            return std::mem::take(&mut self.player_closed);
+            return std::mem::take(&mut self.player_changed);
         };
         if p.last_seek.elapsed() >= SCRUB_EVERY
             && let Some(t) = p.pending_seek.take()
@@ -1845,6 +1847,17 @@ mod tests {
         assert!(ui.playing_file(Path::new("missing-a.mp4")));
         ui.select(Some((Path::new("missing-b.mp4"), 30.0)));
         assert!(!ui.player_state().active);
+    }
+
+    #[test]
+    fn selecting_a_clip_updates_the_player_before_it_plays() {
+        let mut ui = ClipsUi::default();
+        assert!(!ui.player_changed);
+        ui.select(Some((Path::new("missing-e.mp4"), 30.0)));
+        assert!(ui.player_changed, "its tracks and the volume are shown");
+        ui.player_changed = false;
+        ui.select(Some((Path::new("missing-e.mp4"), 30.0)));
+        assert!(!ui.player_changed, "the same clip changes nothing");
     }
 
     #[test]

@@ -260,6 +260,9 @@ pub struct App {
     clip_ask: Option<(String, String)>,
     /// The Clips view.
     clips_ui: crate::clips::ClipsUi,
+    /// A clip is in fullscreen: the window as it was before, and whether it was already
+    /// fullscreen.
+    clip_fullscreen: Option<(WindowState, bool)>,
     /// The chat tabs and their pages.
     chat: crate::chat::ChatUi,
     /// The destinations the chat tabs were made from (rebuilt when they change).
@@ -1471,6 +1474,7 @@ impl App {
             finished_recordings: Vec::new(),
             clip_ask: None,
             clips_ui: crate::clips::ClipsUi::default(),
+            clip_fullscreen: None,
             chat: crate::chat::ChatUi::default(),
             chat_sources: Vec::new(),
             chat_has_frame: false,
@@ -4323,15 +4327,10 @@ impl App {
             }
         }
         if let Some(w) = self.window() {
-            let win = w.window();
-            let size = win.size();
-            let pos = win.position();
-            self.settings.window = Some(WindowState {
-                x: pos.x,
-                y: pos.y,
-                width: size.width,
-                height: size.height,
-                maximized: win.is_maximized(),
+            // Closed while a clip is in fullscreen: keep the size from before it.
+            self.settings.window = Some(match self.clip_fullscreen {
+                Some((before, _)) => before,
+                None => window_state(w.window()),
             });
             self.settings.layout = PanelLayout {
                 scenes_width: w.get_scenes_width(),
@@ -9702,7 +9701,11 @@ impl App {
         if !w.get_clips_open() {
             // Left the Clips view (however it closed): stop playback and free the file.
             self.clips_ui.stop_playback();
+            self.set_clip_fullscreen(false);
             return;
+        }
+        if self.clips_ui.selected.is_none() {
+            self.set_clip_fullscreen(false);
         }
         let duration = self.selected_clip_duration();
         if self.clips_ui.tick_player(&self.gpu, duration) {
@@ -9728,6 +9731,24 @@ impl App {
         if changed {
             self.refresh_clips();
         }
+    }
+
+    /// Shows the selected clip over the whole screen, or puts the window back as it was.
+    fn set_clip_fullscreen(&mut self, on: bool) {
+        if on == self.clip_fullscreen.is_some() || (on && self.clips_ui.selected.is_none()) {
+            return;
+        }
+        let Some(w) = self.window() else { return };
+        let was_fullscreen = match self.clip_fullscreen.take() {
+            Some((_, was)) => was,
+            None => {
+                let was = w.window().is_fullscreen();
+                self.clip_fullscreen = Some((window_state(w.window()), was));
+                was
+            }
+        };
+        w.window().set_fullscreen(on || was_fullscreen);
+        w.set_clip_fullscreen(on);
     }
 
     /// The selected clip's or recording's length in seconds (0 when none).
@@ -10002,6 +10023,8 @@ impl App {
             return;
         }
         match field {
+            // value: 1 fills the screen, 0 goes back.
+            "fullscreen" => self.set_clip_fullscreen(value > 0.5),
             "close" => {
                 self.clips_ui.cancel_trim();
                 self.clips_ui.stop_playback();
@@ -18016,6 +18039,18 @@ fn inspector_folds(folded: &[String]) -> InspectorFolds {
         }
     }
     folds
+}
+
+/// Where the window is and how large, to save.
+fn window_state(window: &slint::Window) -> WindowState {
+    let (size, pos) = (window.size(), window.position());
+    WindowState {
+        x: pos.x,
+        y: pos.y,
+        width: size.width,
+        height: size.height,
+        maximized: window.is_maximized(),
+    }
 }
 
 /// The names of the folded panels, to save.
