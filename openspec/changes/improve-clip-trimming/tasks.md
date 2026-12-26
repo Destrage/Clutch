@@ -9,4 +9,4 @@
 ## 3. Check
 - [x] 3.1 `openspec validate improve-clip-trimming --strict`, clippy and the app's tests
 - [x] 3.2 Off-screen check at 1920, 1440 and 980 px wide
-- [ ] 3.3 In the app: trim a clip with the keys and save it
+- [x] 3.3 In the app: trim a clip with the keys and save it
