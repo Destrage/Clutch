@@ -284,6 +284,8 @@ pub struct App {
     chat_count: Option<u64>,
     /// Plays stream event sounds on the monitoring device (started on first use).
     event_sounds: Option<estream_media::sounds::SoundPlayer>,
+    /// When a sound about a problem while live is due.
+    live_sounds: crate::live_sounds::LiveSounds,
     /// Event sound files found missing (reported once each).
     missing_sounds: std::collections::HashSet<PathBuf>,
     /// Serves the overlay pages (Alerts, Chat overlay) to browser sources on this PC.
@@ -1486,6 +1488,7 @@ impl App {
             chat_seen: 0,
             chat_count: None,
             event_sounds: None,
+            live_sounds: Default::default(),
             missing_sounds: Default::default(),
             overlay: None,
             alert_tests: HashMap::new(),
@@ -2331,6 +2334,75 @@ impl App {
             crate::livechat::chime();
             return;
         };
+        self.play_on_monitor(&path, self.settings.event_sound_volume);
+    }
+
+    /// Plays a sound about a problem while live, whether or not it is switched on.
+    fn play_live_sound(&mut self, sound: crate::live_sounds::LiveSound) {
+        if let Some(path) = sound.path() {
+            self.play_on_monitor(&path, self.settings.live_sounds.volume);
+        }
+    }
+
+    /// Plays the sounds due for the stream's connections and the microphones.
+    fn check_live_sounds(&mut self) {
+        use estream_media::StreamState;
+        let now = Instant::now();
+        let destinations: Vec<_> = self.stream.as_ref().map_or_else(Vec::new, |s| {
+            s.destinations()
+                .iter()
+                .enumerate()
+                .map(|(k, d)| (k, d.state(), d.error().is_some()))
+                .collect()
+        });
+        let live = destinations
+            .iter()
+            .any(|(_, s, _)| matches!(s, StreamState::Live | StreamState::Reconnecting));
+        let muted = live
+            && self.engine.as_ref().is_some_and(|engine| {
+                let snapshot = engine.snapshot();
+                let muted: Vec<bool> = self
+                    .mics
+                    .iter()
+                    .filter_map(|id| snapshot.source(*id))
+                    .map(|s| s.audio.muted)
+                    .collect();
+                crate::deck_status::mic_state(&muted) == 2
+            });
+        let due = [
+            self.live_sounds.connections(now, &destinations),
+            self.live_sounds.microphones(now, muted),
+        ];
+        for sound in due.into_iter().flatten() {
+            if self.settings.live_sounds.on(sound) {
+                tracing::info!(?sound, "live sound");
+                self.play_live_sound(sound);
+            }
+        }
+    }
+
+    /// Whether Desktop Audio is on and would capture what Clutch plays to the speakers. On the
+    /// default device Windows leaves Clutch out, unless it is leaving out a game or app instead.
+    fn desktop_audio_hears_clutch(&self) -> bool {
+        let leaves_out = cfg!(windows) && !desktop_audio_busy_leaving_out();
+        self.engine.as_ref().is_some_and(|e| {
+            let snapshot = e.snapshot();
+            snapshot
+                .sources
+                .iter()
+                .filter(|s| s.kind == "audio_output" && !s.audio.muted)
+                .any(|s| {
+                    let device = s.settings.get("device").and_then(|d| d.as_str());
+                    match device.filter(|d| !d.is_empty()) {
+                        Some(device) => device == snapshot.audio.monitor_device,
+                        None => !leaves_out,
+                    }
+                })
+        })
+    }
+
+    /// Plays a sound file on the monitoring device.
+    fn play_on_monitor(&mut self, path: &std::path::Path, volume: f32) {
         let device = self.monitor_device();
         if self
             .event_sounds
@@ -2340,7 +2412,7 @@ impl App {
             self.event_sounds = Some(estream_media::sounds::SoundPlayer::start(&device));
         }
         if let Some(player) = &self.event_sounds {
-            player.play(&path, self.settings.event_sound_volume);
+            player.play(path, volume);
         }
     }
 
@@ -10587,6 +10659,7 @@ impl App {
         for f in failures {
             self.toast(f, true);
         }
+        self.check_live_sounds();
         // Everything ended (stopped or failed): the stream is over.
         if self.stream.as_ref().is_some_and(|s| !s.is_active()) {
             if let (Some(engine), Some(stream)) = (&self.engine, self.stream.take()) {
@@ -10956,6 +11029,19 @@ impl App {
                     .collect::<Vec<_>>(),
             ),
             event_sound_volume: self.settings.event_sound_volume,
+            live_sounds: keep(
+                &self.form_models.live_sounds,
+                crate::live_sounds::LiveSound::ALL
+                    .iter()
+                    .map(|s| crate::ui::LiveSoundRow {
+                        label: s.label().into(),
+                        hint: s.hint().into(),
+                        on: self.settings.live_sounds.on(*s),
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+            live_sound_volume: self.settings.live_sounds.volume,
+            live_sounds_captured: self.desktop_audio_hears_clutch(),
             remote_enabled: self.settings.remote.enabled,
             remote_port: self.settings.remote.port as f32,
             remote_auth: self.settings.remote.auth,
@@ -12330,6 +12416,19 @@ impl App {
                     }
                 }
             }
+            // value: the sound's row, plus 100 to switch it on.
+            "live-sound" | "live-sound-play" => {
+                let row = value.round().max(0.0) as usize;
+                let Some(&sound) = crate::live_sounds::LiveSound::ALL.get(row % 100) else {
+                    return;
+                };
+                if field == "live-sound-play" {
+                    self.play_live_sound(sound);
+                } else {
+                    self.settings.live_sounds.set(sound, row >= 100);
+                }
+            }
+            "live-sound-volume" => self.settings.live_sounds.volume = value.clamp(0.0, 1.0),
             "event-sound-volume" => self.settings.event_sound_volume = value.clamp(0.0, 1.0),
             "remote-enable" => {
                 self.settings.remote.enabled = value > 0.5;
@@ -17991,6 +18090,7 @@ struct FormModels {
     rec_canvas_names: Rc<VecModel<SharedString>>,
     share_webhooks: Rc<VecModel<crate::ui::ShareWebhookRow>>,
     event_sounds: Rc<VecModel<crate::ui::EventSoundRow>>,
+    live_sounds: Rc<VecModel<crate::ui::LiveSoundRow>>,
     clip_integrations: Rc<VecModel<crate::ui::ClipIntegrationRow>>,
     clip_rule_games: Rc<VecModel<SharedString>>,
     clip_rules: Rc<VecModel<crate::ui::ClipRuleRow>>,
