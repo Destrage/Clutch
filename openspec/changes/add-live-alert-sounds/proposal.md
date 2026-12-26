@@ -14,8 +14,8 @@ fullscreen, a streamer can lose the stream, or talk with the microphone muted, w
 - **Several at once.** Destinations that drop together make one sound, and a connection that keeps
   dropping makes at most one "lost" sound every 30 seconds.
 - **Who hears it.** The sounds play on the monitoring device and are never added to the stream or
-  recordings. A Desktop Audio source that captures that same device would still pick them up, as it
-  does with event sounds today; the settings say so when that is the case.
+  recordings. Desktop Audio normally leaves out what Clutch plays, but not while it is leaving out a
+  game's sound instead, or when it captures a chosen device. The settings say so when that applies.
 
 ## Impact
 - Affected specs: `streaming`
