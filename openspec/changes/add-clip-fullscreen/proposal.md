@@ -14,7 +14,13 @@ last tracks run past the window's edge and can't be read or clicked.
   don't fit, and the details pane scrolls when it is taller than the window.
 - **Tracks and volume from the start.** Selecting a clip shows its audio tracks and the volume
   right away. Until now they appeared only once the clip was played.
+- **Deleted files can come back.** Deleting clips, recordings and montages, and trimming with
+  Replace, moves the file to the Recycle Bin (the system's trash) instead of erasing it.
+- **Titles stay with their clip.** A title being typed is saved to the clip it was typed for when
+  the field is left, and clicking a clip gives the keyboard back to the player.
+- **Seek bar in small windows.** It gets its own row when the pane is too narrow for one.
 
 ## Impact
 - Affected specs: `clips`
-- Affected code: `apps/estream/ui/clips.slint`, `ui/app.slint`, `src/app.rs`, `src/clips.rs`
+- Affected code: `apps/estream/ui/clips.slint`, `ui/app.slint`, `src/app.rs`, `src/clips.rs`, `src/montage.rs`, `src/shell.rs`,
+  `crates/estream-clips/src/library.rs`

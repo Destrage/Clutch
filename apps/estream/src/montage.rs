@@ -848,12 +848,18 @@ impl MontageUi {
             }
             "delete" => {
                 if let Some((path, name, _)) = self.montages.get(i).cloned() {
-                    let _ = std::fs::remove_file(&path);
+                    let trashed = crate::shell::trash(&path);
                     self.refresh_home(ctx);
-                    return vec![Effect::Toast(
-                        format!("Deleted “{name}” (its clips are untouched)"),
-                        false,
-                    )];
+                    return vec![match trashed {
+                        Ok(kept) => Effect::Toast(
+                            format!(
+                                "Deleted “{name}”{}. Its clips are untouched.",
+                                crate::shell::in_trash(kept)
+                            ),
+                            false,
+                        ),
+                        Err(e) => Effect::Toast(format!("Couldn't delete “{name}”: {e}"), true),
+                    }];
                 }
             }
             "open-folder" => {

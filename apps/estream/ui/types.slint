@@ -997,8 +997,9 @@ export struct ClipsForm {
     /// The selected entry's tags, and tags in use it doesn't have.
     clip-tags: [string],
     tag-suggestions: [string],
-    /// The selected clip.
+    /// The selected clip: its title, and what tells it from the others.
     title: string,
+    key: string,
     subtitle: string,
     /// Events inside the clip, e.g. "Kill 0:10 · Double kill 0:14".
     events: string,

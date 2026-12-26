@@ -172,11 +172,46 @@ component ClipListRow inherits Rectangle {
     }
 }
 
+// The player's position, with event ticks to jump to.
+component SeekBar inherits Rectangle {
+    in property <ClipsForm> form;
+    in property <ClipPlayerState> player;
+    callback action(string, int, float);
+    horizontal-stretch: 1;
+    min-height: 20px;
+    Slider {
+        y: (parent.height - self.height) / 2;
+        width: parent.width;
+        label: "Playback position";
+        value: root.player.position;
+        minimum: 0;
+        maximum: max(root.form.duration, 0.1);
+        changed(v) => { root.action("seek", root.form.selected, v); }
+        committed => { root.action("seek-done", root.form.selected, 0); }
+    }
+    for t[i] in root.form.ticks: Rectangle {
+        x: (parent.width - 14px) * clamp(t.at / max(root.form.duration, 0.1), 0, 1) + 7px - 3px;
+        y: 0;
+        width: 6px;
+        height: 7px;
+        border-radius: 2px;
+        background: #ffd54a;
+        accessible-role: button;
+        accessible-label: t.label;
+        TouchArea {
+            mouse-cursor: MouseCursor.pointer;
+            clicked => { root.action("seek-event", i, 0); }
+        }
+    }
+}
+
 // The player's controls: play/pause, seek bar with event ticks, time, volume, fullscreen.
-component PlayerControls inherits HorizontalLayout {
+component PlayerControls inherits VerticalLayout {
     in property <ClipsForm> form;
     in property <ClipPlayerState> player;
     in property <bool> fullscreen;
+    /// Too little room for one row: the seek bar gets its own.
+    in property <bool> narrow;
     callback action(string, int, float);
     callback toggle-fullscreen();
     /// "1:05" for 65 seconds.
@@ -186,67 +221,47 @@ component PlayerControls inherits HorizontalLayout {
         let rest = s - m * 60;
         return m + ":" + (rest < 10 ? "0" : "") + rest;
     }
-    spacing: 8px;
-    IconButton {
-        icon: root.player.playing ? Icons.pause : Icons.play;
-        tooltip: root.player.playing ? "Pause (Space)" : "Play (Space)";
-        clicked => { root.action("play-toggle", root.form.selected, 0); }
-    }
-    Rectangle {
-        horizontal-stretch: 1;
-        Slider {
-            y: (parent.height - self.height) / 2;
-            width: parent.width;
-            label: "Playback position";
-            value: root.player.position;
-            minimum: 0;
-            maximum: max(root.form.duration, 0.1);
-            changed(v) => { root.action("seek", root.form.selected, v); }
-            committed => { root.action("seek-done", root.form.selected, 0); }
+    spacing: 4px;
+    if root.narrow: SeekBar { form: root.form; player: root.player; action(f, i, v) => { root.action(f, i, v); } }
+    HorizontalLayout {
+        spacing: 8px;
+        vertical-stretch: 1;
+        IconButton {
+            icon: root.player.playing ? Icons.pause : Icons.play;
+            tooltip: root.player.playing ? "Pause (Space)" : "Play (Space)";
+            clicked => { root.action("play-toggle", root.form.selected, 0); }
         }
-        for t[i] in root.form.ticks: Rectangle {
-            x: (parent.width - 14px) * clamp(t.at / max(root.form.duration, 0.1), 0, 1) + 7px - 3px;
-            y: 0;
-            width: 6px;
-            height: 7px;
-            border-radius: 2px;
-            background: #ffd54a;
-            accessible-role: button;
-            accessible-label: t.label;
-            TouchArea {
-                mouse-cursor: MouseCursor.pointer;
-                clicked => { root.action("seek-event", i, 0); }
+        if !root.narrow: SeekBar { form: root.form; player: root.player; action(f, i, v) => { root.action(f, i, v); } }
+        if root.narrow: Rectangle { horizontal-stretch: 1; }
+        Text {
+            text: root.clock(root.player.position) + " / " + root.clock(root.form.duration);
+            color: Theme.text-muted;
+            font-size: Theme.font-xs;
+            vertical-alignment: center;
+        }
+        IconButton {
+            icon: root.player.muted || root.player.volume <= 0 ? Icons.volume-x : Icons.volume;
+            toggled: root.player.muted;
+            tooltip: root.player.muted ? "Unmute (M)" : "Mute (M)";
+            clicked => { root.action("mute", root.form.selected, 0); }
+        }
+        VerticalLayout {
+            alignment: center;
+            Slider {
+                width: 70px;
+                label: "Volume";
+                value: root.player.volume;
+                changed(v) => { root.action("volume", root.form.selected, v); }
             }
         }
-    }
-    Text {
-        text: root.clock(root.player.position) + " / " + root.clock(root.form.duration);
-        color: Theme.text-muted;
-        font-size: Theme.font-xs;
-        vertical-alignment: center;
-    }
-    IconButton {
-        icon: root.player.muted || root.player.volume <= 0 ? Icons.volume-x : Icons.volume;
-        toggled: root.player.muted;
-        tooltip: root.player.muted ? "Unmute (M)" : "Mute (M)";
-        clicked => { root.action("mute", root.form.selected, 0); }
-    }
-    VerticalLayout {
-        alignment: center;
-        Slider {
-            width: 70px;
-            label: "Volume";
-            value: root.player.volume;
-            changed(v) => { root.action("volume", root.form.selected, v); }
-        }
-    }
-    IconButton {
-        icon: root.fullscreen ? Icons.minimize : Icons.maximize;
-        tooltip: root.fullscreen ? "Leave fullscreen (Esc)" : "Fullscreen (F)";
-        clicked => {
-            // The button goes away with the view, so it can't clear its own tooltip.
-            Hint.text = "";
-            root.toggle-fullscreen();
+        IconButton {
+            icon: root.fullscreen ? Icons.minimize : Icons.maximize;
+            tooltip: root.fullscreen ? "Leave fullscreen (Esc)" : "Fullscreen (F)";
+            clicked => {
+                // The button goes away with the view, so it can't clear its own tooltip.
+                Hint.text = "";
+                root.toggle-fullscreen();
+            }
         }
     }
 }
@@ -533,8 +548,8 @@ export component ClipsDialog inherits Modal {
                     index: i;
                     scrub: root.scrub;
                     selected: i == root.form.selected && !root.multi;
-                    clicked(ctrl, shift) => { root.action("select", i, shift ? 2 : ctrl ? 1 : 0); }
-                    open => { root.action("play", i, 0); }
+                    clicked(ctrl, shift) => { keys.focus(); root.action("select", i, shift ? 2 : ctrl ? 1 : 0); }
+                    open => { keys.focus(); root.action("play", i, 0); }
                     hovered(h) => { root.action("hover", i, h ? 1 : 0); }
                 }
             }
@@ -546,8 +561,8 @@ export component ClipsDialog inherits Modal {
                     for c[i] in root.form.items: ClipListRow {
                         entry: c;
                         selected: i == root.form.selected && !root.multi;
-                        clicked(ctrl, shift) => { root.action("select", i, shift ? 2 : ctrl ? 1 : 0); }
-                        open => { root.action("play", i, 0); }
+                        clicked(ctrl, shift) => { keys.focus(); root.action("select", i, shift ? 2 : ctrl ? 1 : 0); }
+                        open => { keys.focus(); root.action("play", i, 0); }
                     }
                 }
             }
@@ -613,7 +628,7 @@ export component ClipsDialog inherits Modal {
                 spacing: 6px;
                 alignment: start;
                 Button {
-                    text: root.confirm-delete && root.armed-for == -2 ? "Delete " + root.form.picked-count + " for good?" : "Delete " + root.form.picked-count;
+                    text: root.confirm-delete && root.armed-for == -2 ? "Press again to delete " + root.form.picked-count : "Delete " + root.form.picked-count;
                     has-icon: true;
                     icon: Icons.trash;
                     kind: "danger";
@@ -678,6 +693,7 @@ export component ClipsDialog inherits Modal {
                     }
                 }
                 PlayerControls {
+                    narrow: root.detail-width < 340px;
                     form: root.form;
                     player: root.player;
                     action(f, i, v) => { root.action(f, i, v); }
@@ -712,7 +728,15 @@ export component ClipsDialog inherits Modal {
                     spacing: 8px;
                     TextField {
                         label: root.form.recordings ? "Recording title" : "Clip title";
+                        // Typing takes the text away from the form: put it back for another clip,
+                        // and once a new title is saved.
+                        property <string> key: root.form.key;
+                        property <string> saved: root.form.title;
+                        changed key => { self.text = root.form.title; }
+                        changed saved => { if (!self.has-focus) { self.text = root.form.title; } }
+                        changed has-focus => { if (!self.has-focus) { root.text("title-save", ""); } }
                         text: root.form.title;
+                        edited(t) => { root.text("title-draft", t); }
                         accepted(t) => { root.text("title", t); }
                     }
                     IconButton {
@@ -783,7 +807,7 @@ export component ClipsDialog inherits Modal {
                     Button { text: "Show in folder"; has-icon: true; icon: Icons.folder; kind: "ghost"; clicked => { root.action("reveal", root.form.selected, 0); } }
                     Button { text: "Copy"; has-icon: true; icon: Icons.copy; kind: "ghost"; tooltip: "Copy the file, to paste into Discord or a folder"; clicked => { root.action("copy", root.form.selected, 0); } }
                     Button {
-                        text: root.confirm-delete && root.armed-for == root.form.selected ? "Delete for good?" : "Delete";
+                        text: root.confirm-delete && root.armed-for == root.form.selected ? "Press again to delete" : "Delete";
                         has-icon: true;
                         icon: Icons.trash;
                         kind: "danger";

@@ -29,3 +29,28 @@ don't fit the pane, and the details SHALL scroll when they are taller than the w
 #### Scenario: Before playing
 - **WHEN** the user selects a clip that has not been played yet
 - **THEN** its audio tracks and the current volume are shown
+
+#### Scenario: Smallest window
+- **WHEN** Clutch is at its smallest width and a clip is selected
+- **THEN** the seek bar can still be dragged from the start to the end of the clip
+
+### Requirement: Deleted Files Go to the Trash
+Deleting clips, recordings or montages, and replacing one with its trimmed version, SHALL move the
+file to the system's trash when the drive has one with room for it, and the message SHALL only say
+it is there when it is. Clips removed automatically to stay under the size limit are not kept.
+
+#### Scenario: Restore a deleted clip
+- **WHEN** the user deletes a clip and restores its files from the Recycle Bin
+- **THEN** the clip is back in the library with its title and tags
+
+#### Scenario: Replace with a trim
+- **WHEN** the user trims a clip with Replace
+- **THEN** the original is in the Recycle Bin and the trimmed clip has its place
+
+### Requirement: Clip Title Editing
+A title being typed SHALL be saved to the clip it was typed for when the user presses Enter, leaves
+the field, selects another clip or leaves the Clips view.
+
+#### Scenario: Another clip is selected while typing
+- **WHEN** the user types a new title for one clip and clicks another without pressing Enter
+- **THEN** the first clip has the new title, the second keeps its own, and Space plays the second
