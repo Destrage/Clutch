@@ -260,6 +260,9 @@ pub struct App {
     clip_ask: Option<(String, String)>,
     /// The Clips view.
     clips_ui: crate::clips::ClipsUi,
+    /// A clip is in fullscreen: the window as it was before, and whether it was already
+    /// fullscreen.
+    clip_fullscreen: Option<(WindowState, bool)>,
     /// The chat tabs and their pages.
     chat: crate::chat::ChatUi,
     /// The destinations the chat tabs were made from (rebuilt when they change).
@@ -1471,6 +1474,7 @@ impl App {
             finished_recordings: Vec::new(),
             clip_ask: None,
             clips_ui: crate::clips::ClipsUi::default(),
+            clip_fullscreen: None,
             chat: crate::chat::ChatUi::default(),
             chat_sources: Vec::new(),
             chat_has_frame: false,
@@ -4302,6 +4306,7 @@ impl App {
             return;
         }
         self.shut_down = true;
+        self.save_clip_title();
         // Remote clients hear about it first (ExitStarted), then their sessions close.
         if let Some(api) = self.api.take() {
             api.shutdown();
@@ -4323,15 +4328,10 @@ impl App {
             }
         }
         if let Some(w) = self.window() {
-            let win = w.window();
-            let size = win.size();
-            let pos = win.position();
-            self.settings.window = Some(WindowState {
-                x: pos.x,
-                y: pos.y,
-                width: size.width,
-                height: size.height,
-                maximized: win.is_maximized(),
+            // Closed while a clip is in fullscreen: keep the size from before it.
+            self.settings.window = Some(match self.clip_fullscreen {
+                Some((before, _)) => before,
+                None => window_state(w.window()),
             });
             self.settings.layout = PanelLayout {
                 scenes_width: w.get_scenes_width(),
@@ -9314,24 +9314,82 @@ impl App {
         (name != "Other").then_some(name)
     }
 
-    /// Deletes a clip or recording of the shown library with its sidecar, thumbnail, scrub
-    /// frames and (for a recording) its marker file.
-    fn delete_entry(&mut self, path: &std::path::Path) -> Result<(), String> {
-        // Found before the file goes: the folder name comes from its size and date.
-        let frames = crate::clips::scrub_dir(&self.paths.clip_previews(), path);
-        self.shown_library_mut()
-            .delete(path)
-            .map_err(|e| e.to_string())?;
-        if self.showing_recordings() {
-            let _ = std::fs::remove_file(estream_clips::markers::markers_path(path));
+    /// Moves clips or recordings of the shown library to the trash, with their sidecars,
+    /// thumbnails and (for recordings) marker files, and deletes their scrub frames. Returns
+    /// whether the trash has them, and what couldn't be deleted.
+    fn delete_entries(&mut self, paths: &[PathBuf]) -> (bool, Vec<String>) {
+        use estream_clips::library::{sidecar_path, thumbnail_path};
+        // Found before the files go: the folder name comes from a file's size and date.
+        let cache = self.paths.clip_previews();
+        let frames: Vec<_> = paths
+            .iter()
+            .map(|p| crate::clips::scrub_dir(&cache, p))
+            .collect();
+        let present: Vec<&PathBuf> = paths.iter().filter(|p| p.exists()).collect();
+        let mut failed = Vec::new();
+        let mut kept = match crate::shell::trash_all(&present) {
+            Ok(kept) => kept,
+            // One that can't go (open in another program) may have stopped the rest.
+            Err(_) => {
+                let mut kept = true;
+                for p in present.into_iter().filter(|p| p.exists()) {
+                    match crate::shell::trash(p) {
+                        Ok(k) => kept &= k,
+                        Err(e) => failed.push(format!(
+                            "{}: {e}",
+                            p.file_name().unwrap_or_default().to_string_lossy()
+                        )),
+                    }
+                }
+                kept
+            }
+        };
+        let recordings = self.showing_recordings();
+        let mut companions = Vec::new();
+        for (path, frames) in paths.iter().zip(frames) {
+            if path.exists() {
+                continue;
+            }
+            companions.extend([sidecar_path(path), thumbnail_path(path)]);
+            if recordings {
+                companions.push(estream_clips::markers::markers_path(path));
+            }
+            if let Some(dir) = frames {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+            if self.clips_ui.scrub.as_ref().is_some_and(|(p, _)| p == path) {
+                self.clips_ui.scrub = None;
+            }
+            self.shown_library_mut().forget(path);
         }
-        if let Some(dir) = frames {
-            let _ = std::fs::remove_dir_all(dir);
+        companions.retain(|p| p.exists());
+        match crate::shell::trash_all(&companions) {
+            Ok(k) => kept &= k,
+            Err(e) => tracing::warn!(error = %e, "couldn't delete a clip's details"),
         }
-        if self.clips_ui.scrub.as_ref().is_some_and(|(p, _)| p == path) {
-            self.clips_ui.scrub = None;
+        (kept, failed)
+    }
+
+    /// Saves the title being typed to the clip it was typed for, even if another one is
+    /// selected by now.
+    fn save_clip_title(&mut self) {
+        let Some((path, text)) = self.clips_ui.title_draft.take() else {
+            return;
+        };
+        let title = text.trim().to_owned();
+        let library = if self.recordings.get(&path).is_some() {
+            &mut self.recordings
+        } else if self.clipper.library.get(&path).is_some() {
+            &mut self.clipper.library
+        } else {
+            return; // deleted meanwhile
+        };
+        if let Err(e) = library.update(&path, |m| {
+            m.title = (!title.is_empty()).then_some(title);
+        }) {
+            self.toast(format!("Couldn't rename it: {e}"), true);
         }
-        Ok(())
+        self.refresh_clips();
     }
 
     /// Opens the Montage wizard with `clips` already picked.
@@ -9699,10 +9757,21 @@ impl App {
     /// While the Clips view is open: frame previews, trims, and a rescan every 30 s.
     fn tick_clips_view(&mut self) {
         let Some(w) = self.window() else { return };
+        // Another clip was selected, or the view closed, with a title still being typed.
+        let typed_for = self.clips_ui.title_draft.as_ref().map(|(p, _)| p);
+        if typed_for.is_some()
+            && (!w.get_clips_open() || typed_for != self.clips_ui.selected.as_ref())
+        {
+            self.save_clip_title();
+        }
         if !w.get_clips_open() {
             // Left the Clips view (however it closed): stop playback and free the file.
             self.clips_ui.stop_playback();
+            self.set_clip_fullscreen(false);
             return;
+        }
+        if self.clips_ui.selected.is_none() {
+            self.set_clip_fullscreen(false);
         }
         let duration = self.selected_clip_duration();
         if self.clips_ui.tick_player(&self.gpu, duration) {
@@ -9728,6 +9797,24 @@ impl App {
         if changed {
             self.refresh_clips();
         }
+    }
+
+    /// Shows the selected clip over the whole screen, or puts the window back as it was.
+    fn set_clip_fullscreen(&mut self, on: bool) {
+        if on == self.clip_fullscreen.is_some() || (on && self.clips_ui.selected.is_none()) {
+            return;
+        }
+        let Some(w) = self.window() else { return };
+        let was_fullscreen = match self.clip_fullscreen.take() {
+            Some((_, was)) => was,
+            None => {
+                let was = w.window().is_fullscreen();
+                self.clip_fullscreen = Some((window_state(w.window()), was));
+                was
+            }
+        };
+        w.window().set_fullscreen(on || was_fullscreen);
+        w.set_clip_fullscreen(on);
     }
 
     /// The selected clip's or recording's length in seconds (0 when none).
@@ -9972,6 +10059,10 @@ impl App {
             clip_tags: strings(clip.map(|c| c.meta.tags.clone()).unwrap_or_default()),
             tag_suggestions: strings(suggestions),
             title: clip.map(|c| self.entry_title(c)).unwrap_or_default().into(),
+            key: clip
+                .map(|c| c.path.to_string_lossy().into_owned())
+                .unwrap_or_default()
+                .into(),
             recordings,
             subtitle: subtitle.into(),
             events: events.into(),
@@ -10002,6 +10093,8 @@ impl App {
             return;
         }
         match field {
+            // value: 1 fills the screen, 0 goes back.
+            "fullscreen" => self.set_clip_fullscreen(value > 0.5),
             "close" => {
                 self.clips_ui.cancel_trim();
                 self.clips_ui.stop_playback();
@@ -10057,19 +10150,14 @@ impl App {
                 if picked.iter().any(|p| self.clips_ui.playing_file(p)) {
                     self.clips_ui.stop_playback();
                 }
-                let (mut deleted, mut failed) = (0, Vec::new());
-                for p in &picked {
-                    match self.delete_entry(p) {
-                        Ok(()) => deleted += 1,
-                        Err(e) => failed.push(format!(
-                            "{}: {e}",
-                            p.file_name().unwrap_or_default().to_string_lossy()
-                        )),
-                    }
-                }
+                let (kept, failed) = self.delete_entries(&picked);
+                let deleted = picked.len() - failed.len();
                 self.clips_ui.select(None);
                 if failed.is_empty() {
-                    self.toast(format!("Deleted {deleted} {noun}s"), false);
+                    self.toast(
+                        format!("Deleted {deleted} {noun}s{}", crate::shell::in_trash(kept)),
+                        false,
+                    );
                 } else {
                     self.toast(
                         format!(
@@ -10169,13 +10257,15 @@ impl App {
                     if self.clips_ui.playing_file(&p) {
                         self.clips_ui.stop_playback();
                     }
-                    match self.delete_entry(&p) {
-                        Ok(()) => {
-                            self.clips_ui.select(None);
-                            self.clips_ui.picked.clear();
-                            self.toast(format!("Deleted the {noun}"), false);
-                        }
-                        Err(e) => self.toast(format!("Couldn't delete the {noun}: {e}"), true),
+                    let (kept, failed) = self.delete_entries(&[p]);
+                    if failed.is_empty() {
+                        self.clips_ui.select(None);
+                        self.clips_ui.picked.clear();
+                        let place = crate::shell::in_trash(kept);
+                        self.toast(format!("Deleted the {noun}{place}"), false);
+                    } else {
+                        let why = failed.join("; ");
+                        self.toast(format!("Couldn't delete the {noun}: {why}"), true);
                     }
                 }
             }
@@ -10253,13 +10343,20 @@ impl App {
             "search" => self.clips_ui.search = text.to_owned(),
             "title" => {
                 if let Some(p) = self.clips_ui.selected.clone() {
-                    let title = text.trim().to_owned();
-                    if let Err(e) = self.shown_library_mut().update(&p, |m| {
-                        m.title = (!title.is_empty()).then_some(title);
-                    }) {
-                        self.toast(format!("Couldn't rename it: {e}"), true);
-                    }
+                    self.clips_ui.title_draft = Some((p, text.to_owned()));
+                    self.save_clip_title();
                 }
+                return;
+            }
+            // Typing in the title field; saved when it is left.
+            "title-draft" => {
+                self.clips_ui.title_draft =
+                    self.clips_ui.selected.clone().map(|p| (p, text.to_owned()));
+                return;
+            }
+            "title-save" => {
+                self.save_clip_title();
+                return;
             }
             "tag-add" | "tag-remove" | "pick-tag-add" | "pick-tag-remove" => {
                 let tag = text.trim().to_owned();
@@ -10373,8 +10470,15 @@ impl App {
         }
         self.toast(
             match (done.replaced, from_recording) {
-                (true, true) => "Recording trimmed".into(),
-                (true, false) => "Clip trimmed".into(),
+                (true, recording) => {
+                    let what = if recording { "Recording" } else { "Clip" };
+                    let place = if done.original_kept {
+                        format!(" (the original is in the {})", crate::shell::TRASH)
+                    } else {
+                        String::new()
+                    };
+                    format!("{what} trimmed{place}")
+                }
                 (false, true) => "Saved as a new clip (find it under All clips)".into(),
                 (false, false) => "Trimmed clip saved".into(),
             },
@@ -18016,6 +18120,18 @@ fn inspector_folds(folded: &[String]) -> InspectorFolds {
         }
     }
     folds
+}
+
+/// Where the window is and how large, to save.
+fn window_state(window: &slint::Window) -> WindowState {
+    let (size, pos) = (window.size(), window.position());
+    WindowState {
+        x: pos.x,
+        y: pos.y,
+        width: size.width,
+        height: size.height,
+        maximized: window.is_maximized(),
+    }
 }
 
 /// The names of the folded panels, to save.

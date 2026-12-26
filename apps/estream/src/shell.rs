@@ -100,8 +100,48 @@ pub fn reveal(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Moves a file to the trash, so it can still be restored.
-pub fn trash(path: &Path) -> io::Result<()> {
+/// The end of a "Deleted…" message: where the files are, when the trash has them.
+pub fn in_trash(kept: bool) -> String {
+    if kept {
+        format!(" (in the {TRASH})")
+    } else {
+        String::new()
+    }
+}
+
+/// Moves a file to the trash, so it can still be restored. Returns whether it is there: Windows
+/// deletes a file for good when its drive has no Recycle Bin or the file doesn't fit in it.
+pub fn trash(path: &Path) -> io::Result<bool> {
+    trash_all(std::slice::from_ref(&path))
+}
+
+/// Items in the Recycle Bin of the drive `path` is on.
+#[cfg(windows)]
+fn recycled(path: &Path) -> Option<i64> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::UI::Shell::{SHQUERYRBINFO, SHQueryRecycleBinW};
+    let root: Vec<u16> = path
+        .ancestors()
+        .last()?
+        .as_os_str()
+        .encode_wide()
+        .chain([0])
+        .collect();
+    let mut info = SHQUERYRBINFO {
+        cbSize: size_of::<SHQUERYRBINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `root` is NUL terminated and `info` has its size set; both outlive the call.
+    unsafe { SHQueryRecycleBinW(windows::core::PCWSTR(root.as_ptr()), &mut info) }.ok()?;
+    Some(info.i64NumItems)
+}
+
+/// Like [`trash`], for several files of one drive in one go. After an error some of them may
+/// have been moved.
+pub fn trash_all(paths: &[impl AsRef<Path>]) -> io::Result<bool> {
+    let Some(first) = paths.first() else {
+        return Ok(true);
+    };
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStrExt;
@@ -109,8 +149,20 @@ pub fn trash(path: &Path) -> io::Result<()> {
             FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT,
             SHFILEOPSTRUCTW, SHFileOperationW,
         };
-        // A double-NUL-terminated list of one path.
-        let from: Vec<u16> = path.as_os_str().encode_wide().chain([0, 0]).collect();
+        // NUL-terminated paths, with one more NUL at the end. The shell only takes backslashes.
+        let from: Vec<u16> = paths
+            .iter()
+            .flat_map(|p| p.as_ref().as_os_str().encode_wide().chain([0]))
+            .chain([0])
+            .map(|c| {
+                if c == u16::from(b'/') {
+                    u16::from(b'\\')
+                } else {
+                    c
+                }
+            })
+            .collect();
+        let before = recycled(first.as_ref());
         let mut op = SHFILEOPSTRUCTW {
             wFunc: FO_DELETE,
             pFrom: windows::core::PCWSTR(from.as_ptr()),
@@ -119,13 +171,19 @@ pub fn trash(path: &Path) -> io::Result<()> {
         };
         // SAFETY: `from` outlives the call and is double-NUL terminated.
         match unsafe { SHFileOperationW(&mut op) } {
-            0 => Ok(()),
+            0 if op.fAnyOperationsAborted.as_bool() => Err(io::Error::other("stopped")),
+            0 => Ok(before
+                .zip(recycled(first.as_ref()))
+                .is_some_and(|(before, now)| now >= before + paths.len() as i64)),
             code => Err(io::Error::other(format!("Windows error {code}"))),
         }
     }
     #[cfg(not(windows))]
     {
-        ::trash::delete(path).map_err(io::Error::other)
+        let _ = first;
+        ::trash::delete_all(paths)
+            .map(|()| true)
+            .map_err(io::Error::other)
     }
 }
 

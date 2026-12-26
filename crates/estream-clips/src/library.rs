@@ -295,7 +295,12 @@ impl Library {
         }
     }
 
-    /// Deletes a clip with its sidecar and thumbnail.
+    /// Takes a clip out of the list, its files being gone already.
+    pub fn forget(&mut self, path: &Path) {
+        self.clips.retain(|c| c.path != path);
+    }
+
+    /// Deletes a clip with its sidecar and thumbnail, for good.
     pub fn delete(&mut self, path: &Path) -> Result<(), LibraryError> {
         let i = self
             .clips
@@ -522,6 +527,9 @@ mod tests {
         assert!(!a.exists() && !sidecar_path(&a).exists() && !thumbnail_path(&a).exists());
         assert!(lib.clips().is_empty());
         assert!(matches!(lib.delete(&a), Err(LibraryError::NotFound)));
+        let b = add(&mut lib, "Valorant", 2, Trigger::Auto, 10);
+        lib.forget(&b);
+        assert!(lib.get(&b).is_none() && b.exists(), "only the list changes");
     }
 
     #[test]

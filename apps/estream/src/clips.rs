@@ -946,14 +946,40 @@ struct TrimJob {
     output: PathBuf,
     replace: bool,
     progress: std::sync::Arc<Progress>,
-    done: Receiver<Result<estream_media::trim::Trimmed, String>>,
+    done: Receiver<TrimResult>,
 }
+
+/// Where a trim that replaces `clip` is written first (`.part.`: the library skips it).
+fn replacement_path(clip: &Path) -> PathBuf {
+    let stem = clip.file_stem().unwrap_or_default().to_string_lossy();
+    let ext = clip.extension().unwrap_or_default().to_string_lossy();
+    clip.with_file_name(format!("{stem}.new.part.{ext}"))
+}
+
+/// Puts `new` in place of `clip`, which goes to the trash. Returns whether the trash has it.
+fn swap_in(new: &Path, clip: &Path) -> Result<bool, String> {
+    let kept = match crate::shell::trash(clip) {
+        Ok(kept) => kept,
+        Err(e) => {
+            let _ = std::fs::remove_file(new);
+            return Err(format!("couldn't move the original away: {e}"));
+        }
+    };
+    // A failure here leaves the trimmed file where it was written.
+    std::fs::rename(new, clip).map_err(|e| format!("{e} (the trim is in {})", new.display()))?;
+    Ok(kept)
+}
+
+/// What a trim kept, and whether the replaced original is in the trash.
+type TrimResult = Result<(estream_media::trim::Trimmed, bool), String>;
 
 /// A finished trim: the clip, the file written, whether it replaced the clip, and the result.
 pub struct TrimDone {
     pub source: PathBuf,
     pub output: PathBuf,
     pub replaced: bool,
+    /// The original a trim replaced can be restored from the trash.
+    pub original_kept: bool,
     pub result: Result<estream_media::trim::Trimmed, String>,
 }
 
@@ -1016,6 +1042,8 @@ pub struct ClipsUi {
     pub tag_filter: usize,
     pub search: String,
     pub selected: Option<PathBuf>,
+    /// A title being typed, not saved yet, and the entry it is for.
+    pub title_draft: Option<(PathBuf, String)>,
     /// Entries picked with Ctrl/Shift+click or Ctrl+A, in the order picked. Holds the selected
     /// one too; more than one is a multi-selection.
     pub picked: Vec<PathBuf>,
@@ -1054,8 +1082,9 @@ pub struct ClipsUi {
     /// The audio streams chosen to play mixed (`None`: the full mix).
     audio_choice: Option<Vec<usize>>,
     yuv: Option<std::sync::Arc<estream_gpu::YuvConverter>>,
-    /// The player closed since the UI last heard: the next tick shows it stopped, from the start.
-    player_closed: bool,
+    /// The player closed or another clip was selected since the UI last heard: the next tick
+    /// shows it stopped, with that clip's tracks.
+    player_changed: bool,
 }
 
 /// How often a seek bar drag seeks (each seek restarts decoding).
@@ -1183,6 +1212,7 @@ impl Default for ClipsUi {
             tag_filter: 0,
             search: String::new(),
             selected: None,
+            title_draft: None,
             picked: Vec::new(),
             hovered: None,
             scrub: None,
@@ -1208,7 +1238,7 @@ impl Default for ClipsUi {
             audio_tracks: Vec::new(),
             audio_choice: None,
             yuv: None,
-            player_closed: false,
+            player_changed: false,
         }
     }
 }
@@ -1372,6 +1402,7 @@ impl ClipsUi {
                 .map(|(p, _)| estream_media::player::audio_stream_names(p))
                 .unwrap_or_default();
             self.audio_choice = None;
+            self.player_changed = true;
         }
         self.selected = clip.map(|(p, _)| p.to_path_buf());
         self.trim_in = 0.0;
@@ -1420,7 +1451,7 @@ impl ClipsUi {
 
     /// Closes the player (and its file). Call before deleting or replacing the file.
     pub fn stop_playback(&mut self) {
-        self.player_closed |= self.playback.is_some();
+        self.player_changed |= self.playback.is_some();
         self.playback = None;
     }
 
@@ -1508,7 +1539,7 @@ impl ClipsUi {
             .get_or_insert_with(|| estream_gpu::YuvConverter::new(gpu))
             .clone();
         let Some(p) = &mut self.playback else {
-            return std::mem::take(&mut self.player_closed);
+            return std::mem::take(&mut self.player_changed);
         };
         if p.last_seek.elapsed() >= SCRUB_EVERY
             && let Some(t) = p.pending_seek.take()
@@ -1647,13 +1678,23 @@ impl ClipsUi {
                 } else {
                     estream_media::trim::TrimMode::Lossless
                 };
-                let result = estream_media::trim::trim(&src, &out, from, to, mode, &mut |p| {
+                // Replacing: written next to the original, which then goes to the trash.
+                let to_file = if replace {
+                    replacement_path(&out)
+                } else {
+                    out.clone()
+                };
+                let result = estream_media::trim::trim(&src, &to_file, from, to, mode, &mut |p| {
                     job_progress
                         .permille
                         .store((p.clamp(0.0, 1.0) * 1000.0) as u32, Ordering::Relaxed);
                     !job_progress.cancel.load(Ordering::Acquire)
                 })
-                .map_err(|e| e.to_string());
+                .map_err(|e| e.to_string())
+                .and_then(|kept| {
+                    let trashed = replace && swap_in(&to_file, &out)?;
+                    Ok((kept, trashed))
+                });
                 let _ = tx.send(result);
             });
         match spawned {
@@ -1725,7 +1766,8 @@ impl ClipsUi {
                 source: job.source,
                 output: job.output,
                 replaced: job.replace,
-                result,
+                original_kept: matches!(result, Ok((_, true))),
+                result: result.map(|(kept, _)| kept),
             })
         });
         (changed, done)
@@ -1845,6 +1887,42 @@ mod tests {
         assert!(ui.playing_file(Path::new("missing-a.mp4")));
         ui.select(Some((Path::new("missing-b.mp4"), 30.0)));
         assert!(!ui.player_state().active);
+    }
+
+    #[test]
+    fn selecting_a_clip_updates_the_player_before_it_plays() {
+        let mut ui = ClipsUi::default();
+        assert!(!ui.player_changed);
+        ui.select(Some((Path::new("missing-e.mp4"), 30.0)));
+        assert!(ui.player_changed, "its tracks and the volume are shown");
+        ui.player_changed = false;
+        ui.select(Some((Path::new("missing-e.mp4"), 30.0)));
+        assert!(!ui.player_changed, "the same clip changes nothing");
+    }
+
+    /// Leaves two small files in the Recycle Bin, so it only runs when asked for.
+    #[test]
+    #[ignore = "uses the real trash"]
+    fn a_replaced_original_goes_to_the_trash() {
+        let dir = std::env::temp_dir().join(format!("clutch-trash-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let clip = dir.join("clutch-test-clip.mp4");
+        // A folder typed with forward slashes works too.
+        let clip = PathBuf::from(clip.to_string_lossy().replace("\\", "/"));
+        let new = replacement_path(&clip);
+        assert!(
+            new.to_string_lossy().contains(".part."),
+            "the library skips it"
+        );
+        std::fs::write(&clip, b"original").unwrap();
+        std::fs::write(&new, b"trimmed").unwrap();
+        assert_eq!(swap_in(&new, &clip), Ok(true));
+        assert_eq!(std::fs::read(&clip).unwrap(), b"trimmed");
+        assert!(!new.exists());
+        assert!(crate::shell::trash_all(&[&clip]).unwrap());
+        assert!(!clip.exists());
+        assert!(crate::shell::trash(&clip).is_err(), "nothing there to move");
+        std::fs::remove_dir(&dir).unwrap();
     }
 
     #[test]
