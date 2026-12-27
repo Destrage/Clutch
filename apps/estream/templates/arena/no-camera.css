@@ -7,3 +7,6 @@
 .portrait .ending .main { top: 300px; }
 .portrait .ending .socials { top: 940px; }
 .portrait .live .dock { left: 40px; top: 1100px; width: 1000px; height: 641px; }
+.wide .hold .main, .wide .ending .main, .wide .hold .bars { width: calc(100% - 900px); }
+.wide .hold .dock { top: 280px; width: 560px; height: 640px; }
+.wide .ending .socials { top: 300px; width: 560px; }

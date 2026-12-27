@@ -3363,7 +3363,7 @@ export component TemplateDialog inherits Modal {
                 Text { text: "Canvas"; color: Theme.text-muted; font-size: Theme.font-s; vertical-alignment: center; }
                 Segmented {
                     label: "Canvas";
-                    options: ["Horizontal 16:9", "Vertical 9:16", "Both, switching together"];
+                    options: ["Horizontal 16:9", "Vertical 9:16", "Both, switching together", "Ultrawide 21:9"];
                     current: root.form.layout;
                     selected(i) => { root.act("layout", i); }
                 }

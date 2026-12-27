@@ -183,3 +183,12 @@ body { font-family: "Jost", sans-serif; color: var(--ink); }
   filter: drop-shadow(0 0 10px var(--accent)) drop-shadow(0 0 34px var(--accent)); animation: ghost 6s ease-in-out infinite; }
 @keyframes ghost { 0%, 100% { opacity: 0.2; } 50% { opacity: 0.32; } }
 .portrait .ghost { left: 230px; top: 806px; width: 620px; height: 620px; }
+
+/* ---------- Wide canvases: the sun stays in the middle, the sides get the extra width ---------- */
+.wide .hold .ring, .wide .ending .ring { left: calc(50% - 200px); }
+.wide .info { width: min(1000px, calc(50% - 460px)); }
+.wide .hold .bars { width: min(1000px, calc(50% - 460px)); }
+.wide .hold .panel { left: auto; right: 80px; width: 560px; }
+.wide .ending .socials { left: auto; right: 80px; width: 560px; }
+.wide .live .panel { left: auto; right: 44px; }
+.wide .ghost { left: calc(50% - 500px); }

@@ -6,3 +6,6 @@
 .portrait .ending .main { top: 330px; }
 .portrait .ending .socials { top: 1000px; }
 .portrait .live .chatbox { left: 40px; top: 1100px; width: 1000px; height: 641px; }
+.wide .hold .main, .wide .ending .main { width: calc(100% - 794px); }
+.wide .hold .chatbox { top: 212px; width: 488px; height: 748px; }
+.wide .ending .socials { top: 212px; width: 488px; }

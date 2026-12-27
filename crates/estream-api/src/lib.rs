@@ -18,7 +18,7 @@ pub use mcp::Mcp;
 pub use server::{RequestError, Server, ServerError};
 pub use studio::{
     HealthAlert, MediaAction, MediaState, MediaStatus, Output, OutputStatus, Studio, TemplateInfo,
-    TemplateTarget,
+    TemplateLayout, TemplateTarget,
 };
 
 use protocol::intent;

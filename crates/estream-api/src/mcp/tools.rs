@@ -381,7 +381,7 @@ const TOOLS: &[Tool] = &[
         name: "list_templates",
         title: "List templates",
         description: "Lists the built-in stream templates: complete looks with Starting Soon, \
-            Live, Be Right Back and Ending scenes, horizontal and vertical. Each lists the \
+            Live, Be Right Back and Ending scenes, horizontal, vertical and ultrawide. Each lists the \
             variables its pages show (channel, topic, game, accent color, logo…), which \
             apply_template can fill in.",
         params: none,
@@ -403,7 +403,7 @@ const TOOLS: &[Tool] = &[
                     "template": { "type": "string", "description": "Name, e.g. Frost, Neon, Arena or Clean." },
                     "canvases": { "type": "array", "items": { "type": "string" }, "description": "Canvases of the open setup to add it to (all when left out)." },
                     "new_setup": { "type": "string", "description": "Make a new setup with this name instead (it is opened)." },
-                    "layout": { "type": "string", "enum": ["horizontal", "vertical", "both"], "description": "The new setup's canvases (horizontal when left out)." },
+                    "layout": { "type": "string", "enum": ["horizontal", "vertical", "both", "ultrawide"], "description": "The new setup's canvases: 16:9 (when left out), 9:16, one of each, or 21:9." },
                     "values": { "type": "object", "description": "Variable values to set, by name." },
                     "camera": { "type": "boolean", "description": "Place the user's camera (default true). False uses the template's no-camera layout." },
                 }),
@@ -1635,20 +1635,20 @@ pub fn call(studio: &mut dyn Studio, name: &str, args: &Value, allow_outputs: bo
             let target = match opt_str(args, "new_setup") {
                 Some(name) => {
                     let layout = opt_str(args, "layout").unwrap_or("horizontal");
-                    let (horizontal, vertical) = match layout {
-                        "horizontal" => (true, false),
-                        "vertical" => (false, true),
-                        "both" => (true, true),
+                    let layout = match layout {
+                        "horizontal" => crate::TemplateLayout::Horizontal,
+                        "vertical" => crate::TemplateLayout::Vertical,
+                        "both" => crate::TemplateLayout::Both,
+                        "ultrawide" => crate::TemplateLayout::Wide,
                         other => {
                             return Err(format!(
-                                "“{other}” isn't a layout: horizontal, vertical or both"
+                                "“{other}” isn't a layout: horizontal, vertical, both or ultrawide"
                             ));
                         }
                     };
                     crate::TemplateTarget::NewSetup {
                         name: name.to_owned(),
-                        horizontal,
-                        vertical,
+                        layout,
                     }
                 }
                 None => crate::TemplateTarget::Canvases(

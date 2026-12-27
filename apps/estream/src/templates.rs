@@ -1,5 +1,5 @@
 //! Stream templates: finished scene sets (Starting Soon, Live, Be Right Back, Ending) built
-//! into the app, each with a horizontal and a vertical layout. Every word, color and image on
+//! into the app, each with a horizontal, a vertical and a wide layout. Every word, color and image on
 //! a template page comes from a stream variable, bound through the page's `clutch.json`.
 //!
 //! A template is a folder under `apps/estream/templates/<id>/`: `template.json` (name, scenes,
@@ -27,6 +27,8 @@ mod embedded {
 /// The size template layouts are written for, by orientation.
 const HORIZONTAL: Vec2 = Vec2::new(1920.0, 1080.0);
 const VERTICAL: Vec2 = Vec2::new(1080.0, 1920.0);
+/// The wide layout is drawn at 21:9; spots keep their distance to an edge on other wide shapes.
+const WIDE: Vec2 = Vec2::new(2560.0, 1080.0);
 
 /// Writes the built-in templates to `root` unless the same ones are already there.
 pub fn install(root: &Path) -> std::io::Result<()> {
@@ -86,6 +88,101 @@ pub struct SceneSpec {
     pub h_no_camera: Option<Vec<Slot>>,
     #[serde(default)]
     pub v_no_camera: Option<Vec<Slot>>,
+    /// The same for a canvas wider than 2:1.
+    pub w: Vec<Slot>,
+    #[serde(default)]
+    pub w_no_camera: Option<Vec<Slot>>,
+}
+
+/// Which of a scene's layouts a canvas gets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shape {
+    Horizontal,
+    Vertical,
+    Wide,
+}
+
+impl Shape {
+    fn of(width: u32, height: u32) -> Self {
+        if height > width {
+            Self::Vertical
+        } else if crate::presets::is_wide(width, height) {
+            Self::Wide
+        } else {
+            Self::Horizontal
+        }
+    }
+
+    /// The size its rects are in.
+    fn base(self) -> Vec2 {
+        match self {
+            Self::Horizontal => HORIZONTAL,
+            Self::Vertical => VERTICAL,
+            Self::Wide => WIDE,
+        }
+    }
+}
+
+impl SceneSpec {
+    /// The layout for `shape`, and the one it has for no camera.
+    fn layout(&self, shape: Shape) -> (&[Slot], Option<&[Slot]>) {
+        let (all, no_camera) = match shape {
+            Shape::Horizontal => (&self.h, &self.h_no_camera),
+            Shape::Vertical => (&self.v, &self.v_no_camera),
+            Shape::Wide => (&self.w, &self.w_no_camera),
+        };
+        (all, no_camera.as_deref())
+    }
+}
+
+/// How a layout lands on a canvas, the way `template.js` scales the pages: one scale for both
+/// axes, so nothing is stretched. The horizontal and vertical layouts sit in the middle; the
+/// wide one is as wide as the canvas.
+struct Fit {
+    shape: Shape,
+    canvas: Vec2,
+    scale: f32,
+}
+
+impl Fit {
+    fn new(width: u32, height: u32) -> Self {
+        let shape = Shape::of(width, height);
+        let canvas = Vec2::new(width as f32, height as f32);
+        let ratio = canvas / shape.base();
+        let scale = match shape {
+            Shape::Wide => ratio.y,
+            _ => ratio.min_element(),
+        };
+        Self {
+            shape,
+            canvas,
+            scale,
+        }
+    }
+
+    /// Whether `rect` is a layer over the whole canvas.
+    fn covers(&self, rect: [f32; 4]) -> bool {
+        let base = self.shape.base();
+        rect[2] >= base.x && rect[3] >= base.y
+    }
+
+    /// Position and size of `rect` on the canvas.
+    fn place(&self, rect: [f32; 4], anchor: Anchor) -> (Vec2, Vec2) {
+        if self.covers(rect) {
+            return (Vec2::ZERO, self.canvas);
+        }
+        let spare = self.canvas - self.shape.base() * self.scale;
+        let share = match (self.shape, anchor) {
+            (Shape::Wide, Anchor::Left) => 0.0,
+            (Shape::Wide, Anchor::Right) => 1.0,
+            _ => 0.5,
+        };
+        let [x, y, w, h] = rect;
+        (
+            Vec2::new(x, y) * self.scale + spare * Vec2::new(share, 0.5),
+            Vec2::new(w, h) * self.scale,
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -105,14 +202,26 @@ pub struct Slot {
     /// between them.
     #[serde(default)]
     pub page: Option<String>,
-    /// x, y, width, height in the layout's pixels (1920x1080 or 1080x1920).
+    /// x, y, width, height in the layout's pixels (1920x1080, 1080x1920 or 2560x1080).
     pub rect: [f32; 4],
+    /// In a wide layout: the edge (or middle) it keeps its distance to.
+    #[serde(default)]
+    pub anchor: Anchor,
     /// The name of one of the template's masks.
     #[serde(default)]
     pub mask: Option<String>,
     /// The name of one of the template's animations.
     #[serde(default)]
     pub animations: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Anchor {
+    #[default]
+    Left,
+    Center,
+    Right,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
@@ -262,10 +371,7 @@ pub fn plan(
     let c = project
         .canvas(canvas)
         .ok_or("that canvas no longer exists")?;
-    let size = Vec2::new(c.width as f32, c.height as f32);
-    let vertical = size.y > size.x;
-    let base = if vertical { VERTICAL } else { HORIZONTAL };
-    let scale = size / base;
+    let fit = Fit::new(c.width, c.height);
     let mut out = Plan::default();
     // Variables as the plan goes: the setup's, then the ones made here.
     let mut vars: Vec<Variable> = project.variables.clone();
@@ -277,22 +383,16 @@ pub fn plan(
     let chat_aspect = template
         .scenes
         .iter()
-        .flat_map(|s| if vertical { &s.v } else { &s.h })
+        .flat_map(|s| s.layout(fit.shape).0)
         .find(|s| s.slot == SlotKind::Chat)
         .map_or(0.72, |s| s.rect[2] / s.rect[3].max(1.0));
     out.hide_rings = no_camera;
 
     for spec in &template.scenes {
         let mut scene = Scene::new(scene_name(project, canvas, &spec.name), canvas);
-        let own = if vertical {
-            &spec.v_no_camera
-        } else {
-            &spec.h_no_camera
-        };
-        let slots = match own {
-            Some(slots) if no_camera => slots,
-            _ if vertical => &spec.v,
-            _ => &spec.h,
+        let slots = match spec.layout(fit.shape) {
+            (_, Some(own)) if no_camera => own,
+            (all, _) => all,
         };
         let shows_chat = slots.iter().any(|s| s.slot == SlotKind::Chat);
         for slot in slots {
@@ -311,7 +411,7 @@ pub fn plan(
                 x += (w - width) / 2.0;
                 w = width;
             }
-            let bounds = Vec2::new(w, h) * scale;
+            let (position, bounds) = fit.place([x, y, w, h], slot.anchor);
             let source = match kind {
                 SlotKind::Page => {
                     let page = slot.page.as_deref().ok_or("a page slot names no page")?;
@@ -340,9 +440,9 @@ pub fn plan(
             let mut item = SceneItem::source(source);
             // A full-canvas layer (alerts, a page background) has nothing to place, and
             // unlocked it would catch every click meant for the items below it.
-            item.locked = w >= base.x && h >= base.y;
+            item.locked = fit.covers(slot.rect);
             item.transform = ItemTransform {
-                position: Vec2::new(x, y) * scale,
+                position,
                 bounds_mode: match kind {
                     SlotKind::Page => BoundsMode::Stretch,
                     SlotKind::Camera => BoundsMode::Fill,
@@ -367,7 +467,7 @@ pub fn plan(
                         }
                     }
                 }
-                item.mask = Some(scale_mask(&mask, scale));
+                item.mask = Some(scale_mask(&mask, fit.scale));
             }
             if let Some(name) = &slot.animations {
                 item.animations = *template
@@ -395,8 +495,7 @@ pub fn plan(
 }
 
 /// `mask` with its lengths (corner radii, feather, effects) scaled with the layout.
-fn scale_mask(mask: &ItemMask, scale: Vec2) -> ItemMask {
-    let k = scale.min_element();
+fn scale_mask(mask: &ItemMask, k: f32) -> ItemMask {
     let mut m = mask.clone();
     for s in &mut m.shapes {
         s.feather *= k;
@@ -798,7 +897,7 @@ mod tests {
             assert_eq!(t.scenes.len(), 4, "{}", t.id);
             assert!(t.transition.moves.is_some(), "{} moves items", t.id);
             for s in &t.scenes {
-                for slot in s.h.iter().chain(&s.v) {
+                for slot in s.h.iter().chain(&s.v).chain(&s.w) {
                     if let Some(page) = &slot.page {
                         manifest(&t.id, page).unwrap_or_else(|e| panic!("{}: {e}", t.id));
                         assert!(
@@ -914,8 +1013,8 @@ mod tests {
 
     #[test]
     fn without_the_camera_the_no_camera_layout_is_used() {
-        for (w, h) in [(1920, 1080), (1080, 1920)] {
-            let vertical = h > w;
+        for (w, h) in [(1920, 1080), (1080, 1920), (2560, 1080)] {
+            let shape = Shape::of(w, h);
             let mut p = project(w, h);
             let cam = SourceDef::new("Webcam", "camera", serde_json::json!({}));
             let cam_id = cam.id;
@@ -936,12 +1035,7 @@ mod tests {
                         t.id,
                         spec.name
                     );
-                    let own = if vertical {
-                        &spec.v_no_camera
-                    } else {
-                        &spec.h_no_camera
-                    };
-                    if let Some(slots) = own {
+                    if let Some(slots) = spec.layout(shape).1 {
                         assert!(slots.iter().all(|s| s.slot != SlotKind::Camera));
                         // Each placed item sits where the no-camera layout puts its slot.
                         let placed: Vec<_> = scene
@@ -974,6 +1068,73 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn nothing_is_stretched_on_wide_and_odd_canvases() {
+        let sizes = [
+            (2560, 1080),
+            (3440, 1440),
+            (3840, 1600),
+            (3840, 1080),
+            (2200, 1080),
+            (1440, 1080),
+            (1080, 1080),
+        ];
+        for (w, h) in sizes {
+            let mut p = project(w, h);
+            let cam = SourceDef::new("Webcam", "camera", serde_json::json!({}));
+            let cam_id = cam.id;
+            p.sources.push(cam);
+            let canvas = p.canvases[0].id;
+            let fit = Fit::new(w, h);
+            for t in all() {
+                let plan = plan(&p, canvas, &t, Options::default()).expect("plan");
+                for (spec, scene) in t.scenes.iter().zip(&plan.scenes) {
+                    let slots = spec.layout(fit.shape).0;
+                    let what = format!("{} {} at {w}x{h}", t.id, spec.name);
+                    // Page backgrounds cover the canvas.
+                    assert_eq!(scene.items.iter().filter(|i| i.locked).count(), {
+                        slots.iter().filter(|s| fit.covers(s.rect)).count()
+                    });
+                    for i in &scene.items {
+                        let (at, size) = (i.transform.position, i.transform.bounds);
+                        let end = at + size;
+                        assert!(
+                            at.min_element() >= -1.0
+                                && end.x <= w as f32 + 1.0
+                                && end.y <= h as f32 + 1.0,
+                            "{what}: {at} {size}"
+                        );
+                        if i.locked {
+                            assert_eq!(size, fit.canvas, "{what}");
+                        }
+                        if i.source_id() == Some(cam_id) {
+                            let slot = slots.iter().find(|s| s.slot == SlotKind::Camera);
+                            let rect = slot.expect("a camera slot").rect;
+                            let (is, was) = (size.x / size.y, rect[2] / rect[3]);
+                            assert!((is - was).abs() < 0.01, "{what}: {is} {was}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn wide_spots_keep_to_their_edge() {
+        let fit = Fit::new(3840, 1080);
+        let rect = [2000.0, 200.0, 480.0, 700.0];
+        let x = |a| fit.place(rect, a).0.x;
+        // 1280 more than the layout's 2560.
+        assert_eq!(x(Anchor::Left), 2000.0);
+        assert_eq!(x(Anchor::Center), 2640.0);
+        assert_eq!(x(Anchor::Right), 3280.0);
+        // The picture in the middle of a square canvas, like the page.
+        let square = Fit::new(1080, 1080);
+        let (at, size) = square.place([0.0, 0.0, 960.0, 1080.0], Anchor::Left);
+        assert_eq!((at.x, at.y), (0.0, 236.25));
+        assert_eq!((size.x, size.y), (540.0, 607.5));
     }
 
     #[test]
