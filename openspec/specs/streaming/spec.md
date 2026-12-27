@@ -34,6 +34,12 @@ bitrate, audio and reconnect settings.
 ### Requirement: Network Resilience
 Streaming SHALL NOT block rendering or encoding. When the network cannot keep up, the system
 SHALL drop video from the send queue at keyframe boundaries, keep audio, and count the drops.
+A long distance to the server SHALL NOT limit the bitrate the connection can carry.
+
+#### Scenario: Server far away
+- **WHEN** streaming at 8 Mb/s to an RTMP server with a 230 ms round trip over a connection fast
+  enough for it
+- **THEN** the whole stream arrives and no frames are dropped
 
 #### Scenario: Congestion
 - **WHEN** the queued video exceeds the drop threshold

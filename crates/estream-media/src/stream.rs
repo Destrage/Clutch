@@ -18,6 +18,14 @@ const STOP_GRACE: Duration = Duration::from_millis(1000);
 /// Socket read/write timeout for dead peers (microseconds).
 const RW_TIMEOUT_US: &str = "10000000";
 
+/// The socket's send buffer for a stream of `kbps`: about a second of it. The system's own
+/// 64 KB is all that can be on its way at once, so a server 230 ms away got 2.3 Mb/s at most
+/// however fast the connection. More than a second would hide real congestion from the queue.
+fn send_buffer_bytes(kbps: u32) -> u32 {
+    kbps.saturating_mul(1000 / 8)
+        .clamp(256 * 1024, 8 * 1024 * 1024)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StreamState {
     Connecting,
@@ -335,6 +343,7 @@ impl Connection {
         url: &str,
         protocol: Protocol,
         bearer: &str,
+        kbps: u32,
         specs: &[StreamSpec],
         abort: Arc<Abort>,
     ) -> Result<Self, OpenError> {
@@ -366,6 +375,9 @@ impl Connection {
             if !nofile {
                 let mut opts = Dictionary::new();
                 opts.set("rw_timeout", RW_TIMEOUT_US);
+                if protocol == Protocol::Rtmp {
+                    opts.set("send_buffer_size", &send_buffer_bytes(kbps).to_string());
+                }
                 let mut raw = opts.disown();
                 let r = ffmpeg::ffi::avio_open2(
                     &mut (*ctx).pb,
@@ -590,7 +602,14 @@ fn send_loop(
             since: Mutex::new(None),
         });
         // The plain reason for this try's failure, and whether the server refused the stream.
-        let (reason, refused) = match Connection::open(&url, protocol, &bearer, &specs, abort) {
+        let (reason, refused) = match Connection::open(
+            &url,
+            protocol,
+            &bearer,
+            settings.bitrate_kbps,
+            &specs,
+            abort,
+        ) {
             Ok(mut conn) => {
                 tracing::info!(url = %shown, protocol = protocol.label(), "stream connected");
                 if retries.attempt > 0 {
@@ -702,6 +721,18 @@ mod tests {
             max_retries: max,
             ..StreamSettings::default()
         })
+    }
+
+    #[test]
+    fn the_send_buffer_reaches_far_servers() {
+        // Enough on its way for a 500 ms round trip at any bitrate, and about a second at most
+        // above the smallest size.
+        for kbps in [1_000, 2_000, 6_000, 10_000, 50_000] {
+            let bytes = f64::from(send_buffer_bytes(kbps));
+            let seconds = bytes * 8.0 / (f64::from(kbps) * 1000.0);
+            assert!(seconds >= 0.5, "{kbps}: {seconds}");
+            assert!(seconds <= 1.01 || bytes == 262_144.0, "{kbps}: {seconds}");
+        }
     }
 
     #[test]
