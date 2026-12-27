@@ -9764,11 +9764,12 @@ impl App {
                     }
                 }
                 Ok(meta) => {
-                    // Keep what the user set meanwhile (title, favorite).
+                    // Keep what the user set meanwhile (title, favorite, tags).
                     let meta = match self.recordings.get(&path) {
                         Some(c) => estream_clips::ClipMeta {
                             title: c.meta.title.clone(),
                             favorite: c.meta.favorite,
+                            tags: c.meta.tags.clone(),
                             ..meta
                         },
                         None => meta,
@@ -9962,7 +9963,9 @@ impl App {
     }
 
     fn refresh_clips(&mut self) {
-        use crate::clips::{LibrarySort, filter_index, format_length, format_when, matches_search};
+        use crate::clips::{
+            LibrarySort, filter_index, format_length, format_size, format_when, matches_search,
+        };
         use crate::ui::{ClipRow, ClipsForm};
         use estream_clips::library::Trigger;
         let Some(w) = self.window() else { return };
@@ -10030,13 +10033,6 @@ impl App {
             String::new()
         };
         let picked = self.clips_ui.picked.clone();
-        let size = |b: u64| {
-            if b >= 1_000_000_000 {
-                format!("{:.1} GB", b as f64 / 1e9)
-            } else {
-                format!("{:.0} MB", b as f64 / 1e6)
-            }
-        };
         let rows: Vec<ClipRow> = shown
             .into_iter()
             .map(|(c, title)| {
@@ -10057,7 +10053,7 @@ impl App {
                     favorite: c.meta.favorite,
                     auto: c.meta.trigger == Trigger::Auto,
                     tags: c.meta.tags.join(" · ").into(),
-                    size: size(c.size).into(),
+                    size: format_size(c.size).into(),
                     picked: picked.len() > 1 && picked.contains(&c.path),
                 }
             })
@@ -10083,7 +10079,7 @@ impl App {
                 1 => "1 recording".to_owned(),
                 n => format!("{n} recordings"),
             };
-            format!("{count} · {}", size(lib.total_size(|_| true)))
+            format!("{count} · {}", format_size(lib.total_size(|_| true)))
         } else {
             let count = match lib.clips().len() {
                 1 => "1 clip".to_owned(),
@@ -10091,8 +10087,8 @@ impl App {
             };
             format!(
                 "{count} · {} (automatic {} of {:.0} GB)",
-                size(lib.total_size(|_| true)),
-                size(lib.total_size(|c| c.meta.trigger == Trigger::Auto)),
+                format_size(lib.total_size(|_| true)),
+                format_size(lib.total_size(|c| c.meta.trigger == Trigger::Auto)),
                 self.settings.clips.storage_cap_gb
             )
         };
@@ -10128,7 +10124,7 @@ impl App {
                 if c.meta.duration > 0.0 {
                     parts.push(format_length(c.meta.duration));
                 }
-                parts.push(format!("{:.0} MB", c.size as f64 / 1e6));
+                parts.push(format_size(c.size));
                 if c.meta.trigger == Trigger::Auto {
                     parts.push("auto-clip".into());
                 }

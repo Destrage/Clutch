@@ -1069,8 +1069,51 @@ impl LibrarySort {
                     .then(a.meta.duration.total_cmp(&b.meta.duration))
             }),
             Self::Largest => entries.sort_by_key(|(c, _)| std::cmp::Reverse(c.size)),
-            Self::Title => entries.sort_by_cached_key(|(_, title)| title.to_lowercase()),
+            Self::Title => entries.sort_by_cached_key(|(_, title)| title_key(title)),
         }
+    }
+}
+
+/// Part of a title for sorting. A number is its digit count and digits (no leading zeros), so
+/// it sorts by value however long it is.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum TitlePart {
+    Number(usize, String),
+    Text(String),
+}
+
+/// Sorts titles by letters whatever their case, and by the value of numbers: "Clip 2" comes
+/// before "Clip 10".
+fn title_key(title: &str) -> Vec<TitlePart> {
+    let title = title.to_lowercase();
+    let mut rest = title.as_str();
+    let mut parts = Vec::new();
+    while let Some(first) = rest.chars().next() {
+        let number = first.is_ascii_digit();
+        let end = rest
+            .find(|c: char| c.is_ascii_digit() != number)
+            .unwrap_or(rest.len());
+        let (part, after) = rest.split_at(end);
+        parts.push(if number {
+            let digits = part.trim_start_matches('0');
+            TitlePart::Number(digits.len(), digits.to_owned())
+        } else {
+            TitlePart::Text(part.to_owned())
+        });
+        rest = after;
+    }
+    parts
+}
+
+/// A file's size: "390 KB", "12 MB" or "1.4 GB".
+pub fn format_size(bytes: u64) -> String {
+    let b = bytes as f64;
+    if b >= 1e9 {
+        format!("{:.1} GB", b / 1e9)
+    } else if b >= 1e6 || bytes == 0 {
+        format!("{:.0} MB", b / 1e6)
+    } else {
+        format!("{:.0} KB", (b / 1e3).max(1.0))
     }
 }
 
@@ -2035,6 +2078,24 @@ mod tests {
                 "alpha Beta Gamma new",
             ]
         );
+    }
+
+    #[test]
+    fn titles_sort_by_the_value_of_numbers() {
+        let mut titles = ["Clip 10", "clip 2", "Ace", "Clip 007", "Clip", "2 kills"];
+        titles.sort_by_cached_key(|t| title_key(t));
+        assert_eq!(
+            titles,
+            ["2 kills", "Ace", "Clip", "clip 2", "Clip 007", "Clip 10"]
+        );
+    }
+
+    #[test]
+    fn small_files_show_kilobytes() {
+        assert_eq!(format_size(0), "0 MB");
+        assert_eq!(format_size(389_789), "390 KB");
+        assert_eq!(format_size(12_400_000), "12 MB");
+        assert_eq!(format_size(1_400_000_000), "1.4 GB");
     }
 
     #[test]
