@@ -9341,9 +9341,7 @@ impl App {
             self.montage_ui.close();
             return;
         }
-        if field == "new" {
-            self.clipper.library.refresh();
-        }
+        let picking = self.montage_ui.picking();
         let ctx = montage_ctx(
             &self.gpu,
             &self.settings,
@@ -9352,6 +9350,7 @@ impl App {
         );
         let effects = self.montage_ui.action(&ctx, field, index, value);
         self.montage_effects(effects);
+        self.refresh_picked_library(picking);
         self.refresh_montages();
     }
 
@@ -9367,7 +9366,15 @@ impl App {
         self.refresh_montages();
     }
 
+    /// Looks for clips that came or went on disk when picking them has just started.
+    fn refresh_picked_library(&mut self, was_picking: bool) {
+        if !was_picking && self.montage_ui.picking() {
+            self.clipper.library.refresh();
+        }
+    }
+
     pub fn montage_key(&mut self, text: &str, ctrl: bool, shift: bool) {
+        let picking = self.montage_ui.picking();
         let ctx = montage_ctx(
             &self.gpu,
             &self.settings,
@@ -9376,6 +9383,7 @@ impl App {
         );
         let effects = self.montage_ui.key(&ctx, text, ctrl, shift);
         self.montage_effects(effects);
+        self.refresh_picked_library(picking);
         self.refresh_montages();
     }
 

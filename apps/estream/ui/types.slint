@@ -777,6 +777,8 @@ export struct PickRow {
     thumb: image,
     has-thumb: bool,
     picked: bool,
+    /// The montage being added to has it already.
+    used: bool,
 }
 
 /// A recording that can be scanned for highlights.
@@ -871,6 +873,11 @@ export struct MontageForm {
     slow-motion: bool,
     title-text: string,
     busy: string,
+    /// Picking clips for the montage in the editor (`name`), not for a new one.
+    adding: bool,
+    /// The clip they go after ("" = none selected: the end), unless at the end is chosen.
+    add-after: string,
+    add-at-end: bool,
     // Editor
     name: string,
     /// The montage's intro and outro (file names, "" = none).

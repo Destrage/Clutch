@@ -17,7 +17,8 @@ marked and SHALL still be addable. Leaving without adding SHALL NOT change the m
 ### Requirement: Place of Added Clips
 Added clips SHALL go after the selected clip or, when none is selected or the user chooses so, at the
 end. They SHALL stay between the intro and the outro, in the order they were recorded, each whole and
-joined with cuts.
+joined with cuts. With the intro selected they SHALL go right after
+it; with the outro selected they SHALL go at the end, before it.
 
 #### Scenario: At the end of a montage with an outro
 - **WHEN** no clip is selected and the user adds three clips to a montage with an outro
@@ -26,6 +27,10 @@ joined with cuts.
 #### Scenario: After the selected clip
 - **WHEN** the second of four clips is selected and the user adds one clip
 - **THEN** the new clip is third, selected, with the playhead at its start
+
+#### Scenario: With the intro selected
+- **WHEN** the intro is selected and the user adds one clip
+- **THEN** the clip plays right after the intro, before every other clip
 
 ### Requirement: Undoing Added Clips
 Adding several clips at once SHALL be one undo step.
