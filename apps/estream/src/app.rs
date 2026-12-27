@@ -9243,14 +9243,12 @@ impl App {
 
     /// Opens Montages (`wizard`: straight into a new montage).
     fn open_montages(&mut self, wizard: bool) {
-        let ctx = crate::montage::Ctx {
-            gpu: &self.gpu,
-            montages: self.settings.recording.folder.join("Montages"),
-            recordings: self.settings.recording.folder.clone(),
-            library: &self.clipper.library,
-            intro: self.settings.clips.montage_intro.clone(),
-            outro: self.settings.clips.montage_outro.clone(),
-        };
+        let ctx = montage_ctx(
+            &self.gpu,
+            &self.settings,
+            &self.clipper.library,
+            self.recording.as_ref(),
+        );
         if wizard {
             self.montage_ui.new_with_clips(&ctx, Vec::new());
         } else {
@@ -9266,27 +9264,31 @@ impl App {
 
     fn refresh_montages(&mut self) {
         let Some(w) = self.window() else { return };
-        let ctx = crate::montage::Ctx {
-            gpu: &self.gpu,
-            montages: self.settings.recording.folder.join("Montages"),
-            recordings: self.settings.recording.folder.clone(),
-            library: &self.clipper.library,
-            intro: self.settings.clips.montage_intro.clone(),
-            outro: self.settings.clips.montage_outro.clone(),
-        };
+        let ctx = montage_ctx(
+            &self.gpu,
+            &self.settings,
+            &self.clipper.library,
+            self.recording.as_ref(),
+        );
         w.set_montage_form(self.montage_ui.form(&ctx));
     }
 
     fn tick_montages(&mut self) {
         let open = self.window().is_some_and(|w| w.get_montage_open());
-        let ctx = crate::montage::Ctx {
-            gpu: &self.gpu,
-            montages: self.settings.recording.folder.join("Montages"),
-            recordings: self.settings.recording.folder.clone(),
-            library: &self.clipper.library,
-            intro: self.settings.clips.montage_intro.clone(),
-            outro: self.settings.clips.montage_outro.clone(),
-        };
+        // While clips are picked, files that came or went on disk show up like in Clips.
+        if open
+            && self.montage_ui.picking()
+            && self.clips_ui.refreshed_at.elapsed() >= Duration::from_secs(30)
+        {
+            self.clips_ui.refreshed_at = Instant::now();
+            self.clipper.library.refresh();
+        }
+        let ctx = montage_ctx(
+            &self.gpu,
+            &self.settings,
+            &self.clipper.library,
+            self.recording.as_ref(),
+        );
         let (changed, effects) = self.montage_ui.tick(&ctx);
         self.montage_effects(effects);
         if open && changed {
@@ -9330,42 +9332,39 @@ impl App {
             self.montage_ui.close();
             return;
         }
-        let ctx = crate::montage::Ctx {
-            gpu: &self.gpu,
-            montages: self.settings.recording.folder.join("Montages"),
-            recordings: self.settings.recording.folder.clone(),
-            library: &self.clipper.library,
-            intro: self.settings.clips.montage_intro.clone(),
-            outro: self.settings.clips.montage_outro.clone(),
-        };
+        if field == "new" {
+            self.clipper.library.refresh();
+        }
+        let ctx = montage_ctx(
+            &self.gpu,
+            &self.settings,
+            &self.clipper.library,
+            self.recording.as_ref(),
+        );
         let effects = self.montage_ui.action(&ctx, field, index, value);
         self.montage_effects(effects);
         self.refresh_montages();
     }
 
     pub fn montage_text(&mut self, field: &str, text: &str) {
-        let ctx = crate::montage::Ctx {
-            gpu: &self.gpu,
-            montages: self.settings.recording.folder.join("Montages"),
-            recordings: self.settings.recording.folder.clone(),
-            library: &self.clipper.library,
-            intro: self.settings.clips.montage_intro.clone(),
-            outro: self.settings.clips.montage_outro.clone(),
-        };
+        let ctx = montage_ctx(
+            &self.gpu,
+            &self.settings,
+            &self.clipper.library,
+            self.recording.as_ref(),
+        );
         let effects = self.montage_ui.text(&ctx, field, text);
         self.montage_effects(effects);
         self.refresh_montages();
     }
 
     pub fn montage_key(&mut self, text: &str, ctrl: bool, shift: bool) {
-        let ctx = crate::montage::Ctx {
-            gpu: &self.gpu,
-            montages: self.settings.recording.folder.join("Montages"),
-            recordings: self.settings.recording.folder.clone(),
-            library: &self.clipper.library,
-            intro: self.settings.clips.montage_intro.clone(),
-            outro: self.settings.clips.montage_outro.clone(),
-        };
+        let ctx = montage_ctx(
+            &self.gpu,
+            &self.settings,
+            &self.clipper.library,
+            self.recording.as_ref(),
+        );
         let effects = self.montage_ui.key(&ctx, text, ctrl, shift);
         self.montage_effects(effects);
         self.refresh_montages();
@@ -9474,14 +9473,12 @@ impl App {
 
     /// Opens the Montage wizard with `clips` already picked.
     fn open_montage_with(&mut self, clips: Vec<PathBuf>) {
-        let ctx = crate::montage::Ctx {
-            gpu: &self.gpu,
-            montages: self.settings.recording.folder.join("Montages"),
-            recordings: self.settings.recording.folder.clone(),
-            library: &self.clipper.library,
-            intro: self.settings.clips.montage_intro.clone(),
-            outro: self.settings.clips.montage_outro.clone(),
-        };
+        let ctx = montage_ctx(
+            &self.gpu,
+            &self.settings,
+            &self.clipper.library,
+            self.recording.as_ref(),
+        );
         self.montage_ui.new_with_clips(&ctx, clips);
         self.refresh_montages();
         if let Some(w) = self.window() {
@@ -9604,14 +9601,12 @@ impl App {
                         w.set_short_open(false);
                     }
                     self.clips_ui.stop_playback();
-                    let ctx = crate::montage::Ctx {
-                        gpu: &self.gpu,
-                        montages: self.settings.recording.folder.join("Montages"),
-                        recordings: self.settings.recording.folder.clone(),
-                        library: &self.clipper.library,
-                        intro: self.settings.clips.montage_intro.clone(),
-                        outro: self.settings.clips.montage_outro.clone(),
-                    };
+                    let ctx = montage_ctx(
+                        &self.gpu,
+                        &self.settings,
+                        &self.clipper.library,
+                        self.recording.as_ref(),
+                    );
                     self.montage_ui.edit_file(&ctx, path, *montage);
                     self.refresh_montages();
                     if let Some(w) = self.window() {
@@ -9964,7 +9959,7 @@ impl App {
 
     fn refresh_clips(&mut self) {
         use crate::clips::{
-            LibrarySort, filter_index, format_length, format_size, format_when, matches_search,
+            ClipFilter, LibrarySort, filter_index, format_length, format_size, format_when,
         };
         use crate::ui::{ClipRow, ClipsForm};
         use estream_clips::library::Trigger;
@@ -9980,6 +9975,13 @@ impl App {
         let all_tags = self.shown_library().tags();
         let tag_index = filter_index(&mut self.clips_ui.tag_filter, &all_tags);
         let tag = self.clips_ui.tag_filter.clone();
+        let filter = ClipFilter {
+            search: &search,
+            game: game.as_deref(),
+            // Recordings offer only all and favorites.
+            kind: if recordings && kind == 1 { 3 } else { kind },
+            tag: tag.as_deref(),
+        };
         let mut total = 0;
         let mut shown: Vec<(estream_clips::Clip, String)> = self
             .shown_library()
@@ -9987,19 +9989,9 @@ impl App {
             .iter()
             .filter(|c| !self.recording_in_progress(&c.path))
             .inspect(|_| total += 1)
-            .filter(|c| {
-                game.as_ref()
-                    .is_none_or(|g| c.meta.game.as_deref() == Some(g.as_str()))
-            })
-            .filter(|c| match (recordings, kind) {
-                (false, 1) => c.meta.trigger == Trigger::Auto,
-                (false, 2) => c.meta.trigger == Trigger::Manual,
-                (false, 3) | (true, 1) => c.meta.favorite,
-                _ => true,
-            })
-            .filter(|c| tag.as_ref().is_none_or(|t| c.meta.has_tag(t)))
-            .map(|c| (c.clone(), self.entry_title(c)))
-            .filter(|(c, title)| matches_search(&search, title, &c.meta))
+            .map(|c| (c, self.entry_title(c)))
+            .filter(|(c, title)| filter.matches(c, title))
+            .map(|(c, title)| (c.clone(), title))
             .collect();
         let sort = self.library_sort();
         sort.apply(&mut shown);
@@ -18027,6 +18019,27 @@ fn render_ms(engine: &estream_engine::Engine, output: &estream_engine::CanvasOut
             / 1e6,
         |t| t.total.avg.as_secs_f64() * 1e3,
     )
+}
+
+/// What the Montages page needs from the app.
+fn montage_ctx<'a>(
+    gpu: &'a estream_gpu::GpuContext,
+    settings: &Settings,
+    library: &'a estream_clips::Library,
+    recording: Option<&estream_media::Recording>,
+) -> crate::montage::Ctx<'a> {
+    crate::montage::Ctx {
+        gpu,
+        montages: settings.recording.folder.join("Montages"),
+        recordings: settings.recording.folder.clone(),
+        recording_now: recording
+            .map(|r| r.paths().map(|p| p.to_path_buf()).collect())
+            .unwrap_or_default(),
+        library,
+        sort: settings.clips.library_sort,
+        intro: settings.clips.montage_intro.clone(),
+        outro: settings.clips.montage_outro.clone(),
+    }
 }
 
 /// Copies a scene's current picture (on the UI's device) into its thumbnail texture (made on
