@@ -564,6 +564,8 @@ export component ClipsDialog inherits Modal {
             }
             // What the search and filters leave, and the order.
             HorizontalLayout {
+                // As tall as the button, so the list stays put when it appears.
+                min-height: 30px * Theme.grow;
                 spacing: 8px;
                 Text {
                     text: root.form.matches;

@@ -15,4 +15,4 @@
 ## 4. Check
 - [x] 4.1 `openspec validate improve-clip-search --strict`, clippy and the app's tests
 - [x] 4.2 Off-screen check at 1920, 1440 and 980 px wide
-- [ ] 4.3 In the app: search, sort, clear, and restart to see the order kept
+- [x] 4.3 In the app: search, sort, clear, and restart to see the order kept
