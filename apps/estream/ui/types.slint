@@ -833,7 +833,25 @@ export struct MontageForm {
     clips: [PickRow],
     recordings: [RecordingRow],
     highlights: [PickRow],
+    /// Clips and highlights picked, and e.g. "8 picked · 2:40".
     picked-count: int,
+    picked-text: string,
+    /// How many of the picks are clips.
+    clips-picked: int,
+    /// Only the picked clips are listed.
+    picked-only: bool,
+    search: string,
+    /// "All games" / "All tags" first.
+    games: [string],
+    game-filter: int,
+    tags: [string],
+    tag-filter: int,
+    /// 0 all, 1 automatic, 2 manual, 3 favorites.
+    kind-filter: int,
+    /// 0 newest, 1 oldest, 2 longest, 3 shortest, 4 largest, 5 title.
+    sort: int,
+    /// "12 of 84 clips" while something narrows the list, else "".
+    matches: string,
     music-name: string,
     music-detail: string,
     target: float,

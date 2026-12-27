@@ -39,7 +39,8 @@ component BookendField inherits Field {
 
 component PickTile inherits Rectangle {
     in property <PickRow> entry;
-    callback toggled();
+    /// With Shift held?
+    callback toggled(bool);
     border-radius: Theme.radius-m;
     background: entry.picked ? Theme.accent.with-alpha(0.16) : ta.has-hover ? Theme.hover : transparent;
     border-width: entry.picked ? 1px : 0px;
@@ -47,9 +48,12 @@ component PickTile inherits Rectangle {
     accessible-role: checkbox;
     accessible-checked: entry.picked;
     accessible-label: entry.title;
+    accessible-action-default => { root.toggled(false); }
     ta := TouchArea {
+        property <bool> shift;
         mouse-cursor: MouseCursor.pointer;
-        clicked => { root.toggled(); }
+        pointer-event(e) => { if (e.kind == PointerEventKind.down) { self.shift = e.modifiers.shift; } }
+        clicked => { root.toggled(self.shift); }
     }
     HorizontalLayout {
         padding: 6px;
@@ -135,8 +139,136 @@ component HomePage inherits VerticalLayout {
     }
 }
 
+// Step 1's clips: the search, filters and order of the Clips view, and what's picked.
+component ClipPicker inherits VerticalLayout {
+    in property <MontageForm> form;
+    /// Goes up when Ctrl+F is pressed.
+    in property <int> find;
+    callback action(string, int, float);
+    callback text(string, string);
+    // Where the list is scrolled to; another search, filter or order starts at the top.
+    property <length> list-y;
+    function filter(what: string, i: int, v: float) {
+        root.list-y = 0;
+        root.action(what, i, v);
+    }
+    changed find => { search-field.focus-all(); }
+    spacing: 8px;
+    HorizontalLayout {
+        spacing: 8px;
+        search-field := TextField {
+            label: "Search clips";
+            placeholder: "Title, game, tag, event";
+            // Typing takes the text away from the form: put it back when it is cleared.
+            property <string> saved: root.form.search;
+            changed saved => { if (self.text != root.form.search) { self.text = root.form.search; } }
+            text: root.form.search;
+            edited(t) => {
+                root.list-y = 0;
+                root.text("search", t);
+            }
+        }
+        Select {
+            width: 170px;
+            label: "Game";
+            options: root.form.games;
+            current-index: root.form.game-filter;
+            selected(i) => { root.filter("filter-game", i, 0); }
+        }
+        if root.form.tags.length > 1: Select {
+            width: 130px;
+            label: "Tag";
+            options: root.form.tags;
+            current-index: root.form.tag-filter;
+            selected(i) => { root.filter("filter-tag", i, 0); }
+        }
+        Select {
+            width: 130px;
+            label: "Show";
+            options: ["All clips", "Automatic", "Manual", "Favorites"];
+            current-index: root.form.kind-filter;
+            selected(i) => { root.filter("filter-kind", i, 0); }
+        }
+    }
+    HorizontalLayout {
+        // As tall as the button, so the list stays put when it appears.
+        min-height: 30px * Theme.grow;
+        spacing: 8px;
+        Text {
+            text: root.form.matches;
+            color: Theme.text-muted;
+            font-size: Theme.font-s;
+            vertical-alignment: center;
+        }
+        if root.form.matches != "" && root.form.clips.length > 0: Button {
+            text: "Clear filters";
+            kind: "ghost";
+            clicked => { root.filter("filter-clear", 0, 0); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        VerticalLayout {
+            alignment: center;
+            Toggle {
+                label: "Picked only";
+                enabled: root.form.clips-picked > 0;
+                checked: root.form.picked-only;
+                toggled(v) => { root.filter("picked-only", 0, v ? 1 : 0); }
+            }
+        }
+        Button {
+            text: "Pick all shown";
+            kind: "ghost";
+            enabled: root.form.clips.length > 0;
+            clicked => { root.action("pick-shown", 0, 0); }
+        }
+        Button {
+            text: "Clear picks";
+            kind: "ghost";
+            enabled: root.form.picked-count > 0;
+            clicked => { root.action("pick-clear", 0, 0); }
+        }
+        Text { text: "Sort"; color: Theme.text-muted; font-size: Theme.font-s; vertical-alignment: center; }
+        Select {
+            width: 130px;
+            label: "Sort";
+            options: ["Newest", "Oldest", "Longest", "Shortest", "Largest", "Title A–Z"];
+            current-index: root.form.sort;
+            selected(i) => { root.filter("sort", i, 0); }
+        }
+    }
+    if root.form.clips.length == 0: VerticalLayout {
+        vertical-stretch: 1;
+        alignment: center;
+        EmptyState {
+            icon: Icons.film;
+            title: root.form.matches != "" ? "No clips match" : "No clips yet";
+            body: root.form.matches == "" ? "Save some with your clip hotkey first."
+                : root.form.picked-only ? "Only the clips you picked are searched. Show everything to look through the rest; your picks stay."
+                : "Try fewer words, or show everything again. Your picks stay.";
+            if root.form.matches != "": HorizontalLayout {
+                alignment: center;
+                Button { text: "Clear filters"; clicked => { root.filter("filter-clear", 0, 0); } }
+            }
+        }
+    }
+    if root.form.clips.length > 0: Flickable {
+        vertical-stretch: 1;
+        content-y <=> root.list-y;
+        VerticalLayout {
+            alignment: start;
+            spacing: 4px;
+            for c[i] in root.form.clips: PickTile {
+                height: 64px;
+                entry: c;
+                toggled(shift) => { root.action("pick-clip", i, shift ? 1 : 0); }
+            }
+        }
+    }
+}
+
 component WizardPage inherits VerticalLayout {
     in property <MontageForm> form;
+    in property <int> find;
     callback action(string, int, float);
     callback text(string, string);
     spacing: 10px;
@@ -151,7 +283,7 @@ component WizardPage inherits VerticalLayout {
             vertical-alignment: center;
             horizontal-stretch: 1;
         }
-        Text { text: root.form.picked-count + " picked"; color: Theme.text-muted; font-size: Theme.font-s; vertical-alignment: center; }
+        Text { text: root.form.picked-text; color: Theme.text-muted; font-size: Theme.font-s; vertical-alignment: center; }
     }
 
     if root.form.step == 0: VerticalLayout {
@@ -163,18 +295,12 @@ component WizardPage inherits VerticalLayout {
             Button { text: "Clips"; kind: root.form.source-tab == 0 ? "primary" : "ghost"; clicked => { root.action("tab", 0, 0); } }
             Button { text: "Highlights from recordings"; kind: root.form.source-tab == 1 ? "primary" : "ghost"; clicked => { root.action("tab", 1, 0); } }
         }
-        if root.form.source-tab == 0: Flickable {
+        if root.form.source-tab == 0: ClipPicker {
             vertical-stretch: 1;
-            VerticalLayout {
-                alignment: start;
-                spacing: 4px;
-                if root.form.clips.length == 0: Text { text: "No clips yet: save some with your clip hotkey first."; color: Theme.text-faint; font-size: Theme.font-s; }
-                for c[i] in root.form.clips: PickTile {
-                    height: 64px;
-                    entry: c;
-                    toggled => { root.action("pick-clip", i, 0); }
-                }
-            }
+            form: root.form;
+            find: root.find;
+            action(f, i, v) => { root.action(f, i, v); }
+            text(f, s) => { root.text(f, s); }
         }
         if root.form.source-tab == 1: HorizontalLayout {
             vertical-stretch: 1;
@@ -216,7 +342,7 @@ component WizardPage inherits VerticalLayout {
                     for h[i] in root.form.highlights: PickTile {
                         height: 56px;
                         entry: h;
-                        toggled => { root.action("pick-highlight", i, 0); }
+                        toggled(shift) => { root.action("pick-highlight", i, 0); }
                     }
                 }
             }
@@ -716,6 +842,15 @@ export component MontageDialog inherits Modal {
     callback action(string, int, float);
     callback text(string, string);
     callback key(string, bool, bool);
+    /// Ctrl+F searches while clips are picked. Returns whether they are.
+    public function find() -> bool {
+        if (root.form.page == "wizard" && root.form.step == 0 && root.form.source-tab == 0) {
+            root.finds += 1;
+            return true;
+        }
+        return false;
+    }
+    property <int> finds;
 
     card-width: 1240px;
     card-top: 20px;
@@ -763,6 +898,7 @@ export component MontageDialog inherits Modal {
         }
         if root.form.page == "wizard": WizardPage {
             form: root.form;
+            find: root.finds;
             action(f, i, v) => { root.action(f, i, v); }
             text(f, s) => { root.text(f, s); }
         }
