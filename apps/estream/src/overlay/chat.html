@@ -43,12 +43,13 @@ const params = new URLSearchParams(location.search);
 const list = document.getElementById("list");
 let config = { style: "boxed", max_lines: 12, fade_after: 60, badges: true };
 
-const COLORS = { twitch: "#9146ff", kick: "#53fc18", youtube: "#ff0033" };
+const COLORS = { twitch: "#9146ff", kick: "#53fc18", youtube: "#ff0033", rumble: "#85c742" };
 // A simple glyph per platform, in its colour.
 const GLYPHS = {
   twitch: '<rect width="16" height="16" rx="3" fill="#9146ff"/><path fill="#fff" d="M6 4h1.6v4.5H6zM9.6 4h1.6v4.5H9.6z"/>',
   kick: '<rect width="16" height="16" rx="3" fill="#53fc18"/><path fill="#000" d="M4 3h3v4l3-4h3.5l-4 5 4 5H10L7 9v4H4z"/>',
   youtube: '<rect width="16" height="16" rx="3" fill="#ff0033"/><path fill="#fff" d="M6.2 4.6v6.8L11.6 8z"/>',
+  rumble: '<rect width="16" height="16" rx="3" fill="#85c742"/><path fill="#0f141a" d="M5 3h4a3 3 0 0 1 1.2 5.8L12 13H9.6L8 9.2H7V13H5zM7 4.8v2.7h1.8a1.3 1.3 0 0 0 0-2.7z"/>',
 };
 
 function connect() {

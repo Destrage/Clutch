@@ -142,7 +142,7 @@ component TriggerEditor inherits HorizontalLayout {
         Select {
             width: 120px;
             label: "Platform";
-            options: ["Any platform", "YouTube", "Twitch", "Kick"];
+            options: ["Any platform", "YouTube", "Twitch", "Kick", "Rumble"];
             current-index: entry.game;
             selected(i) => { root.edit("trigger-stream-platform", root.index, i); }
         }

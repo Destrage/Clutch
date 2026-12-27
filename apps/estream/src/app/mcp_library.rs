@@ -281,6 +281,7 @@ impl App {
         self.twitch.set(self.settings.twitch.clone());
         self.youtube.set(self.settings.youtube.clone());
         self.kick.set(self.settings.kick.clone());
+        self.rumble.set(self.settings.rumble.clone());
         self.settings.save(&self.paths.settings());
         self.refresh_settings_form();
         self.refresh();

@@ -1,10 +1,11 @@
-//! The combined chat: a reader per destination that has chat (Twitch, YouTube, Kick), each on
+//! The combined chat: a reader per destination that has chat (Twitch, YouTube, Kick, Rumble), each on
 //! its own thread, putting messages into one shared feed the chat panel shows; and replying to
 //! one platform or all of them through each platform's API.
 
 pub mod emotes;
 pub mod event;
 pub mod kick;
+pub mod rumble;
 pub mod twitch;
 mod ws;
 pub mod youtube;
@@ -22,6 +23,7 @@ pub enum Platform {
     Twitch,
     YouTube,
     Kick,
+    Rumble,
 }
 
 impl Platform {
@@ -30,6 +32,7 @@ impl Platform {
             Platform::Twitch => "twitch",
             Platform::YouTube => "youtube",
             Platform::Kick => "kick",
+            Platform::Rumble => "rumble",
         }
     }
 
@@ -38,7 +41,13 @@ impl Platform {
             Platform::Twitch => "Twitch",
             Platform::YouTube => "YouTube",
             Platform::Kick => "Kick",
+            Platform::Rumble => "Rumble",
         }
+    }
+
+    /// Whether Clutch can send to its chat (Rumble's can only be read).
+    pub fn takes_replies(self) -> bool {
+        self != Platform::Rumble
     }
 }
 
@@ -207,6 +216,7 @@ pub struct Accounts {
     pub twitch: crate::twitch::Session,
     pub youtube: crate::youtube::Session,
     pub kick: crate::kick::Session,
+    pub rumble: crate::rumble::Session,
 }
 
 /// A reader thread; dropping it asks the thread to stop (it notices within a second or so).
@@ -294,7 +304,7 @@ impl LiveChat {
             );
             let on_air = self.youtube_on_air.clone();
             let events = target.connected
-                && target.platform != Platform::YouTube
+                && !matches!(target.platform, Platform::YouTube | Platform::Rumble)
                 && !self
                     .readers
                     .iter()
@@ -317,8 +327,8 @@ impl LiveChat {
                         match t.platform {
                             Platform::Twitch => twitch::events(&cx, &accounts.twitch),
                             Platform::Kick => kick::events(&cx, &accounts.kick),
-                            // Its events come in the chat feed itself.
-                            Platform::YouTube => {}
+                            // Their events come in the chat feed itself.
+                            Platform::YouTube | Platform::Rumble => {}
                         }
                     });
             }
@@ -334,6 +344,7 @@ impl LiveChat {
                         Platform::Kick => kick::read(&reader, &t.channel),
                         Platform::Twitch => twitch::read(&reader, &t.channel),
                         Platform::YouTube => youtube::read(&reader, &accounts.youtube, &on_air),
+                        Platform::Rumble => rumble::read(&reader, &accounts.rumble),
                     }
                 });
             self.readers.push(Reader {
@@ -359,6 +370,12 @@ impl LiveChat {
             .into_iter()
             .filter(|t| to.is_none_or(|p| p == t.platform))
             .collect();
+        // Rumble's chat is left out, unless there is nowhere else to send to.
+        let only_reads = targets.iter().all(|t| !t.platform.takes_replies());
+        let targets: Vec<Target> = targets
+            .into_iter()
+            .filter(|t| only_reads || t.platform.takes_replies())
+            .collect();
         let accounts = self.accounts.clone();
         let _ = std::thread::Builder::new()
             .name("estream-chat-send".into())
@@ -370,6 +387,10 @@ impl LiveChat {
                             Platform::Twitch => accounts.twitch.send_chat(&t.channel, &text),
                             Platform::YouTube => accounts.youtube.send_chat(&text),
                             Platform::Kick => accounts.kick.send_chat(&t.channel, &text),
+                            Platform::Rumble => Err(
+                                "Rumble's chat is read-only in Clutch. Reply on Rumble instead."
+                                    .into(),
+                            ),
                         };
                         result.err()
                     })
@@ -443,7 +464,7 @@ pub fn chime() {
 }
 
 /// A steady colour for a name that has none (Twitch users who never picked one).
-fn name_color(name: &str) -> String {
+pub(crate) fn name_color(name: &str) -> String {
     const COLORS: [&str; 8] = [
         "#ff7a85", "#ffb347", "#f5d76e", "#7ddc7a", "#5ccfe6", "#8ec5ff", "#c792ea", "#ff9ec8",
     ];
@@ -496,6 +517,14 @@ mod tests {
         let (all, _) = feed.since(0);
         assert_eq!(all.len(), KEEP);
         assert_eq!(all.last().unwrap().text, (KEEP + 49).to_string());
+    }
+
+    #[test]
+    fn only_rumble_takes_no_replies() {
+        assert!(!Platform::Rumble.takes_replies());
+        for p in [Platform::Twitch, Platform::YouTube, Platform::Kick] {
+            assert!(p.takes_replies());
+        }
     }
 
     #[test]

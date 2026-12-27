@@ -9,7 +9,7 @@ import { ListView } from "std-widgets.slint";
 
 export struct ChatTabRow {
     name: string,
-    /// "kick" | "twitch" | "youtube"
+    /// "kick" | "twitch" | "youtube" | "rumble"
     kind: string,
 }
 
@@ -88,7 +88,7 @@ export struct ChatPiece {
 }
 
 export struct ChatLine {
-    /// "kick" | "twitch" | "youtube"
+    /// "kick" | "twitch" | "youtube" | "rumble"
     kind: string,
     author: string,
     author-color: color,
@@ -125,10 +125,10 @@ component PlatformBadge inherits Rectangle {
     width: 18px;
     height: 18px * Theme.grow;
     border-radius: 5px;
-    background: kind == "kick" ? #53fc18 : kind == "twitch" ? #a970ff : kind == "youtube" ? #ff3355 : Theme.surface-3;
+    background: kind == "kick" ? #53fc18 : kind == "twitch" ? #a970ff : kind == "youtube" ? #ff3355 : kind == "rumble" ? #85c742 : Theme.surface-3;
     Text {
-        text: root.kind == "kick" ? "K" : root.kind == "twitch" ? "T" : root.kind == "youtube" ? "Y" : "?";
-        color: root.kind == "kick" ? #0f141a : #ffffff;
+        text: root.kind == "kick" ? "K" : root.kind == "twitch" ? "T" : root.kind == "youtube" ? "Y" : root.kind == "rumble" ? "R" : "?";
+        color: root.kind == "kick" || root.kind == "rumble" ? #0f141a : #ffffff;
         font-size: Theme.font-xs;
         font-weight: 800;
         horizontal-alignment: center;
@@ -172,7 +172,7 @@ export component ChatPanel inherits Rectangle {
     init => { root.resized(root.view-width / 1px, root.view-height / 1px); }
 
     pure function dot(kind: string) -> color {
-        return kind == "kick" ? #53fc18 : kind == "twitch" ? #a970ff : kind == "youtube" ? #ff3355 : Theme.text-muted;
+        return kind == "kick" ? #53fc18 : kind == "twitch" ? #a970ff : kind == "youtube" ? #ff3355 : kind == "rumble" ? #85c742 : Theme.text-muted;
     }
     pure function state-color(state: int) -> color {
         return state == 1 ? Theme.ok : state == 0 ? Theme.warn : Theme.text-faint;

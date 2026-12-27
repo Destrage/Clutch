@@ -19,6 +19,7 @@ pub struct Accounts {
     pub twitch: crate::twitch::Session,
     pub youtube: crate::youtube::Session,
     pub kick: crate::kick::Session,
+    pub rumble: crate::rumble::Session,
 }
 
 /// What the background fetch asks for and finds.
@@ -140,14 +141,19 @@ impl Channel {
         youtube: Option<u64>,
         twitch: Option<u64>,
         kick: Option<u64>,
+        rumble: Option<u64>,
     ) -> Vec<&'static str> {
-        let total = [youtube, twitch, kick].into_iter().flatten().sum::<u64>();
-        let any = youtube.or(twitch).or(kick).is_some();
+        let total = [youtube, twitch, kick, rumble]
+            .into_iter()
+            .flatten()
+            .sum::<u64>();
+        let any = youtube.or(twitch).or(kick).or(rumble).is_some();
         let mut changed = Vec::new();
         for (name, n) in [
             ("viewers.youtube", youtube),
             ("viewers.twitch", twitch),
             ("viewers.kick", kick),
+            ("viewers.rumble", rumble),
             ("viewers.total", any.then_some(total)),
         ] {
             // Off air the count is 0, not the last one seen.
@@ -287,6 +293,17 @@ fn fetch(accounts: &Accounts, video: Option<&str>) -> Vec<(&'static str, u64)> {
     {
         found.push(("followers.kick", n));
     }
+    if let Ok(data) = accounts.rumble.data(Duration::from_secs(5)) {
+        for (name, n) in [
+            ("followers.rumble", data.followers),
+            ("subscribers.rumble", data.subscribers),
+            ("likes.rumble", data.live.and_then(|l| l.likes)),
+        ] {
+            if let Some(n) = n {
+                found.push((name, n));
+            }
+        }
+    }
     found
 }
 
@@ -347,10 +364,10 @@ mod tests {
     #[test]
     fn viewers_add_up_and_drop_to_zero_off_air() {
         let mut c = channel();
-        c.set_viewers(Some(12), None, Some(3));
+        c.set_viewers(Some(12), None, Some(3), None);
         assert_eq!(c.get("viewers.total"), Some("15"));
         assert_eq!(c.get("viewers.twitch"), Some("0"));
-        c.set_viewers(None, None, None);
+        c.set_viewers(None, None, None, None);
         assert_eq!(c.get("viewers.total"), Some("0"));
     }
 
@@ -358,7 +375,7 @@ mod tests {
     fn every_value_is_a_channel_variable() {
         let mut c = channel();
         c.new_stream();
-        c.set_viewers(Some(1), Some(1), Some(1));
+        c.set_viewers(Some(1), Some(1), Some(1), None);
         for kind in StreamEventKind::ALL {
             c.event(&StreamEvent::new(kind, "x").amount(2.0), Platform::Twitch);
         }

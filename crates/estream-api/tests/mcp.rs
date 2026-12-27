@@ -1330,7 +1330,7 @@ fn chat_recordings_backups_and_channel_variables() {
     let mut mcp = Mcp::start(0, TOKEN.into()).unwrap();
     let session = connect(&mut mcp, &mut s);
 
-    // Only the three chat platforms are read.
+    // Only the platforms with chat are read.
     let (err, text) = tool(
         &mut mcp,
         &mut s,
@@ -1340,7 +1340,7 @@ fn chat_recordings_backups_and_channel_variables() {
         json!({ "platform": "Discord" }),
     );
     assert!(err);
-    assert!(text.contains("youtube, twitch or kick"), "{text}");
+    assert!(text.contains("youtube, twitch, kick or rumble"), "{text}");
     // Restoring settings needs the user's permission; backing up doesn't.
     let (err, text) = tool(
         &mut mcp,

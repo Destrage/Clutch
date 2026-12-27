@@ -875,6 +875,7 @@ fn platform_label(key: &str) -> &str {
         "youtube" => "YouTube",
         "twitch" => "Twitch",
         "kick" => "Kick",
+        "rumble" => "Rumble",
         other => other,
     }
 }

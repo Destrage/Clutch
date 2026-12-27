@@ -2,7 +2,7 @@
 //!
 //! Kick: the public channel page's data (no sign-in). Twitch: the official API through the
 //! connected account, which also lists who is in chat. YouTube: the connected channel's live
-//! broadcast, which also gives its chat.
+//! broadcast, which also gives its chat. Rumble: the channel's Live Stream API link.
 
 use estream_media::Service;
 use std::collections::HashMap;
@@ -24,6 +24,7 @@ pub type Chatters = (u64, Vec<String>);
 pub struct Accounts {
     pub twitch: crate::twitch::Session,
     pub youtube: crate::youtube::Session,
+    pub rumble: crate::rumble::Session,
 }
 
 /// What the last fetch found, by destination name.
@@ -33,6 +34,8 @@ struct Found {
     chatters: HashMap<String, Chatters>,
     /// The live video of YouTube destinations (for the chat tab).
     videos: HashMap<String, String>,
+    /// Whether Rumble shows a live stream, and when it said so.
+    rumble_live: Option<(bool, Instant)>,
 }
 
 pub struct ViewerCounts {
@@ -112,6 +115,11 @@ impl ViewerCounts {
         self.found.lock().ok()?.chatters.get(name).cloned()
     }
 
+    /// Whether Rumble shows a live stream, and when it said so (`None`: not known).
+    pub fn rumble_live(&self) -> Option<(bool, Instant)> {
+        self.found.lock().ok()?.rumble_live
+    }
+
     /// The live video of a YouTube destination, found through the connected channel.
     pub fn video(&self, name: &str) -> Option<String> {
         self.found.lock().ok()?.videos.get(name).cloned()
@@ -151,6 +159,14 @@ fn fetch_all(accounts: &Accounts, targets: &[Target], youtube_video: &mut Option
                         found.counts.insert(name.clone(), n);
                     }
                     found.videos.insert(name.clone(), live.video_id);
+                }
+            }
+            Service::Rumble => {
+                if let Ok(data) = accounts.rumble.data(Duration::from_secs(5)) {
+                    found.rumble_live = Some((data.live.is_some(), Instant::now()));
+                    if let Some(n) = data.live.and_then(|l| l.watching) {
+                        found.counts.insert(name.clone(), n);
+                    }
                 }
             }
             _ => {}

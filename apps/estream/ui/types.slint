@@ -539,11 +539,14 @@ export struct SettingsForm {
     dest-channel: string,
     /// A YouTube destination's feed: 0 horizontal, 1 vertical; -1 for other platforms.
     dest-youtube-feed: int,
-    /// The selected destination's platform account: "twitch", "youtube" or "" (none to connect).
+    /// The selected destination's platform account: "twitch", "youtube", "kick", "rumble" or ""
+    /// (none to connect).
     account-kind: string,
     /// The connected account's name ("" when not connected).
     account-name: string,
     account-connecting: bool,
+    /// A custom destination that uses a Rumble server (offered as a Rumble destination).
+    dest-rumble-offer: bool,
     /// A code to enter on the platform while connecting ("" for none).
     account-code: string,
     /// YouTube API units this copy of Clutch used today, or when a used-up quota starts again.

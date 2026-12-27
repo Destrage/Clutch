@@ -55,7 +55,7 @@ pub type Later = crossbeam_channel::Receiver<Result<serde_json::Value, String>>;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct OutputInfo {
     pub name: String,
-    /// "YouTube", "Twitch", "Kick" or "Custom".
+    /// "YouTube", "Twitch", "Kick", "Rumble" or "Custom".
     pub platform: String,
     /// Included in the next Go live.
     pub enabled: bool,
@@ -192,7 +192,7 @@ pub trait Studio {
     }
 
     /// The latest messages of the combined chat (at most `limit`, oldest first), only those
-    /// after `since` (RFC 3339) and from `platform` ("youtube", "twitch", "kick") when given.
+    /// after `since` (RFC 3339) and from `platform` ("youtube", "twitch", "kick", "rumble") when given.
     fn read_chat(
         &self,
         _limit: usize,

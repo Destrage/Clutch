@@ -53,6 +53,7 @@ fn schema(_: &Value) -> PropertySchema {
         Property::bool("twitch", "Twitch", true),
         Property::bool("kick", "Kick", true),
         Property::bool("youtube", "YouTube", true),
+        Property::bool("rumble", "Rumble", true),
         Property::bool("events", "Follows, subs and other events", true),
         Property::bool(
             "hide_commands",
@@ -160,7 +161,7 @@ pub fn source_type() -> SourceType {
     estream_capture::media::browser::page_source_type(
         KIND,
         "Chat overlay",
-        "The chat from Twitch, Kick and YouTube on stream, in one list",
+        "The chat from Twitch, Kick, YouTube and Rumble on stream, in one list",
         schema,
         page,
     )
@@ -212,6 +213,7 @@ pub fn shows(settings: &Value, m: &Message) -> bool {
         Platform::Twitch => "twitch",
         Platform::Kick => "kick",
         Platform::YouTube => "youtube",
+        Platform::Rumble => "rumble",
     };
     if !flag(settings, platform) {
         return false;
@@ -319,6 +321,9 @@ mod tests {
         ));
         let custom = json!({ "kick": false, "hide_commands": false, "hide_names": "botty, other" });
         assert!(!shows(&custom, &message(Platform::Kick, "ali", "hi")));
+        let rumble = message(Platform::Rumble, "ali", "hi");
+        assert!(shows(&custom, &rumble));
+        assert!(!shows(&json!({ "rumble": false }), &rumble));
         assert!(shows(
             &custom,
             &message(Platform::Twitch, "ali", "!discord")

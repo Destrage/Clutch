@@ -959,6 +959,67 @@ component OutputSizeRow inherits SettingRow {
     }
 }
 
+// Connecting Rumble: the static key that starts streams by itself, and the link for chat.
+component RumbleRows inherits VerticalLayout {
+    /// "" when not connected.
+    in property <string> name;
+    in property <bool> checking;
+    callback set(string, float);
+    callback set-text(string, string);
+
+    spacing: 12px;
+
+    SettingRow {
+        label: "Go live from Clutch";
+        hint: "On Rumble, create a static stream key and attach a live stream template to it. Paste its server and key above, once. Going live in Clutch then starts the stream on Rumble, with the template's title and category.";
+        HorizontalLayout {
+            alignment: start;
+            Button {
+                text: "Open Rumble's static key page";
+                kind: "ghost";
+                clicked => { root.set-text("open-link", "https://rumble.com/account/static-stream-key"); }
+            }
+        }
+    }
+    SettingRow {
+        label: "Chat and alerts";
+        hint: "Paste your Live Stream API link from Rumble to see chat, viewers, follows and rants in Clutch. It is saved encrypted; keep it private. Chat is read-only: replies are written on Rumble.";
+        HorizontalLayout {
+            spacing: 8px;
+            if root.name != "": Text {
+                text: "Connected" + (root.name == "Rumble" ? "" : " as " + root.name);
+                color: Theme.text;
+                font-size: Theme.font-m;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            if root.name != "": Button {
+                text: "Disconnect";
+                kind: "ghost";
+                clicked => { root.set("account-disconnect", 0); }
+            }
+            if root.name == "": link := TextField {
+                input-type: InputType.password;
+                label: "Rumble Live Stream API link";
+                placeholder: "Paste the link";
+                horizontal-stretch: 1;
+                edited(t) => { root.set-text("rumble-link", t); }
+            }
+            if root.name == "": Button {
+                text: root.checking ? "Checking…" : "Connect";
+                enabled: !root.checking;
+                clicked => { root.set("account-connect", 0); }
+            }
+            if root.name == "": Button {
+                text: "Get the link";
+                kind: "ghost";
+                tooltip: "Open the Live Stream API page on Rumble";
+                clicked => { root.set-text("open-link", "https://rumble.com/account/livestream-api"); }
+            }
+        }
+    }
+}
+
 // Editor for the selected streaming destination.
 component DestinationEditor inherits VerticalLayout {
     in property <SettingsForm> form;
@@ -1021,7 +1082,7 @@ component DestinationEditor inherits VerticalLayout {
     }
     SettingRow {
         label: "Server";
-        hint: root.form.stream-protocol != "" ? "Detected: " + root.form.stream-protocol + ". Filled in for Twitch, YouTube and Kick; for other services, paste the address they give you." : "Filled in for Twitch, YouTube and Kick. For other services, paste the address they give you (rtmp://, rtmps://, srt://, rist:// or https:// for WHIP).";
+        hint: root.form.stream-protocol != "" ? "Detected: " + root.form.stream-protocol + ". Filled in for Twitch, YouTube, Kick and Rumble; for other services, paste the address they give you." : "Filled in for Twitch, YouTube, Kick and Rumble. For other services, paste the address they give you (rtmp://, rtmps://, srt://, rist:// or https:// for WHIP).";
         server-field := TextField {
             text: root.form.stream-server;
             label: "Stream server";
@@ -1041,7 +1102,7 @@ component DestinationEditor inherits VerticalLayout {
     }
     SettingRow {
         label: "Channel";
-        hint: "For chat: your channel name on Kick or Twitch (YouTube uses your connected account, or paste your live link)";
+        hint: "For chat: your channel name on Kick or Twitch (YouTube uses your connected account, or paste your live link). For Rumble, your channel's link, used when you share your stream.";
         channel-field := TextField {
             text: root.form.dest-channel;
             label: "Channel for chat";
@@ -1049,7 +1110,24 @@ component DestinationEditor inherits VerticalLayout {
             edited(t) => { root.set-text("dest-channel", t); }
         }
     }
-    if root.form.account-kind != "": account-row := SettingRow {
+    if root.form.dest-rumble-offer: SettingRow {
+        label: "Rumble server";
+        hint: "This server is Rumble's. As a Rumble destination it can also show chat, viewers and alerts. The server and key stay.";
+        HorizontalLayout {
+            alignment: start;
+            Button {
+                text: "Make it a Rumble destination";
+                clicked => { root.set("dest-make-rumble", 0); }
+            }
+        }
+    }
+    if root.form.account-kind == "rumble": RumbleRows {
+        name: root.form.account-name;
+        checking: root.form.account-connecting;
+        set(field, value) => { root.set(field, value); }
+        set-text(field, value) => { root.set-text(field, value); }
+    }
+    if root.form.account-kind != "" && root.form.account-kind != "rumble": account-row := SettingRow {
         property <string> platform: root.form.account-kind == "twitch" ? "Twitch" : root.form.account-kind == "kick" ? "Kick" : "YouTube";
         /// Signing in happens in the default browser (not with a code).
         property <bool> browser: root.form.account-kind == "youtube" || root.form.account-kind == "kick";
