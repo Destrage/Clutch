@@ -9445,8 +9445,16 @@ impl App {
     /// Saves the title being typed to the clip it was typed for, even if another one is
     /// selected by now.
     fn save_clip_title(&mut self) {
+        if self.store_clip_title() {
+            self.refresh_clips();
+        }
+    }
+
+    /// Writes the title being typed to its entry, without showing it yet. Returns whether there
+    /// was an entry to write it to.
+    fn store_clip_title(&mut self) -> bool {
         let Some((path, text)) = self.clips_ui.title_draft.take() else {
-            return;
+            return false;
         };
         let title = text.trim().to_owned();
         let library = if self.recordings.get(&path).is_some() {
@@ -9454,14 +9462,14 @@ impl App {
         } else if self.clipper.library.get(&path).is_some() {
             &mut self.clipper.library
         } else {
-            return; // deleted meanwhile
+            return false; // deleted meanwhile
         };
         if let Err(e) = library.update(&path, |m| {
             m.title = (!title.is_empty()).then_some(title);
         }) {
             self.toast(format!("Couldn't rename it: {e}"), true);
         }
-        self.refresh_clips();
+        true
     }
 
     /// Opens the Montage wizard with `clips` already picked.
@@ -9944,63 +9952,83 @@ impl App {
         true
     }
 
-    /// The games in the filter: "All games" first.
-    fn clips_filter_games(&self) -> Vec<String> {
-        std::iter::once("All games".to_owned())
-            .chain(self.clipper.library.games())
-            .collect()
+    /// The order of the tab shown.
+    fn library_sort(&self) -> crate::clips::LibrarySort {
+        if self.showing_recordings() {
+            self.settings.clips.recordings_sort
+        } else {
+            self.settings.clips.library_sort
+        }
     }
 
     fn refresh_clips(&mut self) {
-        use crate::clips::{format_length, format_when};
+        use crate::clips::{LibrarySort, filter_index, format_length, format_when, matches_search};
         use crate::ui::{ClipRow, ClipsForm};
         use estream_clips::library::Trigger;
         let Some(w) = self.window() else { return };
-        let games = self.clips_filter_games();
-        let game = games
-            .get(self.clips_ui.game_filter)
-            .filter(|_| self.clips_ui.game_filter > 0);
-        let search = self.clips_ui.search.trim().to_lowercase();
+        let games = self.clipper.library.games();
+        let game_index = filter_index(&mut self.clips_ui.game_filter, &games);
+        let game = self.clips_ui.game_filter.clone();
+        let search = self.clips_ui.search.clone();
         let kind = self.clips_ui.kind_filter;
         let recordings = self.showing_recordings();
         // Recordings aren't sorted by game; the game filter is hidden for them.
         let game = game.filter(|_| !recordings);
         let all_tags = self.shown_library().tags();
-        if self.clips_ui.tag_filter > all_tags.len() {
-            self.clips_ui.tag_filter = 0;
-        }
-        let tag = self
-            .clips_ui
-            .tag_filter
-            .checked_sub(1)
-            .and_then(|i| all_tags.get(i));
-        let shown: Vec<estream_clips::Clip> = self
+        let tag_index = filter_index(&mut self.clips_ui.tag_filter, &all_tags);
+        let tag = self.clips_ui.tag_filter.clone();
+        let mut total = 0;
+        let mut shown: Vec<(estream_clips::Clip, String)> = self
             .shown_library()
             .clips()
             .iter()
             .filter(|c| !self.recording_in_progress(&c.path))
-            .filter(|c| game.is_none_or(|g| c.meta.game.as_deref() == Some(g.as_str())))
+            .inspect(|_| total += 1)
+            .filter(|c| {
+                game.as_ref()
+                    .is_none_or(|g| c.meta.game.as_deref() == Some(g.as_str()))
+            })
             .filter(|c| match (recordings, kind) {
                 (false, 1) => c.meta.trigger == Trigger::Auto,
                 (false, 2) => c.meta.trigger == Trigger::Manual,
                 (false, 3) | (true, 1) => c.meta.favorite,
                 _ => true,
             })
-            .filter(|c| tag.is_none_or(|t| c.meta.has_tag(t)))
-            .filter(|c| search.is_empty() || self.entry_title(c).to_lowercase().contains(&search))
-            .cloned()
+            .filter(|c| tag.as_ref().is_none_or(|t| c.meta.has_tag(t)))
+            .map(|c| (c.clone(), self.entry_title(c)))
+            .filter(|(c, title)| matches_search(&search, title, &c.meta))
             .collect();
+        let sort = self.library_sort();
+        sort.apply(&mut shown);
+        // Gone, or hidden by the search or a filter: its details close.
         if self
             .clips_ui
             .selected
             .as_ref()
-            .is_some_and(|p| self.shown_library().get(p).is_none())
+            .is_some_and(|p| shown.iter().all(|(c, _)| c.path != *p))
         {
+            if self.store_clip_title() {
+                // The new title can change what matches.
+                return self.refresh_clips();
+            }
             self.clips_ui.select(None);
+            self.set_clip_fullscreen(false);
         }
-        self.clips_ui.visible = shown.iter().map(|c| c.path.clone()).collect();
+        self.clips_ui.visible = shown.iter().map(|(c, _)| c.path.clone()).collect();
         self.clips_ui.retain_picked();
-        let titles: Vec<String> = shown.iter().map(|c| self.entry_title(c)).collect();
+        // One left over from a selection isn't a selection.
+        if self.clips_ui.selected.is_none() && !self.clips_ui.multi() {
+            self.clips_ui.picked.clear();
+        }
+        let matches = if self.clips_ui.filtering() {
+            format!(
+                "{} of {total} {}s",
+                shown.len(),
+                if recordings { "recording" } else { "clip" }
+            )
+        } else {
+            String::new()
+        };
         let picked = self.clips_ui.picked.clone();
         let size = |b: u64| {
             if b >= 1_000_000_000 {
@@ -10010,8 +10038,7 @@ impl App {
             }
         };
         let rows: Vec<ClipRow> = shown
-            .iter()
-            .zip(titles)
+            .into_iter()
             .map(|(c, title)| {
                 let thumb = c.thumbnail.as_ref().and_then(|t| self.clips_ui.thumb(t));
                 // A recording's length shows once its details are worked out.
@@ -10115,8 +10142,12 @@ impl App {
         };
         w.set_clips_form(ClipsForm {
             items: ModelRc::new(VecModel::from(rows)),
-            games: strings(games),
-            game_filter: self.clips_ui.game_filter as i32,
+            games: strings(
+                std::iter::once("All games".to_owned())
+                    .chain(games)
+                    .collect(),
+            ),
+            game_filter: game_index as i32,
             kind_filter: self.clips_ui.kind_filter as i32,
             list: self.clips_ui.list,
             tags: strings(
@@ -10124,7 +10155,12 @@ impl App {
                     .chain(all_tags.iter().cloned())
                     .collect(),
             ),
-            tag_filter: self.clips_ui.tag_filter as i32,
+            tag_filter: tag_index as i32,
+            sort: LibrarySort::ALL
+                .iter()
+                .position(|s| *s == sort)
+                .unwrap_or(0) as i32,
+            matches: matches.into(),
             search: self.clips_ui.search.clone().into(),
             selected: index,
             picked_count: self.clips_ui.picked.len() as i32,
@@ -10261,7 +10297,7 @@ impl App {
                 if recordings != self.clips_ui.recordings {
                     self.clips_ui.recordings = recordings;
                     self.clips_ui.kind_filter = 0;
-                    self.clips_ui.tag_filter = 0;
+                    self.clips_ui.tag_filter = None;
                     self.clips_ui.picked.clear();
                     self.clips_ui.select(None);
                     if recordings {
@@ -10276,9 +10312,31 @@ impl App {
                 self.settings.clips.library_list = self.clips_ui.list;
                 self.settings.save(&self.paths.settings());
             }
-            "filter-game" => self.clips_ui.game_filter = i,
+            // The lists start with "All …".
+            "filter-game" => {
+                self.clips_ui.game_filter = i
+                    .checked_sub(1)
+                    .and_then(|i| self.clipper.library.games().get(i).cloned());
+            }
             "filter-kind" => self.clips_ui.kind_filter = i,
-            "filter-tag" => self.clips_ui.tag_filter = i,
+            "filter-tag" => {
+                self.clips_ui.tag_filter = i
+                    .checked_sub(1)
+                    .and_then(|i| self.shown_library().tags().get(i).cloned());
+            }
+            "filter-clear" => self.clips_ui.clear_filters(),
+            "sort" => {
+                let sort = crate::clips::LibrarySort::ALL
+                    .get(i)
+                    .copied()
+                    .unwrap_or_default();
+                if self.showing_recordings() {
+                    self.settings.clips.recordings_sort = sort;
+                } else {
+                    self.settings.clips.library_sort = sort;
+                }
+                self.settings.save(&self.paths.settings());
+            }
             "play" => {
                 // Double-click on a tile: select it and play it here.
                 if let Some(p) = at(self) {

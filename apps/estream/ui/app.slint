@@ -1169,21 +1169,33 @@ export component AppWindow inherits Window {
         }
     }
 
-    if root.clips-open: ClipsDialog {
-        as-page: true;
+    if root.clips-open: FocusScope {
         // Over the whole window while the Live deck covers the sidebar.
         x: root.deck-visible ? 0px : root.sidebar-width;
         width: root.width - self.x;
-        form: root.clips-form;
-        player: root.clip-player;
-        scrub: root.clip-scrub;
-        fullscreen: root.clip-fullscreen;
-        action(f, i, v) => { root.clips-action(f, i, v); }
-        text(f, s) => { root.clips-text(f, s); }
-        dismiss => {
-            root.clips-action("close", 0, 0);
-            root.clips-open = false;
-            main-keys.focus();
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        // Ctrl+F searches, also while another field has the keyboard.
+        capture-key-pressed(e) => {
+            if (!root.clip-fullscreen && e.modifiers.control && !e.modifiers.alt && !e.modifiers.shift && (e.text == "f" || e.text == "F")) {
+                clips-page.focus-search();
+                return EventResult.accept;
+            }
+            return EventResult.reject;
+        }
+        clips-page := ClipsDialog {
+            as-page: true;
+            form: root.clips-form;
+            player: root.clip-player;
+            scrub: root.clip-scrub;
+            fullscreen: root.clip-fullscreen;
+            action(f, i, v) => { root.clips-action(f, i, v); }
+            text(f, s) => { root.clips-text(f, s); }
+            dismiss => {
+                root.clips-action("close", 0, 0);
+                root.clips-open = false;
+                main-keys.focus();
+            }
         }
     }
 

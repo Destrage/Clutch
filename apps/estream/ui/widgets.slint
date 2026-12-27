@@ -323,6 +323,12 @@ export component TextField inherits Rectangle {
     callback picked(string);
     forward-focus: input;
 
+    /// Focuses the field with its text selected, so typing replaces it.
+    public function focus-all() {
+        input.focus();
+        input.select-all();
+    }
+
     /// Completes the placeholder at the cursor to `{name}`.
     public function pick(name: string) {
         let fill = VarHints.fill(input.text, input.cursor-position-byte-offset, name);
