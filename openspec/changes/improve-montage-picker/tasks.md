@@ -16,4 +16,4 @@
 ## 4. Check
 - [x] 4.1 `openspec validate improve-montage-picker --strict`, clippy and the app's tests
 - [x] 4.2 Off-screen check at 1920, 1440 and 980 px wide
-- [ ] 4.3 In the app with 400 clips: search, pick over several searches, create the montage
+- [x] 4.3 In the app with 400 clips: search, pick over several searches, create the montage

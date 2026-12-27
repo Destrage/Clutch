@@ -274,6 +274,8 @@ export component AppWindow inherits Window {
     in-out property <bool> deck-edit;
     /// The section shown beside the sidebar.
     property <string> page: root.settings-open ? "settings" : root.clips-open ? "clips" : root.montage-open ? "montages" : root.automation-open ? "automation" : "studio";
+    // A button that opened another page is gone with its page and can't clear its own tooltip.
+    changed page => { Hint.text = ""; }
     property <length> sidebar-width: 76px * Theme.grow;
     /// Leaves Clips or Montages (whichever is open) for the studio.
     public function close-pages() {
