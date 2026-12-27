@@ -78,28 +78,28 @@ canvas, its scenes or the preview. Scaling SHALL run on the GPU.
 - **WHEN** an output is set to half fps on a 30 fps canvas
 - **THEN** it is encoded at 30 fps, since only canvases of 48 fps or more are halved
 
-### Requirement: Low-End PC Profile
-The system SHALL offer a Low-end PC profile, lighter than Gaming, that encodes outputs at 720p
+### Requirement: Basic Profile
+The system SHALL offer a Basic profile, lighter than Gaming, that encodes outputs at 720p
 and half the canvas fps with the fastest encoder preset, uses a 30 s replay buffer, and draws
 the preview at 15 fps while live or recording. On applying it, the system SHALL list heavier
 features in the current setup as optional changes that are off by default.
 
 #### Scenario: Suggestions not applied by default
-- **WHEN** the user applies Low-end PC on a setup that uses strong noise suppression
+- **WHEN** the user applies Basic on a setup that uses strong noise suppression
 - **THEN** the confirmation offers to switch it to standard, unticked, and noise suppression is unchanged unless the user ticks it
 
-### Requirement: Low-End PC Recommendation
-Optimize for this PC SHALL recommend Low-end PC for PCs without a hardware encoder and with 4
+### Requirement: Basic Recommendation
+Optimize for this PC SHALL recommend Basic for PCs without a hardware encoder and with 4
 cores or fewer, with under 8 GB of memory, or with only an integrated GPU that cannot encode
-HEVC. The lighter-profile action on overload alerts SHALL step from Gaming to Low-end PC.
+HEVC. The lighter-profile action on overload alerts SHALL step from Gaming to Basic.
 
 #### Scenario: Old laptop
 - **WHEN** Optimize for this PC runs on a 4-core laptop with 8 GB and only an integrated GPU that has no HEVC encoder
-- **THEN** it recommends Low-end PC and lists each setting it will change, before and after
+- **THEN** it recommends Basic and lists each setting it will change, before and after
 
 #### Scenario: Stepping down from Gaming
 - **WHEN** an encoder-overload alert appears during a game while the Gaming profile is active
-- **THEN** its "Use a lighter profile" action switches to Low-end PC after confirmation
+- **THEN** its "Use a lighter profile" action switches to Basic after confirmation
 
 ### Requirement: Simulated Hardware
 For development and testing, the system SHALL read `CLUTCH_SIMULATE_HW` and, when set, report
@@ -108,7 +108,7 @@ asked. The log and the Performance page SHALL say that the hardware is simulated
 
 #### Scenario: Simulate a PC without hardware encoders
 - **WHEN** Clutch starts with `CLUTCH_SIMULATE_HW=cores=2,memory=4,no-hw-encoders`
-- **THEN** the Performance page shows "Simulated hardware", no hardware encoder is offered, and Optimize recommends Low-end PC
+- **THEN** the Performance page shows "Simulated hardware", no hardware encoder is offered, and Optimize recommends Basic
 
 ### Requirement: Graphics Card Choice
 On PCs with two or more GPUs, Settings → Performance SHALL offer the graphics card Clutch

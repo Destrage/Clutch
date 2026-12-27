@@ -365,6 +365,36 @@ impl Command {
             set: vec![(var.id, value)],
         })
     }
+
+    /// Deletes a scene and the sources only it uses, as one step: left behind, they would keep
+    /// running (a browser page, a camera) with nothing in the studio showing them.
+    pub fn delete_scene(project: &Project, scene: SceneId) -> Command {
+        Self::with_sources_of(project, &[scene], Command::RemoveScene { scene })
+    }
+
+    /// Deletes a canvas with its scenes and the sources only they use, as one step.
+    pub fn delete_canvas(project: &Project, canvas: CanvasId) -> Command {
+        let scenes: Vec<SceneId> = project.scenes_of(canvas).map(|s| s.id).collect();
+        Self::with_sources_of(project, &scenes, Command::RemoveCanvas { canvas })
+    }
+
+    /// `remove` (which takes `scenes` out), then the sources no other scene uses. Sources
+    /// heard in every scene stay.
+    fn with_sources_of(project: &Project, scenes: &[SceneId], remove: Command) -> Command {
+        let mut commands = vec![remove];
+        commands.extend(
+            project
+                .sources
+                .iter()
+                .filter(|s| !s.audio.global)
+                .filter(|s| {
+                    let uses = project.items_using(s.id);
+                    !uses.is_empty() && uses.iter().all(|(scene, _)| scenes.contains(scene))
+                })
+                .map(|s| Command::RemoveSource { source: s.id }),
+        );
+        Command::Batch { commands }
+    }
 }
 
 fn article(label: &str) -> String {
@@ -1336,6 +1366,54 @@ mod tests {
 
         applied.inverse.apply(&mut p).unwrap();
         assert_eq!(p, before, "source, items, ids and order fully restored");
+    }
+
+    #[test]
+    fn deleting_a_scene_or_canvas_takes_the_sources_only_it_uses() {
+        let (mut p, scene_a) = project();
+        let canvas = p.canvases[0].id;
+        let scene_b = Scene::new("B", canvas);
+        let b = scene_b.id;
+        Command::AddScene {
+            scene: scene_b,
+            index: 1,
+        }
+        .apply(&mut p)
+        .unwrap();
+        let [only_a, shared, global, unplaced] = [0; 4].map(|_| add_source(&mut p));
+        p.sources
+            .iter_mut()
+            .find(|s| s.id == global)
+            .unwrap()
+            .audio
+            .global = true;
+        for (scene, source) in [
+            (scene_a, only_a),
+            (scene_a, shared),
+            (scene_a, global),
+            (b, shared),
+        ] {
+            Command::AddItem {
+                scene,
+                parent: None,
+                index: usize::MAX,
+                item: SceneItem::group("G", vec![SceneItem::source(source)]),
+            }
+            .apply(&mut p)
+            .unwrap();
+        }
+        let before = p.clone();
+        let left = |p: &Project| p.sources.iter().map(|s| s.id).collect::<Vec<_>>();
+
+        let applied = Command::delete_scene(&p, scene_a).apply(&mut p).unwrap();
+        assert_eq!(left(&p), [shared, global, unplaced]);
+        applied.inverse.apply(&mut p).unwrap();
+        assert_eq!(p, before, "one undo brings the scene and its sources back");
+
+        let applied = Command::delete_canvas(&p, canvas).apply(&mut p).unwrap();
+        assert_eq!(left(&p), [global, unplaced]);
+        applied.inverse.apply(&mut p).unwrap();
+        assert_eq!(p, before);
     }
 
     #[test]

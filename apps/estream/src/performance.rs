@@ -9,7 +9,7 @@ use estream_project::SourceDef;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Profile {
-    LowEnd,
+    Basic,
     Gaming,
     Balanced,
     Quality,
@@ -17,7 +17,7 @@ pub enum Profile {
 
 impl Profile {
     pub const ALL: [Profile; 4] = [
-        Profile::LowEnd,
+        Profile::Basic,
         Profile::Gaming,
         Profile::Balanced,
         Profile::Quality,
@@ -25,7 +25,7 @@ impl Profile {
 
     pub fn label(self) -> &'static str {
         match self {
-            Profile::LowEnd => "Low-end PC",
+            Profile::Basic => "Basic",
             Profile::Gaming => "Gaming",
             Profile::Balanced => "Balanced",
             Profile::Quality => "Quality",
@@ -39,8 +39,8 @@ impl Profile {
     /// The next profile that costs the game less.
     pub fn lighter(self) -> Option<Profile> {
         match self {
-            Profile::LowEnd => None,
-            Profile::Gaming => Some(Profile::LowEnd),
+            Profile::Basic => None,
+            Profile::Gaming => Some(Profile::Basic),
             Profile::Balanced => Some(Profile::Gaming),
             Profile::Quality => Some(Profile::Balanced),
         }
@@ -49,7 +49,7 @@ impl Profile {
     /// The size and frame rate this profile encodes every output at.
     pub fn output(self) -> (OutputSize, bool) {
         match self {
-            Profile::LowEnd => (OutputSize::P720, true),
+            Profile::Basic => (OutputSize::P720, true),
             _ => (OutputSize::Canvas, false),
         }
     }
@@ -272,7 +272,7 @@ fn hybrid_igpu(gpus: &[estream_gpu::GpuInfo]) -> Option<u32> {
 /// The profile Optimize picks. Quality is never picked automatically: it trades encoder
 /// headroom for picture quality, and the point of optimizing is to leave the game alone.
 ///
-/// Low-end PC: no hardware encoder and 4 cores or fewer (the CPU encodes next to the game),
+/// Basic: no hardware encoder and 4 cores or fewer (the CPU encodes next to the game),
 /// under 8 GB of memory, or only an integrated GPU too old to encode HEVC (its media engine
 /// is a generation or more behind). Other weak PCs get Gaming.
 pub fn recommend(hw: &Hardware) -> Profile {
@@ -280,7 +280,7 @@ pub fn recommend(hw: &Hardware) -> Profile {
     let little_memory = hw.memory_gb().is_some_and(|gb| gb < 8.0);
     let old_igpu = hw.integrated && !hw.hw_hevc;
     if (no_hw && hw.cores <= 4) || little_memory || old_igpu {
-        Profile::LowEnd
+        Profile::Basic
     } else if no_hw || hw.cores < 4 {
         Profile::Gaming
     } else {
@@ -393,8 +393,8 @@ pub struct Covered {
     pub streams: Vec<StreamCovered>,
 }
 
-/// The Low-end PC profile draws the preview at this rate while live or recording.
-pub const LOW_END_PREVIEW_FPS: u32 = 15;
+/// The Basic profile draws the preview at this rate while live or recording.
+pub const BASIC_PREVIEW_FPS: u32 = 15;
 
 impl Covered {
     pub fn read(s: &Settings) -> Self {
@@ -450,10 +450,10 @@ impl Covered {
     /// `profile` applied over `self`. `bitrates` holds each destination's recommended bitrate
     /// at the profile's output size (`None` keeps the current one, e.g. for a custom server).
     pub fn with_profile(&self, profile: Profile, hw: &Hardware, bitrates: &[Option<u32>]) -> Self {
-        // Low-end PC uses the fastest preset too; its savings come from encoding 720p at
+        // Basic uses the fastest preset too; its savings come from encoding 720p at
         // half the fps, which also suits the software encoder (it has no presets).
         let (quality, preset, buffer) = match profile {
-            Profile::LowEnd => (23, Preset::Performance, 30),
+            Profile::Basic => (23, Preset::Performance, 30),
             Profile::Gaming => (23, Preset::Performance, 60),
             Profile::Balanced => (20, Preset::Balanced, 120),
             Profile::Quality => (18, Preset::Quality, 120),
@@ -484,8 +484,8 @@ impl Covered {
             replay_size: size,
             replay_half_fps: half_fps,
             clip_buffer: if small_memory { buffer.min(60) } else { buffer },
-            preview_live_fps: if profile == Profile::LowEnd {
-                LOW_END_PREVIEW_FPS
+            preview_live_fps: if profile == Profile::Basic {
+                BASIC_PREVIEW_FPS
             } else {
                 0
             },
@@ -513,7 +513,7 @@ impl Covered {
                 || (*p == Profile::Quality && self.rec_codec == VideoCodec::Hevc);
             // Little memory shortens the longer buffers to 60 s.
             let buffer = self.clip_buffer == t.clip_buffer
-                || (*p != Profile::LowEnd && self.clip_buffer == 60);
+                || (*p != Profile::Basic && self.clip_buffer == 60);
             let streams = self.streams.iter().zip(&t.streams).all(|(a, b)| {
                 a.encoder == b.encoder
                     && a.preset == b.preset
@@ -657,7 +657,7 @@ fn preview_label(fps: u32) -> String {
     }
 }
 
-/// A heavier feature in the current setup that the Low-end PC profile offers to lighten.
+/// A heavier feature in the current setup that the Basic profile offers to lighten.
 /// Never applied without the user ticking it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Suggestion {
@@ -726,7 +726,7 @@ impl Suggestion {
     }
 }
 
-/// What in `sources` the Low-end PC profile offers to lighten.
+/// What in `sources` the Basic profile offers to lighten.
 pub fn suggestions(sources: &[SourceDef]) -> Vec<Suggestion> {
     use estream_engine::audio_engine::filters::NOISE_STRONG;
     let strong: Vec<(SourceId, String)> = sources
@@ -847,24 +847,24 @@ mod tests {
     }
 
     #[test]
-    fn no_hardware_encoder_and_few_cores_is_low_end() {
-        assert_eq!(recommend(&pc(false, 4, 16)), Profile::LowEnd);
-        assert_eq!(recommend(&pc(false, 2, 16)), Profile::LowEnd);
+    fn no_hardware_encoder_and_few_cores_is_basic() {
+        assert_eq!(recommend(&pc(false, 4, 16)), Profile::Basic);
+        assert_eq!(recommend(&pc(false, 2, 16)), Profile::Basic);
         // More cores can carry the software encoder at Gaming.
         assert_eq!(recommend(&pc(false, 6, 16)), Profile::Gaming);
     }
 
     #[test]
-    fn little_memory_is_low_end() {
-        assert_eq!(recommend(&pc(true, 8, 4)), Profile::LowEnd);
-        assert_eq!(recommend(&pc(true, 16, 6)), Profile::LowEnd);
+    fn little_memory_is_basic() {
+        assert_eq!(recommend(&pc(true, 8, 4)), Profile::Basic);
+        assert_eq!(recommend(&pc(true, 16, 6)), Profile::Basic);
         assert_eq!(recommend(&pc(true, 8, 8)), Profile::Balanced);
     }
 
     #[test]
-    fn old_integrated_gpu_is_low_end() {
+    fn old_integrated_gpu_is_basic() {
         // The spec's old laptop: 4 cores, 8 GB, only an integrated GPU without HEVC.
-        assert_eq!(recommend(&old_laptop(4, 8)), Profile::LowEnd);
+        assert_eq!(recommend(&old_laptop(4, 8)), Profile::Basic);
         // A current integrated GPU (HEVC encode) on a decent laptop isn't.
         let current = Hardware {
             hw_hevc: true,
@@ -880,9 +880,9 @@ mod tests {
     }
 
     #[test]
-    fn low_end_is_lighter_than_gaming() {
+    fn basic_is_lighter_than_gaming() {
         let hw = pc(true, 16, 32);
-        let l = covered(1).with_profile(Profile::LowEnd, &hw, &[]);
+        let l = covered(1).with_profile(Profile::Basic, &hw, &[]);
         let g = covered(1).with_profile(Profile::Gaming, &hw, &[]);
         assert_eq!((l.rec_size, l.rec_half_fps), (OutputSize::P720, true));
         assert_eq!((l.replay_size, l.replay_half_fps), (OutputSize::P720, true));
@@ -891,11 +891,11 @@ mod tests {
             (OutputSize::P720, true)
         );
         assert_eq!(l.clip_buffer, 30);
-        assert_eq!(l.preview_live_fps, LOW_END_PREVIEW_FPS);
+        assert_eq!(l.preview_live_fps, BASIC_PREVIEW_FPS);
         assert_eq!(l.rec_preset, Preset::Performance);
         assert_eq!((g.rec_size, g.preview_live_fps), (OutputSize::Canvas, 0));
-        assert_eq!(Profile::Gaming.lighter(), Some(Profile::LowEnd));
-        assert_eq!(Profile::LowEnd.lighter(), None);
+        assert_eq!(Profile::Gaming.lighter(), Some(Profile::Basic));
+        assert_eq!(Profile::Basic.lighter(), None);
     }
 
     #[test]
@@ -905,16 +905,16 @@ mod tests {
         assert_eq!(gaming.profile(&hw), Some(Profile::Gaming));
         gaming.streams[0].size = OutputSize::P480;
         assert_eq!(gaming.profile(&hw), None);
-        let mut low = covered(1).with_profile(Profile::LowEnd, &hw, &[]);
+        let mut low = covered(1).with_profile(Profile::Basic, &hw, &[]);
         low.preview_live_fps = 0;
         assert_eq!(low.profile(&hw), None);
     }
 
     #[test]
-    fn low_end_lists_the_size_and_preview_changes() {
+    fn basic_lists_the_size_and_preview_changes() {
         let hw = pc(true, 16, 32);
         let now = covered(1);
-        let to = now.with_profile(Profile::LowEnd, &hw, &[Some(3_000)]);
+        let to = now.with_profile(Profile::Basic, &hw, &[Some(3_000)]);
         let lines = now.changes(&to, &["Twitch".into()], &[]);
         for expected in [
             "Recording size: Same as canvas → 720p",
@@ -945,7 +945,7 @@ mod tests {
             "{}",
             hw.summary()
         );
-        assert_eq!(recommend(&hw), Profile::LowEnd);
+        assert_eq!(recommend(&hw), Profile::Basic);
         assert_eq!(Simulated::parse(""), None);
         // Only what is given changes.
         let hw = pc(true, 16, 32).simulate(&Simulated::parse("memory=6").unwrap());

@@ -774,7 +774,8 @@ pub fn slows_off_air(settings: &Value) -> bool {
         .unwrap_or_else(|| {
             let s = BrowserSettings::parse(settings);
             let file = s.file.trim();
-            !file.is_empty() && s.serves(Path::new(file))
+            // A template page's address (`template:frost/live/index.html`) isn't a path yet.
+            !file.is_empty() && s.serves(&page_fields::resolve(file))
         })
 }
 
@@ -1079,6 +1080,23 @@ mod tests {
                 .page()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn template_pages_slow_down_off_air() {
+        let root = std::env::temp_dir().join(format!("clutch-templates-{}", std::process::id()));
+        let page = root.join("frost").join("live");
+        std::fs::create_dir_all(&page).unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(page.join("clutch.json"), "{}").unwrap_or_else(|e| panic!("{e}"));
+        page_fields::set_template_root(root.clone());
+        let mut settings = serde_json::json!({ "file": "template:frost/live/index.html" });
+        assert!(slows_off_air(&settings));
+        settings["slow_off_air"] = false.into();
+        assert!(!slows_off_air(&settings), "the user's choice wins");
+        assert!(!slows_off_air(
+            &serde_json::json!({ "url": "https://example.com" })
+        ));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

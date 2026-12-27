@@ -1462,7 +1462,7 @@ export component SettingsDialog inherits Modal {
     property <bool> reveal-password: false;
     // The performance profiles, lightest first (the order of `Profile::ALL`).
     property <[{name: string, detail: string}]> profiles: [
-        { name: "Low-end PC", detail: "For older laptops: 720p at 30 fps, a 30 s clip buffer and a calmer preview while live." },
+        { name: "Basic", detail: "For older laptops: 720p at 30 fps, a 30 s clip buffer and a calmer preview while live." },
         { name: "Gaming", detail: "Light on your game: the encoder's fastest setting and a 60 s clip buffer." },
         { name: "Balanced", detail: "Good quality at little cost to your game, with a 120 s clip buffer." },
         { name: "Quality", detail: "Best-looking recordings for strong PCs; the encoder works harder." },
