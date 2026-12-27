@@ -399,9 +399,15 @@ impl Connection {
                 .map_err(|e| setup(e.into()))?;
             stream.set_parameters(spec.parameters.clone());
             stream.set_time_base(spec.time_base);
-            // SAFETY: resetting the codec tag lets the muxer pick its own (as in `Muxer`).
+            // SAFETY: resetting the codec tag lets the muxer pick its own (as in `Muxer`). The
+            // frame rate goes into the stream's metadata, which services read to prepare the
+            // video for viewers; the muxer only takes it from the stream.
             unsafe {
-                (*stream.parameters().as_ptr().cast_mut()).codec_tag = 0;
+                let raw = stream.as_mut_ptr();
+                (*(*raw).codecpar).codec_tag = 0;
+                if spec.is_video {
+                    (*raw).avg_frame_rate = (*(*raw).codecpar).framerate;
+                }
             }
         }
         let mut options = Dictionary::new();
@@ -721,6 +727,39 @@ mod tests {
             max_retries: max,
             ..StreamSettings::default()
         })
+    }
+
+    #[test]
+    fn the_stream_says_its_frame_rate() {
+        // The same header goes to a server; a file is easier to read back.
+        let path = std::env::temp_dir().join(format!("clutch-header-{}.flv", std::process::id()));
+        let mut parameters = ffmpeg::codec::Parameters::new();
+        // SAFETY: plain fields of parameters owned here.
+        unsafe {
+            let p = parameters.as_mut_ptr();
+            (*p).codec_type = ffmpeg::ffi::AVMediaType::AVMEDIA_TYPE_VIDEO;
+            (*p).codec_id = ffmpeg::ffi::AVCodecID::AV_CODEC_ID_H264;
+            ((*p).width, (*p).height) = (1280, 720);
+            (*p).framerate = ffmpeg::ffi::AVRational { num: 60, den: 1 };
+        }
+        let spec = StreamSpec::new(parameters, ffmpeg::Rational(1, 60), true);
+        let abort = Arc::new(Abort {
+            stop: StopFlags {
+                session: Arc::default(),
+                own: Arc::default(),
+            },
+            since: Mutex::new(None),
+        });
+        let url = path.to_string_lossy();
+        Connection::open(&url, Protocol::Rtmp, "", 6_000, &[spec], abort)
+            .unwrap_or_else(|e| panic!("{e}"))
+            .finish();
+        let bytes = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        // "framerate" as a number (0), 60.0.
+        let mut wanted = b"framerate\0".to_vec();
+        wanted.extend(60f64.to_be_bytes());
+        assert!(bytes.windows(wanted.len()).any(|w| w == wanted));
     }
 
     #[test]
