@@ -1001,6 +1001,10 @@ export struct ClipsForm {
     tags: [string],
     tag-filter: int,
     search: string,
+    /// 0 newest, 1 oldest, 2 longest, 3 shortest, 4 largest, 5 title.
+    sort: int,
+    /// "12 of 84 clips" while the search or a filter is on, else "".
+    matches: string,
     /// Index into `items`, -1 = none.
     selected: int,
     /// How many entries are picked (more than one: the selection panel shows).

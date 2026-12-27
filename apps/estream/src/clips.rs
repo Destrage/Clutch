@@ -1029,17 +1029,95 @@ fn make_scrub_strip(clip: &Path, duration: f64, dir: &Path) -> Result<Vec<PathBu
     Ok(files)
 }
 
+/// The order of the Clips view.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LibrarySort {
+    #[default]
+    Newest,
+    Oldest,
+    Longest,
+    Shortest,
+    Largest,
+    Title,
+}
+
+impl LibrarySort {
+    /// In the order of the Sort list in `clips.slint`.
+    pub const ALL: [Self; 6] = [
+        Self::Newest,
+        Self::Oldest,
+        Self::Longest,
+        Self::Shortest,
+        Self::Largest,
+        Self::Title,
+    ];
+
+    /// Sorts entries (with their titles) that come newest first; equal ones stay that way.
+    /// Entries whose length isn't known yet come last by length.
+    pub fn apply(self, entries: &mut [(estream_clips::Clip, String)]) {
+        let unknown = |c: &estream_clips::Clip| c.meta.duration <= 0.0;
+        match self {
+            Self::Newest => {}
+            Self::Oldest => entries.reverse(),
+            Self::Longest => {
+                entries.sort_by(|(a, _), (b, _)| b.meta.duration.total_cmp(&a.meta.duration));
+            }
+            Self::Shortest => entries.sort_by(|(a, _), (b, _)| {
+                unknown(a)
+                    .cmp(&unknown(b))
+                    .then(a.meta.duration.total_cmp(&b.meta.duration))
+            }),
+            Self::Largest => entries.sort_by_key(|(c, _)| std::cmp::Reverse(c.size)),
+            Self::Title => entries.sort_by_cached_key(|(_, title)| title.to_lowercase()),
+        }
+    }
+}
+
+/// Whether every word of `search` is in the entry's title, game, tags or event names.
+pub fn matches_search(search: &str, title: &str, meta: &ClipMeta) -> bool {
+    let mut words = search.split_whitespace().peekable();
+    if words.peek().is_none() {
+        return true;
+    }
+    // One per line, so a word never matches across two of them.
+    let mut text = title.to_owned();
+    for part in meta.game.iter().chain(&meta.tags) {
+        text.push('\n');
+        text.push_str(part);
+    }
+    for event in &meta.events {
+        text.push('\n');
+        text.push_str(&event.kind.label());
+    }
+    let text = text.to_lowercase();
+    words.all(|w| text.contains(&w.to_lowercase()))
+}
+
+/// Where `chosen` is in a filter list that starts with "All …" (0 when nothing is chosen).
+/// Clears the choice when it isn't in `names` any more.
+pub fn filter_index(chosen: &mut Option<String>, names: &[String]) -> usize {
+    let at = chosen
+        .as_ref()
+        .and_then(|c| names.iter().position(|n| n.eq_ignore_ascii_case(c)));
+    if at.is_none() {
+        *chosen = None;
+    }
+    at.map_or(0, |i| i + 1)
+}
+
 /// State of the Clips view (filters, selection, trim, frame preview, thumbnail cache).
 pub struct ClipsUi {
     /// The Recordings tab is open (else the Clips tab).
     pub recordings: bool,
     /// List rows instead of the grid.
     pub list: bool,
-    pub game_filter: usize,
+    /// The game shown (`None` = all). Kept by name: the list of games changes.
+    pub game_filter: Option<String>,
     /// Clips: 0 all, 1 automatic, 2 manual, 3 favorites. Recordings: 0 all, 1 favorites.
     pub kind_filter: usize,
-    /// 0 = any tag, else the tag at `index - 1` of the shown library's tags.
-    pub tag_filter: usize,
+    /// The tag shown (`None` = all).
+    pub tag_filter: Option<String>,
     pub search: String,
     pub selected: Option<PathBuf>,
     /// A title being typed, not saved yet, and the entry it is for.
@@ -1207,9 +1285,9 @@ impl Default for ClipsUi {
         Self {
             recordings: false,
             list: false,
-            game_filter: 0,
+            game_filter: None,
             kind_filter: 0,
-            tag_filter: 0,
+            tag_filter: None,
             search: String::new(),
             selected: None,
             title_draft: None,
@@ -1369,6 +1447,22 @@ impl ClipsUi {
         }
         self.picked = vec![path.clone()];
         Some(path)
+    }
+
+    /// Shows everything again: no search, no filters.
+    pub fn clear_filters(&mut self) {
+        self.search.clear();
+        self.game_filter = None;
+        self.kind_filter = 0;
+        self.tag_filter = None;
+    }
+
+    /// Whether the search or a filter is on (the game filter is only for clips).
+    pub fn filtering(&self) -> bool {
+        !self.search.trim().is_empty()
+            || (self.game_filter.is_some() && !self.recordings)
+            || self.kind_filter != 0
+            || self.tag_filter.is_some()
     }
 
     /// Keeps only picked entries that are still shown.
@@ -1875,6 +1969,99 @@ mod tests {
         let mut ui = ClipsUi::default();
         ui.select(Some((Path::new(path), 30.0)));
         ui
+    }
+
+    #[test]
+    fn search_matches_every_word_anywhere() {
+        let meta = ClipMeta {
+            game: Some("Valorant".into()),
+            tags: vec!["Funny".into()],
+            events: vec![
+                ClipMark {
+                    kind: EventKind::Ace,
+                    at: 1.0,
+                },
+                ClipMark {
+                    kind: EventKind::MultiKill { n: 2 },
+                    at: 2.0,
+                },
+            ],
+            ..Default::default()
+        };
+        let hit = |s: &str| matches_search(s, "Last round", &meta);
+        assert!(hit("") && hit("   "));
+        assert!(hit("valorant ace") && hit("ACE  valo"));
+        assert!(hit("double kill") && hit("funny round"));
+        assert!(!hit("valorant goal"));
+        // Not across two fields.
+        assert!(!hit("roundvalorant"));
+    }
+
+    fn entry(title: &str, duration: f64, size: u64) -> (estream_clips::Clip, String) {
+        let clip = estream_clips::Clip {
+            path: title.into(),
+            meta: ClipMeta {
+                duration,
+                ..Default::default()
+            },
+            size,
+            thumbnail: None,
+        };
+        (clip, title.to_owned())
+    }
+
+    #[test]
+    fn sorts_the_library() {
+        let order = |sort: LibrarySort| {
+            // Newest first, as the library lists them; "new" has no known length yet.
+            let mut e = vec![
+                entry("new", 0.0, 5),
+                entry("Beta", 10.0, 9),
+                entry("alpha", 30.0, 1),
+                entry("Gamma", 10.0, 7),
+            ];
+            sort.apply(&mut e);
+            e.into_iter().map(|(_, t)| t).collect::<Vec<_>>().join(" ")
+        };
+        let orders = LibrarySort::ALL.map(order);
+        assert_eq!(
+            orders,
+            [
+                "new Beta alpha Gamma",
+                "Gamma alpha Beta new",
+                "alpha Beta Gamma new",
+                "Beta Gamma alpha new",
+                "Beta Gamma new alpha",
+                "alpha Beta Gamma new",
+            ]
+        );
+    }
+
+    #[test]
+    fn filters_follow_the_name() {
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let mut game = Some("Valorant".to_owned());
+        assert_eq!(filter_index(&mut game, &names(&["Valorant"])), 1);
+        // Another game appears before it.
+        assert_eq!(filter_index(&mut game, &names(&["Apex", "Valorant"])), 2);
+        assert_eq!(filter_index(&mut game, &names(&["Apex"])), 0);
+        assert_eq!(game, None);
+    }
+
+    #[test]
+    fn clearing_filters_shows_everything() {
+        let mut ui = ClipsUi {
+            game_filter: Some("Apex".into()),
+            ..Default::default()
+        };
+        assert!(ui.filtering());
+        ui.recordings = true;
+        assert!(!ui.filtering());
+        ui.search = "ace".into();
+        ui.kind_filter = 1;
+        ui.clear_filters();
+        ui.recordings = false;
+        assert!(!ui.filtering());
     }
 
     #[test]

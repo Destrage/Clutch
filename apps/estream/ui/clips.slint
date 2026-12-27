@@ -357,6 +357,10 @@ export component ClipsDialog inherits Modal {
     in property <bool> fullscreen;
     callback action(string, int, float);
     callback text(string, string);
+    /// Ctrl+F, wherever the keyboard is in the page.
+    public function focus-search() {
+        search-field.focus-all();
+    }
     function toggle-fullscreen() {
         // Away from a text field, so the player's keys work.
         keys.focus();
@@ -378,6 +382,12 @@ export component ClipsDialog inherits Modal {
     property <length> gap: 12px;
     property <length> tile-width: (grid-width - gap * (columns - 1)) / columns;
     property <length> tile-height: (tile-width - 16px) * 9 / 16 + 66px;
+    // Where the library is scrolled to; another search, filter or order starts at the top.
+    property <length> library-y;
+    function filter(what: string, i: int) {
+        root.library-y = 0;
+        root.action(what, i, 0);
+    }
     // Delete asks twice: the first press arms it for a few seconds.
     property <bool> confirm-delete: false;
     property <int> armed-for: -1;
@@ -518,35 +528,78 @@ export component ClipsDialog inherits Modal {
             spacing: 8px;
             HorizontalLayout {
                 spacing: 8px;
-                TextField {
+                search-field := TextField {
                     label: root.form.recordings ? "Search recordings" : "Search clips";
-                    placeholder: "Search titles";
+                    placeholder: root.form.recordings ? "Title, tag, event" : "Title, game, tag, event";
+                    // Typing takes the text away from the form: put it back when it is cleared.
+                    property <string> saved: root.form.search;
+                    changed saved => { if (self.text != root.form.search) { self.text = root.form.search; } }
                     text: root.form.search;
-                    edited(t) => { root.text("search", t); }
+                    edited(t) => {
+                        root.library-y = 0;
+                        root.text("search", t);
+                    }
                 }
                 if !root.form.recordings: Select {
-                    width: 170px;
+                    width: root.grid-width < 640px ? 130px : 170px;
                     label: "Game";
                     options: root.form.games;
                     current-index: root.form.game-filter;
-                    selected(i) => { root.action("filter-game", i, 0); }
+                    selected(i) => { root.filter("filter-game", i); }
                 }
                 if root.form.tags.length > 1: Select {
                     width: 130px;
                     label: "Tag";
                     options: root.form.tags;
                     current-index: root.form.tag-filter;
-                    selected(i) => { root.action("filter-tag", i, 0); }
+                    selected(i) => { root.filter("filter-tag", i); }
                 }
                 Select {
                     width: 130px;
                     label: "Show";
                     options: root.form.recordings ? ["All recordings", "Favorites"] : ["All clips", "Automatic", "Manual", "Favorites"];
                     current-index: root.form.kind-filter;
-                    selected(i) => { root.action("filter-kind", i, 0); }
+                    selected(i) => { root.filter("filter-kind", i); }
                 }
             }
-            if root.form.items.length == 0: VerticalLayout {
+            // What the search and filters leave, and the order.
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: root.form.matches;
+                    color: Theme.text-muted;
+                    font-size: Theme.font-s;
+                    vertical-alignment: center;
+                }
+                if root.form.matches != "" && root.form.items.length > 0: Button {
+                    text: "Clear filters";
+                    kind: "ghost";
+                    clicked => { root.filter("filter-clear", 0); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Text { text: "Sort"; color: Theme.text-muted; font-size: Theme.font-s; vertical-alignment: center; }
+                Select {
+                    width: 130px;
+                    label: "Sort";
+                    options: ["Newest", "Oldest", "Longest", "Shortest", "Largest", "Title A–Z"];
+                    current-index: root.form.sort;
+                    selected(i) => { root.filter("sort", i); }
+                }
+            }
+            if root.form.items.length == 0 && root.form.matches != "": VerticalLayout {
+                vertical-stretch: 1;
+                alignment: center;
+                EmptyState {
+                    icon: Icons.film;
+                    title: root.form.recordings ? "No recordings match" : "No clips match";
+                    body: "Try fewer words, or show everything again.";
+                    HorizontalLayout {
+                        alignment: center;
+                        Button { text: "Clear filters"; clicked => { root.filter("filter-clear", 0); } }
+                    }
+                }
+            }
+            if root.form.items.length == 0 && root.form.matches == "": VerticalLayout {
                 vertical-stretch: 1;
                 alignment: center;
                 EmptyState {
@@ -560,6 +613,7 @@ export component ClipsDialog inherits Modal {
             // Select's value: 0 plain click, 1 Ctrl, 2 Shift.
             if root.form.items.length > 0 && !root.form.list: Flickable {
                 vertical-stretch: 1;
+                content-y <=> root.library-y;
                 content-height: ceil(root.form.items.length / root.columns) * (root.tile-height + root.gap);
                 for c[i] in root.form.items: ClipTile {
                     x: mod(i, root.columns) * (root.tile-width + root.gap);
@@ -577,6 +631,7 @@ export component ClipsDialog inherits Modal {
             }
             if root.form.items.length > 0 && root.form.list: Flickable {
                 vertical-stretch: 1;
+                content-y <=> root.library-y;
                 VerticalLayout {
                     alignment: start;
                     spacing: 2px;

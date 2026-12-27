@@ -761,6 +761,9 @@ pub struct ClipSettings {
     pub library_recordings: bool,
     /// The Clips view lists rows (else the grid).
     pub library_list: bool,
+    /// The order of the Clips tab, and of the Recordings tab.
+    pub library_sort: crate::clips::LibrarySort,
+    pub recordings_sort: crate::clips::LibrarySort,
     /// Played first in every new montage.
     pub montage_intro: Option<PathBuf>,
     /// Played last in every new montage.
@@ -794,6 +797,8 @@ impl Default for ClipSettings {
             not_games: Vec::new(),
             library_recordings: false,
             library_list: false,
+            library_sort: Default::default(),
+            recordings_sort: Default::default(),
             montage_intro: None,
             montage_outro: None,
             short_templates: Vec::new(),
