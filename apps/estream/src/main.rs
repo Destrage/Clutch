@@ -8,6 +8,7 @@ mod app;
 mod backups;
 mod channel;
 mod chat;
+mod clip_picker;
 mod clips;
 mod confirm;
 mod deck_status;

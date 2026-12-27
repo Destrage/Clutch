@@ -2,6 +2,7 @@
 //! montage wizard and the editor. Heavy work (scans, beat detection, assembly, thumbnails,
 //! export) runs on its own threads; [`MontageUi::tick`] picks up the results.
 
+use crate::clip_picker::ClipPicker;
 use crate::ui::{BlockRow, ChipRow, MontageForm, MontageRow, PickRow, RecordingRow, TitleRow};
 use estream_clips::library::{Library, Trigger};
 use estream_gpu::GpuContext;
@@ -44,7 +45,11 @@ pub struct Ctx<'a> {
     pub gpu: &'a GpuContext,
     pub montages: PathBuf,
     pub recordings: PathBuf,
+    /// Files a running recording is still writing.
+    pub recording_now: Vec<PathBuf>,
     pub library: &'a Library,
+    /// The order of the Clips view, which picking clips starts with.
+    pub sort: crate::clips::LibrarySort,
     /// The default intro and outro for new montages.
     pub intro: Option<PathBuf>,
     pub outro: Option<PathBuf>,
@@ -179,9 +184,12 @@ pub struct MontageUi {
     // Wizard
     step: usize,
     source_tab: usize,
-    clips: Vec<PathBuf>,
-    picked_clips: HashSet<PathBuf>,
+    picker: ClipPicker,
     recordings: Vec<Recording>,
+    /// The recording in progress when `recordings` was listed (left out of it).
+    recording_now: Vec<PathBuf>,
+    /// When the library was last compared with the clips listed.
+    library_checked: Instant,
     /// (recording, highlight) in display order.
     highlights: Vec<(PathBuf, Highlight)>,
     picked_highlights: HashSet<(PathBuf, u64)>,
@@ -219,9 +227,10 @@ impl Default for MontageUi {
             montages: Vec::new(),
             step: 0,
             source_tab: 0,
-            clips: Vec::new(),
-            picked_clips: HashSet::new(),
+            picker: ClipPicker::default(),
             recordings: Vec::new(),
+            recording_now: Vec::new(),
+            library_checked: Instant::now(),
             highlights: Vec::new(),
             picked_highlights: HashSet::new(),
             music_path: None,
@@ -328,6 +337,14 @@ fn clock(secs: f64) -> String {
     format!("{}:{:04.1}", (s / 60.0).floor() as u64, s % 60.0)
 }
 
+/// A filter's choices, with the one that shows everything first.
+fn choices(all: &str, names: &[String]) -> ModelRc<SharedString> {
+    let names = names.iter().map(SharedString::from);
+    ModelRc::new(VecModel::from_iter(
+        std::iter::once(all.into()).chain(names),
+    ))
+}
+
 fn is_video(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
@@ -359,7 +376,7 @@ impl MontageUi {
     /// Starts the wizard with these clips already picked (from the Clips view).
     pub fn new_with_clips(&mut self, ctx: &Ctx<'_>, clips: Vec<PathBuf>) {
         self.start_wizard(ctx);
-        self.picked_clips = clips.into_iter().collect();
+        self.picker = ClipPicker::new(ctx.sort, clips);
     }
 
     /// Opens `montage` (saved at `path`) in the editor.
@@ -426,15 +443,27 @@ impl MontageUi {
         self.page = Page::Wizard;
         self.step = 0;
         self.source_tab = 0;
-        self.picked_clips.clear();
+        self.picker = ClipPicker::new(ctx.sort, Vec::new());
         self.picked_highlights.clear();
         self.highlights.clear();
-        self.clips = ctx.library.clips().iter().map(|c| c.path.clone()).collect();
+        self.recordings.clear();
+        self.list_recordings(ctx);
+    }
+
+    /// Whether the user is choosing what goes into a new montage.
+    pub fn picking(&self) -> bool {
+        self.page == Page::Wizard && self.step == 0
+    }
+
+    /// Lists the recording folder, newest first. Scans already made or running are kept.
+    fn list_recordings(&mut self, ctx: &Ctx<'_>) {
+        self.recording_now = ctx.recording_now.clone();
+        let mut known = std::mem::take(&mut self.recordings);
         let mut recordings: Vec<(std::time::SystemTime, Recording)> = Vec::new();
         if let Ok(entries) = std::fs::read_dir(&ctx.recordings) {
             for entry in entries.flatten() {
                 let path = entry.path();
-                if !path.is_file() || !is_video(&path) {
+                if !path.is_file() || !is_video(&path) || ctx.recording_now.contains(&path) {
                     continue;
                 }
                 let meta = entry.metadata().ok();
@@ -442,6 +471,10 @@ impl MontageUi {
                     .as_ref()
                     .and_then(|m| m.modified().ok())
                     .unwrap_or(std::time::UNIX_EPOCH);
+                if let Some(at) = known.iter().position(|r| r.path == path) {
+                    recordings.push((modified, known.swap_remove(at)));
+                    continue;
+                }
                 let markers =
                     estream_clips::markers::Markers::load(&path).map_or(0, |m| m.markers.len());
                 let size = meta.map_or(0, |m| m.len()) as f64 / 1e9;
@@ -472,7 +505,22 @@ impl MontageUi {
     }
 
     fn picked_count(&self) -> usize {
-        self.picked_clips.len() + self.picked_highlights.len()
+        self.picker.count() + self.picked_highlights.len()
+    }
+
+    /// "8 picked · 2:40": how much is picked, and how long it is together.
+    fn picked_text(&self, ctx: &Ctx<'_>) -> String {
+        let clips = ctx.library.clips().iter();
+        let clips = clips.filter(|c| self.picker.is_picked(&c.path));
+        let highlights = self.highlights.iter();
+        let highlights =
+            highlights.filter(|(p, h)| self.picked_highlights.contains(&Self::highlight_key(p, h)));
+        let length = clips.map(|c| c.meta.duration).sum::<f64>()
+            + highlights.map(|(_, h)| h.length()).sum::<f64>();
+        match self.picked_count() {
+            0 => "0 picked".into(),
+            n => format!("{n} picked · {}", crate::clips::format_length(length)),
+        }
     }
 
     fn highlight_key(path: &Path, h: &Highlight) -> (PathBuf, u64) {
@@ -500,7 +548,7 @@ impl MontageUi {
     fn items(&self, ctx: &Ctx<'_>) -> Vec<Item> {
         let mut items = Vec::new();
         for clip in ctx.library.clips() {
-            if !self.picked_clips.contains(&clip.path) {
+            if !self.picker.is_picked(&clip.path) {
                 continue;
             }
             let m = &clip.meta;
@@ -869,11 +917,23 @@ impl MontageUi {
             // Wizard
             "tab" => self.source_tab = i.min(1),
             "pick-clip" => {
-                if let Some(p) = self.clips.get(i).cloned()
-                    && !self.picked_clips.remove(&p)
-                {
-                    self.picked_clips.insert(p);
-                }
+                self.picker.click(i, v > 0.5);
+            }
+            "pick-shown" => self.picker.pick_shown(),
+            "pick-clear" => {
+                self.picker.clear_picks();
+                self.picked_highlights.clear();
+            }
+            "picked-only" => self.picker.show_picked_only(v > 0.5),
+            "filter-game" => self.picker.choose_game(i, &ctx.library.games()),
+            "filter-tag" => self.picker.choose_tag(i, &ctx.library.tags()),
+            "filter-kind" => self.picker.choose_kind(i),
+            "filter-clear" => self.picker.clear_filters(),
+            "sort" => {
+                self.picker.sort = crate::clips::LibrarySort::ALL
+                    .get(i)
+                    .copied()
+                    .unwrap_or_default();
             }
             "pick-highlight" => {
                 if let Some((p, h)) = self.highlights.get(i) {
@@ -1352,6 +1412,7 @@ impl MontageUi {
 
     pub fn text(&mut self, _ctx: &Ctx<'_>, field: &str, text: &str) -> Vec<Effect> {
         match field {
+            "search" => self.picker.search = text.to_owned(),
             "title-text" => self.title_text = text.to_owned(),
             "name" if !text.trim().is_empty() => {
                 return self.edit(MontageCommand::Rename {
@@ -1431,6 +1492,17 @@ impl MontageUi {
     pub fn tick(&mut self, ctx: &Ctx<'_>) -> (bool, Vec<Effect>) {
         let mut changed = false;
         let mut effects = Vec::new();
+        // Clips saved or deleted, and a recording started or finished, while picking.
+        if self.page == Page::Wizard
+            && self.library_checked.elapsed() >= std::time::Duration::from_millis(500)
+        {
+            self.library_checked = Instant::now();
+            changed |= self.picker.outdated(ctx.library.clips());
+            if self.recording_now != ctx.recording_now {
+                self.list_recordings(ctx);
+                changed = true;
+            }
+        }
         // Scans.
         let mut scanned = false;
         for r in &mut self.recordings {
@@ -1623,7 +1695,6 @@ impl MontageUi {
             ),
             step: self.step as i32,
             source_tab: self.source_tab as i32,
-            picked_count: self.picked_count() as i32,
             target: self.target as f32,
             format: self.format as i32,
             size: self.size as i32,
@@ -1651,15 +1722,31 @@ impl MontageUi {
             ..MontageForm::default()
         };
         if self.page == Page::Wizard {
-            let clips: Vec<PickRow> = self
-                .clips
-                .clone()
+            let listing =
+                self.picker
+                    .list(ctx.library.clips(), ctx.library.games(), ctx.library.tags());
+            form.picked_count = self.picked_count() as i32;
+            form.picked_text = self.picked_text(ctx).into();
+            form.clips_picked = self.picker.count() as i32;
+            form.picked_only = listing.picked_only;
+            form.search = self.picker.search.clone().into();
+            form.games = choices("All games", &listing.games);
+            form.game_filter = listing.game as i32;
+            form.tags = choices("All tags", &listing.tags);
+            form.tag_filter = listing.tag as i32;
+            form.kind_filter = listing.kind as i32;
+            form.sort = crate::clips::LibrarySort::ALL
                 .iter()
-                .filter_map(|p| ctx.library.get(p).cloned())
-                .map(|c| {
+                .position(|s| *s == self.picker.sort)
+                .unwrap_or(0) as i32;
+            form.matches = listing.matches.into();
+            let clips: Vec<PickRow> = listing
+                .clips
+                .into_iter()
+                .map(|(c, title)| {
                     let thumb = c.thumbnail.as_ref().and_then(|t| self.image(t));
                     PickRow {
-                        title: c.meta.display_title().into(),
+                        title: title.into(),
                         detail: format!(
                             "{}{} · {}",
                             c.meta
@@ -1673,7 +1760,7 @@ impl MontageUi {
                         .into(),
                         has_thumb: thumb.is_some(),
                         thumb: thumb.unwrap_or_default(),
-                        picked: self.picked_clips.contains(&c.path),
+                        picked: self.picker.is_picked(&c.path),
                     }
                 })
                 .collect();

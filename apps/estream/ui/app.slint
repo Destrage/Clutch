@@ -1153,19 +1153,30 @@ export component AppWindow inherits Window {
         }
     }
 
-    if root.montage-open: MontageDialog {
-        as-page: true;
+    if root.montage-open: FocusScope {
         // Over the whole window while the Live deck covers the sidebar.
         x: root.deck-visible ? 0px : root.sidebar-width;
         width: root.width - self.x;
-        form: root.montage-form;
-        action(f, i, v) => { root.montage-action(f, i, v); }
-        text(f, s) => { root.montage-text(f, s); }
-        key(t, c, s) => { root.montage-key(t, c, s); }
-        dismiss => {
-            root.montage-action("close", 0, 0);
-            root.montage-open = false;
-            main-keys.focus();
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        // Ctrl+F searches while picking clips, also while another field has the keyboard.
+        capture-key-pressed(e) => {
+            if (e.modifiers.control && !e.modifiers.alt && !e.modifiers.shift && (e.text == "f" || e.text == "F") && montage-page.find()) {
+                return EventResult.accept;
+            }
+            return EventResult.reject;
+        }
+        montage-page := MontageDialog {
+            as-page: true;
+            form: root.montage-form;
+            action(f, i, v) => { root.montage-action(f, i, v); }
+            text(f, s) => { root.montage-text(f, s); }
+            key(t, c, s) => { root.montage-key(t, c, s); }
+            dismiss => {
+                root.montage-action("close", 0, 0);
+                root.montage-open = false;
+                main-keys.focus();
+            }
         }
     }
 

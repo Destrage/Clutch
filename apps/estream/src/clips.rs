@@ -1137,6 +1137,39 @@ pub fn matches_search(search: &str, title: &str, meta: &ClipMeta) -> bool {
     words.all(|w| text.contains(&w.to_lowercase()))
 }
 
+/// The search and filters of a list of clips.
+pub struct ClipFilter<'a> {
+    pub search: &'a str,
+    pub game: Option<&'a str>,
+    /// 0 all, 1 automatic, 2 manual, 3 favorites.
+    pub kind: usize,
+    pub tag: Option<&'a str>,
+}
+
+impl ClipFilter<'_> {
+    pub fn matches(&self, clip: &estream_clips::Clip, title: &str) -> bool {
+        use estream_clips::library::Trigger;
+        let m = &clip.meta;
+        self.game.is_none_or(|g| m.game.as_deref() == Some(g))
+            && match self.kind {
+                1 => m.trigger == Trigger::Auto,
+                2 => m.trigger == Trigger::Manual,
+                3 => m.favorite,
+                _ => true,
+            }
+            && self.tag.is_none_or(|t| m.has_tag(t))
+            && matches_search(self.search, title, m)
+    }
+
+    /// Whether it leaves anything out at all.
+    pub fn narrows(&self) -> bool {
+        !self.search.trim().is_empty()
+            || self.game.is_some()
+            || self.kind != 0
+            || self.tag.is_some()
+    }
+}
+
 /// Where `chosen` is in a filter list that starts with "All …" (0 when nothing is chosen).
 /// Clears the choice when it isn't in `names` any more.
 pub fn filter_index(chosen: &mut Option<String>, names: &[String]) -> usize {
