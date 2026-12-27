@@ -149,3 +149,17 @@ body { font-family: "Jost", sans-serif; color: var(--ink); }
   filter: grayscale(1); mix-blend-mode: multiply; animation: ghost 18s ease-in-out infinite; }
 @keyframes ghost { 0%, 100% { transform: rotate(-3deg); } 50% { transform: rotate(3deg) translateY(-14px); } }
 .portrait .ghost { left: 160px; top: 1000px; width: 760px; height: 760px; }
+
+/* ---------- Wide canvases: text, then the camera, then a tall chat at the far right ---------- */
+.wide .hold .main, .wide .hold .count, .wide .hold .line, .wide .ending .main, .wide .ending .next { width: calc(100% - 1410px); }
+.wide .hold .ring, .wide .ending .ring { left: auto; right: 640px; top: 200px; width: 640px; height: 480px; }
+.wide .hold .card { left: auto; right: 96px; top: 200px; width: 480px; height: 740px; }
+.wide .ending .socials { left: auto; right: 96px; top: 200px; width: 480px; }
+.wide .bars i { max-width: 14px; }
+.wide .live .card { left: auto; right: 40px; }
+@media (max-aspect-ratio: 23/10) {
+  .wide .hold .title, .wide .ending .title { font-size: 128px; }
+  .wide .hold .clock { font-size: 180px; }
+  .wide .hold .done { font-size: 80px; }
+  .wide .ending .next .v { font-size: 56px; }
+}

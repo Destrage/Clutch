@@ -36,6 +36,13 @@
     {
       "role": "starting",
       "name": "Starting Soon",
+      "w": [
+        { "slot": "page", "page": "starting", "rect": [0, 0, 2560, 1080] },
+        { "slot": "camera", "rect": [1080, 236, 400, 400], "anchor": "center", "mask": "circle", "animations": "pop" },
+        { "slot": "page", "page": "plate", "rect": [1010, 586, 540, 84], "anchor": "center", "animations": "rise" },
+        { "slot": "chat", "rect": [1934, 210, 532, 376], "anchor": "right", "animations": "chat" },
+        { "slot": "alerts", "rect": [0, 0, 2560, 1080] }
+      ],
       "h": [
         { "slot": "page", "page": "starting", "rect": [0, 0, 1920, 1080] },
         { "slot": "camera", "rect": [760, 236, 400, 400], "mask": "circle", "animations": "pop" },
@@ -54,6 +61,14 @@
     {
       "role": "live",
       "name": "Live",
+      "w": [
+        { "slot": "game", "rect": [0, 0, 2560, 1080] },
+        { "slot": "page", "page": "live", "rect": [0, 0, 2560, 1080] },
+        { "slot": "camera", "rect": [56, 676, 300, 300], "mask": "circle", "animations": "pop" },
+        { "slot": "page", "page": "plate", "rect": [16, 986, 380, 59], "animations": "rise" },
+        { "slot": "chat", "rect": [2154, 310, 348, 506], "anchor": "right", "animations": "chat" },
+        { "slot": "alerts", "rect": [0, 0, 2560, 1080] }
+      ],
       "h": [
         { "slot": "game", "rect": [0, 0, 1920, 1080] },
         { "slot": "page", "page": "live", "rect": [0, 0, 1920, 1080] },
@@ -81,6 +96,13 @@
     {
       "role": "brb",
       "name": "Be Right Back",
+      "w": [
+        { "slot": "page", "page": "brb", "rect": [0, 0, 2560, 1080] },
+        { "slot": "camera", "rect": [1080, 236, 400, 400], "anchor": "center", "mask": "circle", "animations": "pop" },
+        { "slot": "page", "page": "plate", "rect": [1010, 586, 540, 84], "anchor": "center", "animations": "rise" },
+        { "slot": "chat", "rect": [1934, 210, 532, 376], "anchor": "right", "animations": "chat" },
+        { "slot": "alerts", "rect": [0, 0, 2560, 1080] }
+      ],
       "h": [
         { "slot": "page", "page": "brb", "rect": [0, 0, 1920, 1080] },
         { "slot": "camera", "rect": [760, 236, 400, 400], "mask": "circle", "animations": "pop" },
@@ -99,6 +121,17 @@
     {
       "role": "ending",
       "name": "Ending",
+      "w": [
+        { "slot": "page", "page": "ending", "rect": [0, 0, 2560, 1080] },
+        { "slot": "camera", "rect": [1080, 236, 400, 400], "anchor": "center", "mask": "circle", "animations": "pop" },
+        { "slot": "page", "page": "plate", "rect": [1010, 586, 540, 84], "anchor": "center", "animations": "rise" },
+        { "slot": "alerts", "rect": [0, 0, 2560, 1080] }
+      ],
+      "w_no_camera": [
+        { "slot": "page", "page": "ending", "rect": [0, 0, 2560, 1080] },
+        { "slot": "page", "page": "plate", "rect": [1010, 586, 540, 84], "anchor": "center", "animations": "rise" },
+        { "slot": "alerts", "rect": [0, 0, 2560, 1080] }
+      ],
       "h": [
         { "slot": "page", "page": "ending", "rect": [0, 0, 1920, 1080] },
         { "slot": "camera", "rect": [760, 236, 400, 400], "mask": "circle", "animations": "pop" },

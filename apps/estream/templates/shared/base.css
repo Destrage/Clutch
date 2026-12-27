@@ -1,5 +1,7 @@
 /* Shared by every Clutch template page. Pages lay out a fixed stage (1920x1080, or 1080x1920
-   on a vertical canvas) that template.js scales to the page size. */
+   on a vertical canvas) that template.js scales to the page size. On a canvas wider than 2:1 the
+   stage is 1080 high and as wide as the canvas, and the body has the class "wide": place things
+   from the nearest edge there. The spots in template.json are for 2560x1080. */
 
 @font-face {
   font-family: "Jost";

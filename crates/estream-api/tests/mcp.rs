@@ -1002,13 +1002,19 @@ fn templates_macros_and_the_transition() {
         json!({ "template": "Frost", "new_setup": "Cozy", "layout": "both" }),
     );
     assert!(!err);
+    let (err, _) = call(
+        &mut s,
+        "apply_template",
+        json!({ "template": "Frost", "new_setup": "Wide", "layout": "ultrawide" }),
+    );
+    assert!(!err);
     let (err, text) = call(
         &mut s,
         "apply_template",
         json!({ "template": "Frost", "new_setup": "Cozy", "layout": "square" }),
     );
     assert!(err && text.contains("square"), "{text}");
-    assert_eq!(s.applied.len(), 2);
+    assert_eq!(s.applied.len(), 3);
     assert_eq!(
         s.applied[0].1,
         estream_api::TemplateTarget::Canvases(Vec::new())
@@ -1018,8 +1024,14 @@ fn templates_macros_and_the_transition() {
         s.applied[1].1,
         estream_api::TemplateTarget::NewSetup {
             name: "Cozy".into(),
-            horizontal: true,
-            vertical: true,
+            layout: estream_api::TemplateLayout::Both,
+        }
+    );
+    assert_eq!(
+        s.applied[2].1,
+        estream_api::TemplateTarget::NewSetup {
+            name: "Wide".into(),
+            layout: estream_api::TemplateLayout::Wide,
         }
     );
 

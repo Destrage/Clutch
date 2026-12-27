@@ -298,12 +298,25 @@ pub struct TemplateInfo {
 pub enum TemplateTarget {
     /// Canvases of the open setup, by name (empty: every canvas).
     Canvases(Vec<String>),
-    /// A new setup with a 16:9 canvas, a 9:16 one, or both (scene switching linked).
+    /// A new setup with these canvases.
     NewSetup {
         name: String,
-        horizontal: bool,
-        vertical: bool,
+        layout: TemplateLayout,
     },
+}
+
+/// The canvases of a new setup made from a template.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TemplateLayout {
+    /// 16:9.
+    #[default]
+    Horizontal,
+    /// 9:16.
+    Vertical,
+    /// A 16:9 and a 9:16 canvas, scene switching linked.
+    Both,
+    /// 21:9.
+    Wide,
 }
 
 /// One health alert, as the Stats window shows it.

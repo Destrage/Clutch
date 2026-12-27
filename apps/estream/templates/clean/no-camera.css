@@ -9,3 +9,6 @@
 .portrait .ending .next { top: 690px; }
 .portrait .ending .socials { top: 960px; }
 .portrait .live .card { left: 40px; top: 1100px; width: 1000px; height: 641px; }
+.wide .hold .main, .wide .hold .count, .wide .hold .line, .wide .ending .main, .wide .ending .next { width: calc(100% - 792px); }
+.wide .hold .card { top: 300px; width: 520px; height: 640px; }
+.wide .ending .socials { top: 300px; width: 520px; }

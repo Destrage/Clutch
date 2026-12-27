@@ -10,6 +10,8 @@
 //                             [data-item] gets the text
 //   data-countdown="starting" mm:ss left (h:mm:ss over an hour); hidden while unset
 //   data-done="starting"      shown once that countdown has ended (or has none)
+//   data-tape                 its one child repeated to fill twice the stage's width, for a strip
+//                             that slides by half its length without a gap
 //   data-bars                 children sized by the audio spectrum (clutch.json asks for audio)
 //
 // The accent input sets the CSS variable --accent (and --accent-rgb for rgba()).
@@ -20,13 +22,16 @@
   let vars = {};
 
   // The stage is 1920x1080 (1080x1920 on a vertical page), or the size in its data-size
-  // ("540x84"), for small pages such as the name plate.
+  // ("540x84"), for small pages such as the name plate. On a page wider than 2:1 it is 1080
+  // high and as wide as the page needs, with "wide" on the body.
   const fixed = /^(\d+)x(\d+)$/.exec(stage.dataset.size || "");
   function fit() {
     const portrait = !fixed && innerHeight > innerWidth;
     document.body.classList.toggle("portrait", portrait);
     document.body.classList.toggle("landscape", !portrait);
-    const w = fixed ? +fixed[1] : portrait ? 1080 : 1920;
+    const wide = !fixed && innerWidth > 2 * innerHeight;
+    document.body.classList.toggle("wide", wide);
+    const w = fixed ? +fixed[1] : portrait ? 1080 : wide ? 1080 * innerWidth / innerHeight : 1920;
     const h = fixed ? +fixed[2] : portrait ? 1920 : 1080;
     stage.style.width = w + "px";
     stage.style.height = h + "px";
@@ -34,7 +39,7 @@
     stage.style.transform = "translate(" + (innerWidth - w * s) / 2 + "px," +
       (innerHeight - h * s) / 2 + "px) scale(" + s + ")";
   }
-  addEventListener("resize", fit);
+  addEventListener("resize", () => { fit(); tapes(); });
   fit();
 
   function empty(v) {
@@ -97,9 +102,25 @@
       }));
       el.classList.toggle("is-empty", [].concat(items).length === 0);
     }
+    tapes();
     rotate(false);
     tick();
   }
+
+  // Strips that slide by half their length: enough copies for any width and text, at one speed.
+  function tapes() {
+    for (const el of document.querySelectorAll("[data-tape]")) {
+      const one = el.firstElementChild;
+      const width = one ? one.offsetWidth : 0;
+      if (!width) continue;
+      const half = Math.ceil(stage.offsetWidth / width) + 1;
+      if (el.children.length !== half * 2) {
+        el.replaceChildren(one, ...Array.from({ length: half * 2 - 1 }, () => one.cloneNode(true)));
+      }
+      el.style.animationDuration = Math.round(half * width / 43) + "s";
+    }
+  }
+  if (document.fonts) document.fonts.ready.then(tapes);
 
   // Rotating lines.
   let turn = 0;

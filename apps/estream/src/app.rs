@@ -958,6 +958,8 @@ fn canvas_sizes() -> Vec<CanvasSize> {
         }
         let label = if height > width {
             format!("{width} × {height} · vertical")
+        } else if presets::is_wide(p.width, p.height) {
+            format!("{width} × {height} · wide")
         } else {
             format!("{width} × {height}")
         };
@@ -4206,16 +4208,21 @@ impl App {
                 .copied()
                 .unwrap_or(presets::Purpose::Gaming);
             let vertical_only = form.layout == 1;
+            let wide = form.layout == 3;
             let custom = PRESETS
                 .get(w.get_wizard_current().max(0) as usize)
                 .copied()
                 .filter(|_| w.get_wizard_custom());
-            let fits = |p: &presets::CanvasPreset| (p.height > p.width) == vertical_only;
+            let fits = |p: &presets::CanvasPreset| {
+                (p.height > p.width) == vertical_only && presets::is_wide(p.width, p.height) == wide
+            };
             let preset = custom
                 .filter(fits)
                 .or_else(|| Some(purpose.preset()).filter(fits))
                 .unwrap_or_else(|| {
-                    if vertical_only {
+                    if wide {
+                        presets::ultrawide()
+                    } else if vertical_only {
                         presets::Purpose::Vertical.preset()
                     } else {
                         presets::Purpose::Gaming.preset()
@@ -7253,6 +7260,8 @@ impl App {
             "Vertical"
         } else if preset.height == preset.width {
             "Square"
+        } else if presets::is_wide(preset.width, preset.height) {
+            "Ultrawide"
         } else {
             "Canvas"
         };
@@ -17829,27 +17838,29 @@ impl estream_api::Studio for App {
                     if canvases.len() == 1 { "" } else { "es" }
                 ))
             }
-            estream_api::TemplateTarget::NewSetup {
-                name,
-                horizontal,
-                vertical,
-            } => {
+            estream_api::TemplateTarget::NewSetup { name, layout } => {
+                use estream_api::TemplateLayout;
                 if let Some(why) = self.setup_busy() {
                     return Err(why.into());
                 }
                 let name = self.check_setup_name(&name)?;
-                let purpose = if horizontal || !vertical {
-                    presets::Purpose::Gaming
-                } else {
-                    presets::Purpose::Vertical
+                let (purpose, preset) = match layout {
+                    TemplateLayout::Vertical => (
+                        presets::Purpose::Vertical,
+                        presets::Purpose::Vertical.preset(),
+                    ),
+                    TemplateLayout::Wide => (presets::Purpose::Gaming, presets::ultrawide()),
+                    TemplateLayout::Horizontal | TemplateLayout::Both => {
+                        (presets::Purpose::Gaming, presets::Purpose::Gaming.preset())
+                    }
                 };
                 let mut choices = presets::Choices::default();
                 choices.set(presets::Part::Webcam, camera);
                 let project = self.template_project(
                     &t,
                     purpose,
-                    purpose.preset(),
-                    horizontal && vertical,
+                    preset,
+                    layout == TemplateLayout::Both,
                     &choices,
                     values,
                 )?;
@@ -19349,6 +19360,9 @@ mod tests {
             );
         }
         assert!(sizes.iter().any(|s| (s.width, s.height) == (2160, 3840)));
+        let wide: Vec<_> = sizes.iter().filter(|s| s.label.ends_with("wide")).collect();
+        assert_eq!(wide.len(), 4);
+        assert!(wide.iter().all(|s| s.width > 2 * s.height));
     }
 
     #[test]

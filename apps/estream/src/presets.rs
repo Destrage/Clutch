@@ -56,6 +56,34 @@ pub const PRESETS: &[CanvasPreset] = &[
         fps: Rational::fps(60),
     },
     CanvasPreset {
+        label: "Ultrawide 2560 × 1080 · 60 fps",
+        detail: "21:9, for ultrawide monitors",
+        width: 2560,
+        height: 1080,
+        fps: Rational::fps(60),
+    },
+    CanvasPreset {
+        label: "Ultrawide 3440 × 1440 · 60 fps",
+        detail: "21:9, high quality recording",
+        width: 3440,
+        height: 1440,
+        fps: Rational::fps(60),
+    },
+    CanvasPreset {
+        label: "Ultrawide 3840 × 1600 · 60 fps",
+        detail: "24:10, needs a fast GPU",
+        width: 3840,
+        height: 1600,
+        fps: Rational::fps(60),
+    },
+    CanvasPreset {
+        label: "Super ultrawide 3840 × 1080 · 60 fps",
+        detail: "32:9, for super ultrawide monitors",
+        width: 3840,
+        height: 1080,
+        fps: Rational::fps(60),
+    },
+    CanvasPreset {
         label: "Vertical 1080 × 1920 · 30 fps",
         detail: "Shorts, Reels, TikTok",
         width: 1080,
@@ -91,6 +119,20 @@ pub const PRESETS: &[CanvasPreset] = &[
         fps: Rational::fps(60),
     },
 ];
+
+/// Whether a canvas is wide: more than 2:1, such as 21:9 and 32:9.
+pub fn is_wide(width: u32, height: u32) -> bool {
+    width > 2 * height
+}
+
+/// The canvas of a new ultrawide setup (2560 × 1080 at 60 fps).
+pub fn ultrawide() -> CanvasPreset {
+    PRESETS
+        .iter()
+        .copied()
+        .find(|p| is_wide(p.width, p.height))
+        .unwrap_or(PRESETS[0])
+}
 
 /// What the user wants to do; decides the canvas and the first scene.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -587,7 +629,11 @@ mod tests {
         for p in PRESETS {
             assert!(p.width % 2 == 0 && p.height % 2 == 0, "{}", p.label);
             assert!(p.fps.is_valid());
+            assert!(p.width <= 4096 && p.height <= 4096);
         }
+        let wide = PRESETS.iter().filter(|p| is_wide(p.width, p.height));
+        assert_eq!(wide.count(), 4);
+        assert_eq!((ultrawide().width, ultrawide().height), (2560, 1080));
     }
 
     fn detected(camera: bool) -> Detected {
