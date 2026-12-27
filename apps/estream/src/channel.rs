@@ -164,6 +164,14 @@ impl Channel {
         changed
     }
 
+    /// Rumble's counts while streaming there. Returns the names whose value changed.
+    pub fn set_rumble(&mut self, data: &crate::rumble::Data) -> Vec<&'static str> {
+        rumble_counts(data)
+            .filter(|(name, n)| self.set(name, n.to_string()))
+            .map(|(name, _)| name)
+            .collect()
+    }
+
     /// A new stream: this stream's totals start again at 0.
     pub fn new_stream(&mut self) -> Vec<&'static str> {
         SESSION
@@ -268,6 +276,17 @@ fn number(n: f64) -> String {
     }
 }
 
+/// The counts in Rumble's answer, by variable name.
+fn rumble_counts(data: &crate::rumble::Data) -> impl Iterator<Item = (&'static str, u64)> {
+    [
+        ("followers.rumble", data.followers),
+        ("subscribers.rumble", data.subscribers),
+        ("likes.rumble", data.live.and_then(|l| l.likes)),
+    ]
+    .into_iter()
+    .filter_map(|(name, n)| Some((name, n?)))
+}
+
 /// The counts the connected accounts give, by variable name.
 fn fetch(accounts: &Accounts, video: Option<&str>) -> Vec<(&'static str, u64)> {
     let mut found = Vec::new();
@@ -294,15 +313,7 @@ fn fetch(accounts: &Accounts, video: Option<&str>) -> Vec<(&'static str, u64)> {
         found.push(("followers.kick", n));
     }
     if let Ok(data) = accounts.rumble.data(Duration::from_secs(5)) {
-        for (name, n) in [
-            ("followers.rumble", data.followers),
-            ("subscribers.rumble", data.subscribers),
-            ("likes.rumble", data.live.and_then(|l| l.likes)),
-        ] {
-            if let Some(n) = n {
-                found.push((name, n));
-            }
-        }
+        found.extend(rumble_counts(&data));
     }
     found
 }
@@ -320,6 +331,23 @@ mod tests {
             wake: Arc::new(AtomicBool::new(false)),
             stop: Arc::new(AtomicBool::new(true)),
         }
+    }
+
+    #[test]
+    fn rumble_counts_become_variables() {
+        let mut c = channel();
+        let mut data = crate::rumble::Data {
+            followers: Some(120),
+            live: Some(crate::rumble::Live {
+                watching: Some(3),
+                likes: Some(4),
+            }),
+            ..Default::default()
+        };
+        assert_eq!(c.set_rumble(&data), ["followers.rumble", "likes.rumble"]);
+        data.followers = Some(121);
+        assert_eq!(c.set_rumble(&data), ["followers.rumble"]);
+        assert_eq!(c.get("followers.rumble"), Some("121"));
     }
 
     #[test]

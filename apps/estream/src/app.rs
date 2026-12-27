@@ -2574,13 +2574,13 @@ impl App {
                 .filter(|p| p.takes_replies())
                 .map(|p| Some(*p)),
         );
-        // Rumble's chat can only be read; the "Send to" box says so.
+        // Rumble's chat can only be read; the "Send to" box says so (it has room for few words).
         let everyone = match (
             platforms.contains(&Platform::Rumble),
             platforms.iter().any(|p| p.takes_replies()),
         ) {
-            (true, true) => "All except Rumble (read-only)",
-            (true, false) => "Rumble is read-only",
+            (true, true) => "All but Rumble",
+            (true, false) => "Read-only",
             _ => "All platforms",
         };
         let shown = (rows.clone(), reply_to.clone(), self.settings.chat_chime);
@@ -3372,7 +3372,7 @@ impl App {
         }
         for i in sending {
             rows[i].health = 2;
-            rows[i].info = format!("{} · not showing on Rumble", rows[i].info).into();
+            rows[i].info = format!("Not showing on Rumble · {}", rows[i].info).into();
         }
         if !told {
             self.rumble_sending = Some((since, true));
@@ -11027,6 +11027,9 @@ impl App {
         let [youtube, twitch, kick, rumble] = by_platform;
         let mut changed = self.channel.set_viewers(youtube, twitch, kick, rumble);
         changed.extend(self.channel.tick(self.stream.is_some(), video));
+        if let Some(data) = self.viewers.rumble() {
+            changed.extend(self.channel.set_rumble(&data));
+        }
         self.channel_changed(&changed);
         let active: Vec<LiveRow> = rows.iter().filter(|r| r.state != 0).cloned().collect();
         sync_model(&self.live_active_model, active);

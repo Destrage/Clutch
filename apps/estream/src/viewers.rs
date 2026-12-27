@@ -12,6 +12,9 @@ use std::time::{Duration, Instant};
 
 /// How often counts are fetched.
 const EVERY: Duration = Duration::from_secs(30);
+/// How often Rumble's numbers are: chat asks its link every few seconds anyway, and both share
+/// the answer.
+const RUMBLE_EVERY: Duration = Duration::from_secs(10);
 
 /// A destination to count: `(name, service, channel)`.
 pub type Target = (String, Service, String);
@@ -34,8 +37,8 @@ struct Found {
     chatters: HashMap<String, Chatters>,
     /// The live video of YouTube destinations (for the chat tab).
     videos: HashMap<String, String>,
-    /// Whether Rumble shows a live stream, and when it said so.
-    rumble_live: Option<(bool, Instant)>,
+    /// Rumble's last answer, and when it came.
+    rumble: Option<(Arc<crate::rumble::Data>, Instant)>,
 }
 
 pub struct ViewerCounts {
@@ -66,6 +69,7 @@ impl ViewerCounts {
                 let mut last: Option<(Vec<Target>, Instant)> = None;
                 // The YouTube video found last time (saves a lookup each time while it's live).
                 let mut youtube_video: Option<String> = None;
+                let mut last_rumble: Option<Instant> = None;
                 while !stop.load(Ordering::Acquire) {
                     let now = targets.lock().map(|t| t.clone()).unwrap_or_default();
                     // Fetch right away when the targets change, else every 30 s.
@@ -78,7 +82,11 @@ impl ViewerCounts {
                         if let Ok(mut f) = found.lock() {
                             *f = fresh;
                         }
-                        last = Some((now, Instant::now()));
+                        last = Some((now.clone(), Instant::now()));
+                    }
+                    if due || last_rumble.is_none_or(|at| at.elapsed() >= RUMBLE_EVERY) {
+                        fetch_rumble(&accounts.rumble, &now, &found);
+                        last_rumble = Some(Instant::now());
                     }
                     std::thread::sleep(Duration::from_millis(500));
                 }
@@ -117,7 +125,14 @@ impl ViewerCounts {
 
     /// Whether Rumble shows a live stream, and when it said so (`None`: not known).
     pub fn rumble_live(&self) -> Option<(bool, Instant)> {
-        self.found.lock().ok()?.rumble_live
+        let found = self.found.lock().ok()?;
+        found.rumble.as_ref().map(|(d, at)| (d.live.is_some(), *at))
+    }
+
+    /// Rumble's last answer while streaming there (followers, subscribers, likes).
+    pub fn rumble(&self) -> Option<Arc<crate::rumble::Data>> {
+        let found = self.found.lock().ok()?;
+        found.rumble.as_ref().map(|(d, _)| d.clone())
     }
 
     /// The live video of a YouTube destination, found through the connected channel.
@@ -161,18 +176,32 @@ fn fetch_all(accounts: &Accounts, targets: &[Target], youtube_video: &mut Option
                     found.videos.insert(name.clone(), live.video_id);
                 }
             }
-            Service::Rumble => {
-                if let Ok(data) = accounts.rumble.data(Duration::from_secs(5)) {
-                    found.rumble_live = Some((data.live.is_some(), Instant::now()));
-                    if let Some(n) = data.live.and_then(|l| l.watching) {
-                        found.counts.insert(name.clone(), n);
-                    }
-                }
-            }
             _ => {}
         }
     }
     found
+}
+
+/// Rumble's viewers for its live destinations, and whether it shows the stream.
+fn fetch_rumble(session: &crate::rumble::Session, targets: &[Target], found: &Mutex<Found>) {
+    let mut names = targets
+        .iter()
+        .filter(|(_, service, _)| *service == Service::Rumble)
+        .map(|(name, _, _)| name)
+        .peekable();
+    if names.peek().is_none() {
+        return;
+    }
+    let data = session.data(Duration::from_secs(5)).ok();
+    let Ok(mut f) = found.lock() else { return };
+    let watching = data.as_ref().and_then(|d| d.live?.watching);
+    for name in names {
+        match watching {
+            Some(n) => f.counts.insert(name.clone(), n),
+            None => f.counts.remove(name),
+        };
+    }
+    f.rumble = data.map(|d| (d, Instant::now()));
 }
 
 /// Kick's current viewer count for a channel (`None` when offline or unreachable).
@@ -211,6 +240,19 @@ fn kick_follower_count(body: &serde_json::Value) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rumble_without_an_answer_shows_no_count() {
+        let found = Mutex::new(Found::default());
+        let session = crate::rumble::Session::new(None);
+        let target = |service| vec![("A".to_owned(), service, String::new())];
+        found.lock().unwrap().counts.insert("A".into(), 5);
+        fetch_rumble(&session, &target(Service::Kick), &found);
+        assert_eq!(found.lock().unwrap().counts.get("A"), Some(&5));
+        fetch_rumble(&session, &target(Service::Rumble), &found);
+        assert!(found.lock().unwrap().counts.is_empty());
+        assert!(found.lock().unwrap().rumble.is_none());
+    }
 
     #[test]
     fn kick_count_comes_from_the_livestream() {

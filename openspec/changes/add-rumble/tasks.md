@@ -20,6 +20,6 @@
 - [x] 4.4 Reply box leaves Rumble out and says why
 
 ## 5. Check
-- [ ] 5.1 `openspec validate add-rumble --strict`, clippy and the tests
+- [x] 5.1 `openspec validate add-rumble --strict`, clippy and the tests
 - [ ] 5.2 Against a local stand-in for the API, then a real stream with chat
 - [ ] 5.3 Website: Rumble setup page

@@ -82,7 +82,10 @@ fn read_from(
                 }
             }
             Err(problem) => {
-                cx.state(State::Waiting(problem.text().into()));
+                cx.state(State::Waiting(match problem {
+                    Problem::Unreachable => "Couldn't reach Rumble. Trying again…".into(),
+                    p => p.text().into(),
+                }));
                 // Connecting starts a new reader.
                 if problem == Problem::NotConnected {
                     return;

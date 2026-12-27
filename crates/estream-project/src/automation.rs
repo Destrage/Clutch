@@ -184,7 +184,7 @@ impl StreamEventKind {
             StreamEventKind::Gift => "Gifted subs",
             StreamEventKind::Bits => "Bits",
             StreamEventKind::Raid => "Raid",
-            StreamEventKind::Paid => "Super Chat, Sticker or Kicks",
+            StreamEventKind::Paid => "Super Chat, Sticker, Kicks or rant",
         }
     }
 }
