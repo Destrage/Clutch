@@ -433,6 +433,18 @@ impl VideoEncoder {
         enc.set_frame_rate(Some(FfRational(fps.num as i32, fps.den as i32)));
         enc.set_gop((fps.as_f64() * settings.keyframe_seconds.max(1) as f64).round() as u32);
         enc.set_max_b_frames(0);
+        // The colors the converter writes (see `estream_gpu::convert`), so players and services
+        // don't have to guess.
+        // SAFETY: plain fields of a context that isn't open yet.
+        unsafe {
+            use ffmpeg::ffi::AVColorTransferCharacteristic as Transfer;
+            use ffmpeg::ffi::{AVColorPrimaries, AVColorRange, AVColorSpace};
+            let raw = enc.as_mut_ptr();
+            (*raw).color_range = AVColorRange::AVCOL_RANGE_MPEG;
+            (*raw).colorspace = AVColorSpace::AVCOL_SPC_BT709;
+            (*raw).color_primaries = AVColorPrimaries::AVCOL_PRI_BT709;
+            (*raw).color_trc = Transfer::AVCOL_TRC_BT709;
+        }
         // Constant quality: hardware encoders and SVT-AV1 (which refuses a bitrate in CRF mode)
         // get none; OpenH264 and Kvazaar still need one to size their rate control.
         if settings.rate_control != RateControl::ConstantQuality

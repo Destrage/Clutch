@@ -184,6 +184,35 @@ fn stream_rtmp(codec: VideoCodec, expect: &str) {
     );
 }
 
+/// Needs an RTMP server behind a long delay (e.g. `tc … netem delay 230ms`), its address in
+/// CLUTCH_FAR_SERVER.
+#[test]
+#[ignore = "needs a server behind a long delay"]
+fn a_far_server_gets_the_whole_stream() {
+    let server = std::env::var("CLUTCH_FAR_SERVER").unwrap();
+    let engine = common::engine_with(1920, 1080, 60);
+    let far = StreamSettings {
+        server,
+        bitrate_kbps: 8_000,
+        ..rtmp(0)
+    };
+    let stream = MultiStream::start(&engine, &[dest("Far", far)]).unwrap();
+    assert!(wait_for(
+        &stream,
+        0,
+        StreamState::Live,
+        Duration::from_secs(15)
+    ));
+    std::thread::sleep(Duration::from_secs(12));
+    let net = &stream.destinations()[0].stats;
+    let (bytes, dropped) = (net.bytes.load(Relaxed), net.network.dropped.load(Relaxed));
+    stream.stop(&engine).unwrap();
+    let mbps = bytes as f64 * 8.0 / 12e6;
+    eprintln!("sent {mbps:.1} Mb/s, dropped {dropped}");
+    assert_eq!(dropped, 0, "at {mbps:.1} Mb/s");
+    assert!(mbps > 4.0, "only {mbps:.1} Mb/s");
+}
+
 #[test]
 fn rtmp_h264_reaches_the_server() {
     stream_rtmp(VideoCodec::H264, "H264");
