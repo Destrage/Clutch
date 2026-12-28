@@ -3,6 +3,7 @@
 //! export) runs on its own threads; [`MontageUi::tick`] picks up the results.
 
 use crate::clip_picker::ClipPicker;
+use crate::montage_add::{self, Part};
 use crate::ui::{BlockRow, ChipRow, MontageForm, MontageRow, PickRow, RecordingRow, TitleRow};
 use estream_clips::library::{Library, Trigger};
 use estream_gpu::GpuContext;
@@ -178,6 +179,18 @@ struct Editor {
     export_adds_clip: bool,
 }
 
+/// Clips being picked for the montage in the editor, rather than for a new one.
+struct Adding {
+    /// The segment selected when it started (its id and name): where the clips can go.
+    after: Option<(u64, String)>,
+    /// They go to the end instead.
+    at_end: bool,
+}
+
+/// Reads the picked files: the parts to add, the files that couldn't be read, and the segment
+/// they go after.
+type AddJob = Job<(Vec<Part>, Vec<String>, Option<u64>)>;
+
 pub struct MontageUi {
     page: Page,
     montages: Vec<(PathBuf, String, String)>,
@@ -208,6 +221,8 @@ pub struct MontageUi {
     slow_motion: bool,
     title_text: String,
     create_job: Option<Job<Result<(PathBuf, Montage), String>>>,
+    adding: Option<Adding>,
+    add_job: Option<AddJob>,
     // Editor
     editor: Option<Editor>,
     export_preset: usize,
@@ -245,6 +260,8 @@ impl Default for MontageUi {
             slow_motion: true,
             title_text: String::new(),
             create_job: None,
+            adding: None,
+            add_job: None,
             editor: None,
             export_preset: 0,
             add_to_clips: true,
@@ -367,6 +384,9 @@ pub(crate) fn unique(dir: &Path, name: &str, ext: &str) -> PathBuf {
 impl MontageUi {
     /// Opens the Montages page (refreshing the lists).
     pub fn open(&mut self, ctx: &Ctx<'_>) {
+        if self.adding.take().is_some() && self.editor.is_some() {
+            self.page = Page::Editor;
+        }
         if self.page != Page::Editor {
             self.page = Page::Home;
         }
@@ -441,6 +461,7 @@ impl MontageUi {
 
     fn start_wizard(&mut self, ctx: &Ctx<'_>) {
         self.page = Page::Wizard;
+        self.adding = None;
         self.step = 0;
         self.source_tab = 0;
         self.picker = ClipPicker::new(ctx.sort, Vec::new());
@@ -450,7 +471,103 @@ impl MontageUi {
         self.list_recordings(ctx);
     }
 
-    /// Whether the user is choosing what goes into a new montage.
+    /// Picks clips for the montage in the editor. Recordings scanned before stay scanned.
+    fn start_adding(&mut self, ctx: &Ctx<'_>) {
+        let Some(e) = &self.editor else { return };
+        e.preview.pause();
+        let after = match e.selection {
+            Selection::Segment(i) => e.montage.segments.get(i),
+            _ => None,
+        };
+        let after = after
+            .filter(|s| s.role != Role::Outro)
+            .map(|s| (s.id, segment_name(ctx, s)));
+        self.adding = Some(Adding {
+            after,
+            at_end: false,
+        });
+        self.page = Page::Wizard;
+        self.step = 0;
+        self.source_tab = 0;
+        self.picker = ClipPicker::new(ctx.sort, Vec::new());
+        self.picked_highlights.clear();
+        self.list_recordings(ctx);
+        self.rebuild_highlights();
+    }
+
+    /// Reads what's picked in the background; [`Self::tick`] adds it.
+    fn add_picked(&mut self, ctx: &Ctx<'_>) {
+        let Some(adding) = &self.adding else { return };
+        if self.add_job.is_some() {
+            return;
+        }
+        let clips = ctx.library.clips().iter();
+        let clips = clips.filter(|c| self.picker.is_picked(&c.path));
+        let mut parts: Vec<Part> = clips
+            .map(|c| Part {
+                source: c.path.clone(),
+                // "Clip" or "Ace" wouldn't tell which one.
+                name: match c.meta.title.as_deref().map(str::trim) {
+                    Some(t) if !t.is_empty() => t.to_owned(),
+                    _ => file_name(&c.path),
+                },
+                range: None,
+                events: c.meta.events.iter().map(|e| e.at).collect(),
+                when: c.meta.created.timestamp() as f64,
+            })
+            .collect();
+        let highlights = self.highlights.iter();
+        parts.extend(
+            highlights
+                .filter(|(p, h)| self.picked_highlights.contains(&Self::highlight_key(p, h)))
+                .map(|(p, h)| Part::highlight(p, h)),
+        );
+        if parts.is_empty() {
+            return;
+        }
+        let after = adding.after.as_ref().filter(|_| !adding.at_end);
+        let after = after.map(|(id, _)| *id);
+        self.add_job = spawn("estream-montage-add", move |_| {
+            let (parts, unreadable) = montage_add::measure(parts, |p| {
+                estream_media::probe_duration(p).ok().filter(|d| *d > 0.0)
+            });
+            (parts, unreadable, after)
+        });
+    }
+
+    /// Puts the parts read by [`Self::add_picked`] into the montage and shows the first one.
+    fn finish_adding(
+        &mut self,
+        parts: Vec<Part>,
+        unreadable: &[String],
+        after: Option<u64>,
+    ) -> Vec<Effect> {
+        let Some(e) = &mut self.editor else {
+            return Vec::new();
+        };
+        let Some((command, first)) = montage_add::insert(&mut e.montage, parts, after) else {
+            let text = format!("{}. Nothing was added.", montage_add::left_out(unreadable));
+            return vec![Effect::Toast(text, true)];
+        };
+        let mut effects = self.edit(command);
+        if let Some(e) = &mut self.editor {
+            e.selection = Selection::Segment(first);
+            e.drag_base = None;
+            if let Some(p) = e.montage.layout().get(first) {
+                e.preview.seek(p.start);
+            }
+        }
+        if self.adding.take().is_some() {
+            self.page = Page::Editor;
+        }
+        if !unreadable.is_empty() {
+            let text = format!("{}. The rest was added.", montage_add::left_out(unreadable));
+            effects.push(Effect::Toast(text, true));
+        }
+        effects
+    }
+
+    /// Whether the user is choosing what goes into a montage.
     pub fn picking(&self) -> bool {
         self.page == Page::Wizard && self.step == 0
     }
@@ -714,6 +831,8 @@ impl MontageUi {
             export_adds_clip: false,
         });
         self.page = Page::Editor;
+        self.adding = None;
+        self.add_job = None;
     }
 
     /// Applies an edit: history, save, preview.
@@ -854,6 +973,11 @@ impl MontageUi {
         let i = index.max(0) as usize;
         let v = value as f64;
         match field {
+            // Back from picking clips to add: the montage stays as it was.
+            "home" if self.adding.take().is_some() => {
+                self.add_job = None;
+                self.page = Page::Editor;
+            }
             // Home
             "home" => {
                 if let Some(e) = &self.editor {
@@ -1028,6 +1152,13 @@ impl MontageUi {
             "order" => self.order = i.min(1),
             "slow-motion" => self.slow_motion = value > 0.5,
             "create" => self.create(ctx),
+            "add-clips" if self.page == Page::Editor => self.start_adding(ctx),
+            "add-where" => {
+                if let Some(adding) = &mut self.adding {
+                    adding.at_end = i == 1;
+                }
+            }
+            "add" => self.add_picked(ctx),
             _ => return self.editor_action(ctx, field, i, v),
         }
         Vec::new()
@@ -1467,6 +1598,7 @@ impl MontageUi {
                 Vec::new()
             }
             _ if lower == "s" && !ctrl => self.split(),
+            _ if lower == "a" && !ctrl => self.action(ctx, "add-clips", 0, 0.0),
             _ if is(Key::Delete) || is(Key::Backspace) => self.delete_selected(),
             _ if is(Key::LeftArrow) => {
                 e.preview.pause();
@@ -1504,7 +1636,7 @@ impl MontageUi {
             }
         }
         // Scans.
-        let mut scanned = false;
+        let mut scanned: Vec<PathBuf> = Vec::new();
         for r in &mut self.recordings {
             if let Some(job) = &r.scan {
                 changed = true;
@@ -1514,7 +1646,7 @@ impl MontageUi {
                         r.highlights = Some(h);
                         r.scan = None;
                         r.detail = format!("{n} highlights found");
-                        scanned = true;
+                        scanned.push(r.path.clone());
                     }
                     Ok(Err(e)) => {
                         r.scan = None;
@@ -1525,11 +1657,14 @@ impl MontageUi {
                 }
             }
         }
-        if scanned {
+        if !scanned.is_empty() {
             self.rebuild_highlights();
-            // Pick the strongest highlights by default.
-            for (p, h) in &self.highlights {
-                if h.score >= 0.6 {
+            // Pick the strongest highlights by default, unless the montage has them already.
+            let montage = self.adding.as_ref().and(self.editor.as_ref());
+            for (p, h) in self.highlights.iter().filter(|(p, _)| scanned.contains(p)) {
+                let used = montage
+                    .is_some_and(|e| montage_add::uses(&e.montage, p, Some((h.start, h.end))));
+                if h.score >= 0.6 && !used {
                     self.picked_highlights.insert(Self::highlight_key(p, h));
                 }
             }
@@ -1559,6 +1694,21 @@ impl MontageUi {
                     format!("Couldn't make the montage: {e}"),
                     true,
                 )),
+            }
+        }
+        // Adding clips.
+        if let Some(job) = &self.add_job {
+            match job.done.try_recv() {
+                Ok((parts, unreadable, after)) => {
+                    self.add_job = None;
+                    changed = true;
+                    effects.extend(self.finish_adding(parts, &unreadable, after));
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.add_job = None;
+                    changed = true;
+                }
+                Err(TryRecvError::Empty) => {}
             }
         }
         // Thumbnails.
@@ -1722,6 +1872,21 @@ impl MontageUi {
             ..MontageForm::default()
         };
         if self.page == Page::Wizard {
+            let montage = self.adding.as_ref().and(self.editor.as_ref());
+            let montage = montage.map(|e| e.montage.clone());
+            let used = |source: &Path, range: Option<(f64, f64)>| {
+                montage
+                    .as_ref()
+                    .is_some_and(|m| montage_add::uses(m, source, range))
+            };
+            if let (Some(adding), Some(m)) = (&self.adding, &montage) {
+                form.adding = true;
+                form.name = m.name.clone().into();
+                form.add_at_end = adding.at_end;
+                if let Some((_, name)) = &adding.after {
+                    form.add_after = name.into();
+                }
+            }
             let listing =
                 self.picker
                     .list(ctx.library.clips(), ctx.library.games(), ctx.library.tags());
@@ -1761,6 +1926,7 @@ impl MontageUi {
                         has_thumb: thumb.is_some(),
                         thumb: thumb.unwrap_or_default(),
                         picked: self.picker.is_picked(&c.path),
+                        used: used(&c.path, None),
                     }
                 })
                 .collect();
@@ -1796,6 +1962,7 @@ impl MontageUi {
                         has_thumb: thumb.is_some(),
                         thumb: thumb.unwrap_or_default(),
                         picked: self.picked_highlights.contains(&Self::highlight_key(p, h)),
+                        used: used(p, Some((h.start, h.end))),
                     }
                 })
                 .collect();
@@ -1826,6 +1993,8 @@ impl MontageUi {
             };
             form.busy = if self.create_job.is_some() {
                 "Putting it together…".into()
+            } else if self.add_job.is_some() {
+                "Adding…".into()
             } else {
                 SharedString::new()
             };
@@ -1867,18 +2036,7 @@ impl MontageUi {
                 BlockRow {
                     x: px(p.start),
                     w: px(p.end - p.start),
-                    // The clip's title from the library, else the file name.
-                    label: ctx
-                        .library
-                        .get(&s.source)
-                        .map(|c| c.meta.display_title())
-                        .or_else(|| {
-                            s.source
-                                .file_stem()
-                                .map(|n| n.to_string_lossy().into_owned())
-                        })
-                        .unwrap_or_default()
-                        .into(),
+                    label: segment_name(ctx, s).into(),
                     has_thumb: thumb.is_some(),
                     thumb: thumb.unwrap_or_default(),
                     selected: selection == Selection::Segment(p.index),
@@ -2049,6 +2207,17 @@ impl MontageUi {
             _ => {}
         }
     }
+}
+
+/// The clip's title from the library, else the file name.
+fn segment_name(ctx: &Ctx<'_>, s: &Segment) -> String {
+    let title = ctx.library.get(&s.source).map(|c| c.meta.display_title());
+    title
+        .or_else(|| {
+            let stem = s.source.file_stem()?;
+            Some(stem.to_string_lossy().into_owned())
+        })
+        .unwrap_or_default()
 }
 
 /// The metadata of an exported montage added to the clip library.

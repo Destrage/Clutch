@@ -233,6 +233,9 @@ export component LiveDeck inherits Rectangle {
     in property <int> chat-people-total: -1;
     in property <[string]> chat-people;
     in property <ChatLive> chat-live;
+    /// Platforms whose chat can't be read ("" none), and opening their page.
+    in property <string> chat-none;
+    callback chat-open-none();
     callback chat-select(int);
     callback chat-pointer(string, float, float, int, float, float);
     callback chat-key(string, bool, bool, bool, bool);
@@ -757,6 +760,8 @@ export component LiveDeck inherits Rectangle {
                     people-total: root.chat-people-total;
                     people: root.chat-people;
                     live: root.chat-live;
+                    none: root.chat-none;
+                    open-none => { root.chat-open-none(); }
                     select(i) => { root.chat-select(i); }
                     pointer(k, x, y, b, dx, dy) => { root.chat-pointer(k, x, y, b, dx, dy); }
                     key(t, d, c, s, a) => { root.chat-key(t, d, c, s, a); }

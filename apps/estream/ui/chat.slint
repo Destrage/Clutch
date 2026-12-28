@@ -146,6 +146,9 @@ export component ChatPanel inherits Rectangle {
     /// Shown instead of a platform page (how to set it up, or that it is loading).
     in property <string> message;
     in property <ChatLive> live;
+    /// Platforms being streamed to whose chat can't be read ("" none).
+    in property <string> none;
+    callback open-none();
     /// Who is in the chat (-1: the platform doesn't list them).
     in property <int> people-total: -1;
     in property <[string]> people;
@@ -299,8 +302,13 @@ export component ChatPanel inherits Rectangle {
                 padding: 20px;
                 EmptyState {
                     icon: Icons.globe;
-                    title: "No chat yet";
-                    body: "Add Kick, Twitch or YouTube under Settings → Stream, with your channel name, and its chat appears here.";
+                    title: root.none != "" ? "No chat from " + root.none : "No chat yet";
+                    body: root.none != "" ? "Clutch can't read chat there. Open the platform's page to follow it."
+                        : "Add Kick, Twitch, YouTube or Rumble under Settings → Stream, and its chat appears here.";
+                }
+                if root.none != "": HorizontalLayout {
+                    alignment: center;
+                    Button { text: "Open in browser"; kind: "ghost"; clicked => { root.open-none(); } }
                 }
             }
             if root.selected < 0 && root.live.states.length > 0: VerticalLayout {
