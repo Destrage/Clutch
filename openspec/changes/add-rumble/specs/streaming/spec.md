@@ -34,3 +34,11 @@ started sending to it.
 #### Scenario: No template on the key
 - **WHEN** Clutch has been sending to Rumble for a minute and Rumble reports no live stream
 - **THEN** Clutch says that viewers may not see the stream and points to the static key's template
+
+### Requirement: Ending a Rumble stream
+When a stream to Rumble ends, Clutch SHALL say that going live again soon continues the same stream
+on Rumble, and SHALL offer to open the Rumble page where it can be ended.
+
+#### Scenario: Finished streaming
+- **WHEN** the user ends a stream that was sending to Rumble
+- **THEN** Clutch says to end it on Rumble too if they are done, with a button that opens Rumble's live streams

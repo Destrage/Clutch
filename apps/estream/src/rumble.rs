@@ -355,6 +355,9 @@ fn parse(body: &Value) -> Data {
 /// How long Clutch sends before asking whether Rumble shows the stream.
 pub const SHOWING_AFTER: Duration = Duration::from_secs(60);
 
+/// Where a creator sees their live streams and ends them.
+pub const STREAMS_PAGE: &str = "https://rumble.com/account/live-streaming";
+
 /// Whether Rumble still showed no live stream once Clutch had been sending for a minute.
 /// `status`: whether Rumble showed one, and when it said so.
 pub fn not_showing(since: Instant, status: Option<(bool, Instant)>) -> bool {

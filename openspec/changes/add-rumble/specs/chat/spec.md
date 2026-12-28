@@ -11,6 +11,10 @@ overlay, each message once.
 - **WHEN** the user writes a reply while Rumble is one of the live platforms
 - **THEN** the reply goes to the platforms that accept it, and Clutch says that Rumble's chat is read-only
 
+#### Scenario: Only Rumble
+- **WHEN** Rumble is the only platform whose chat is read
+- **THEN** the message box is off and says to reply on Rumble
+
 ### Requirement: Rumble events
 With Rumble connected, Clutch SHALL turn new rants, follows, subscriptions and gifted subscriptions
 into stream events, and SHALL NOT repeat events from before the reader started.

@@ -118,6 +118,8 @@ export struct ChatLive {
     targets: [string],
     /// A chime plays when an event arrives.
     chime: bool,
+    /// Only Rumble is read: its chat takes no messages from Clutch.
+    read-only: bool,
 }
 
 component PlatformBadge inherits Rectangle {
@@ -473,7 +475,8 @@ export component ChatPanel inherits Rectangle {
                     }
                     reply := TextField {
                         label: "Message";
-                        placeholder: "Send a message";
+                        enabled: !root.live.read-only;
+                        placeholder: root.live.read-only ? "Reply on Rumble" : "Send a message";
                         accepted(t) => {
                             if (t != "") {
                                 root.send(t, root.reply-target);
@@ -484,7 +487,7 @@ export component ChatPanel inherits Rectangle {
                     Button {
                         text: "Send";
                         kind: "primary";
-                        enabled: reply.text != "";
+                        enabled: !root.live.read-only && reply.text != "";
                         clicked => {
                             root.send(reply.text, root.reply-target);
                             reply.text = "";

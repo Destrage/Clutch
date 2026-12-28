@@ -454,7 +454,7 @@ enum ToastAction {
     StartYouTube(String),
     /// Switch a YouTube destination (by settings index) to the stream its broadcast uses.
     UseYouTubeKey(usize, crate::youtube::StreamSetup),
-    /// Open a page (the YouTube broadcast Clutch set up).
+    /// Open a page (the YouTube broadcast Clutch set up, Rumble's live streams).
     OpenUrl(String),
 }
 
@@ -2593,6 +2593,7 @@ impl App {
                 messages: ModelRc::from(self.chat_lines.clone()),
                 states: ModelRc::new(VecModel::from(rows)),
                 targets: ModelRc::new(VecModel::from(targets)),
+                read_only: reply_to.len() == 1 && platforms.contains(&Platform::Rumble),
                 chime: self.settings.chat_chime,
             });
             self.chat_reply_to = reply_to;
@@ -3384,6 +3385,18 @@ impl App {
                 true,
             );
         }
+    }
+
+    /// Says that Rumble holds an ended stream open for a while: going live again within that time
+    /// continues it, so a finished one is best ended on Rumble too.
+    fn rumble_ended(&mut self) {
+        self.toast_with_action(
+            "Stream ended. If you're done, end it on Rumble too: going live again soon continues it."
+                .into(),
+            false,
+            "Open Rumble",
+            ToastAction::OpenUrl(crate::rumble::STREAMS_PAGE.to_owned()),
+        );
     }
 
     // ---- Connected accounts (Settings → Stream) ----
@@ -7877,7 +7890,11 @@ impl App {
             self.stream_dests.clear();
             self.end_arm.clear();
             self.drop_unused_broadcast();
-            self.toast("Stream ended".into(), false);
+            if self.rumble_sending.take().is_some() {
+                self.rumble_ended();
+            } else {
+                self.toast("Stream ended".into(), false);
+            }
             self.update_outputs();
             return;
         }
@@ -9144,11 +9161,16 @@ impl App {
         };
         stream.stop_destination(engine, k);
         let d = &self.settings.destinations[config];
+        let rumble = d.stream.service == Service::Rumble;
         if d.stream.service == Service::YouTube && !d.is_vertical_feed() {
             self.drop_unused_broadcast();
         }
-        let name = self.settings.destinations[config].name.clone();
-        self.toast(format!("Ended the stream on {name}"), false);
+        if rumble && self.rumble_sending.take().is_some() {
+            self.rumble_ended();
+        } else {
+            let name = self.settings.destinations[config].name.clone();
+            self.toast(format!("Ended the stream on {name}"), false);
+        }
         self.update_outputs();
     }
 
