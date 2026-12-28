@@ -33,6 +33,7 @@ mod obs_import;
 mod overlay;
 mod performance;
 mod presets;
+mod rumble;
 mod screen_color;
 mod secret;
 mod services;

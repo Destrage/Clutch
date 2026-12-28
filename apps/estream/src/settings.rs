@@ -432,6 +432,8 @@ pub struct Settings {
     pub youtube_client: Option<crate::youtube::OwnClient>,
     /// The connected Kick account (replying to Kick chat).
     pub kick: Option<crate::kick::KickAccount>,
+    /// The connected Rumble channel (its chat, events and numbers).
+    pub rumble: Option<crate::rumble::RumbleAccount>,
     /// A chime when a follow, sub or other stream event arrives in the chat.
     pub chat_chime: bool,
     /// A sound file per stream event kind, played instead of the chime.
@@ -1005,6 +1007,7 @@ impl Default for Settings {
             youtube: None,
             youtube_client: None,
             kick: None,
+            rumble: None,
             chat_chime: true,
             event_sounds: Default::default(),
             event_sound_volume: 0.8,
@@ -1095,6 +1098,9 @@ impl Settings {
         crate::youtube::set_own_client(settings.youtube_client.as_ref());
         if let Some(k) = &mut settings.kick {
             k.unprotect();
+        }
+        if let Some(r) = &mut settings.rumble {
+            r.unprotect();
         }
         for w in &mut settings.share.webhooks {
             w.url = crate::secret::unprotect(&w.url_protected);

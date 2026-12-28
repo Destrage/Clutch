@@ -650,7 +650,7 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "read_chat",
         title: "Read chat",
-        description: "The latest messages of the combined chat (YouTube, Twitch, Kick), oldest \
+        description: "The latest messages of the combined chat (YouTube, Twitch, Kick, Rumble), oldest \
             first, with platform, author, text and time; follows, subs and raids are marked as \
             events. Read only: assistants can't send or moderate.",
         params: || {
@@ -658,7 +658,7 @@ const TOOLS: &[Tool] = &[
                 json!({
                     "limit": { "type": "integer", "description": "At most this many (1 to 200, default 50)." },
                     "since": { "type": "string", "description": "Only messages after this time (RFC 3339, e.g. a `time` from an earlier call)." },
-                    "platform": { "type": "string", "enum": ["youtube", "twitch", "kick"] },
+                    "platform": { "type": "string", "enum": ["youtube", "twitch", "kick", "rumble"] },
                 }),
                 &[],
             )
@@ -1526,10 +1526,10 @@ pub fn call(studio: &mut dyn Studio, name: &str, args: &Value, allow_outputs: bo
             let limit = limit_arg(args, 50, 200);
             let platform = opt_str(args, "platform").map(str::to_lowercase);
             if let Some(p) = &platform
-                && !["youtube", "twitch", "kick"].contains(&p.as_str())
+                && !["youtube", "twitch", "kick", "rumble"].contains(&p.as_str())
             {
                 return Err(format!(
-                    "“{p}” isn't a platform with chat here: youtube, twitch or kick"
+                    "“{p}” isn't a platform with chat here: youtube, twitch, kick or rumble"
                 ));
             }
             studio.read_chat(limit, opt_str(args, "since"), platform.as_deref())

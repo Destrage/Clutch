@@ -31,6 +31,20 @@ pub fn chat_url(service: Service, channel: &str) -> Result<String, &'static str>
     }
 }
 
+/// A Rumble channel's page: the link as given, or the page for a channel's name.
+pub fn rumble_link(channel: &str) -> Option<String> {
+    let channel = channel.trim().trim_end_matches('/');
+    let bare = channel.strip_prefix("https://").unwrap_or(channel);
+    let bare = bare.strip_prefix("www.").unwrap_or(bare);
+    if let Some(path) = bare.strip_prefix("rumble.com/") {
+        let plain = |c: char| c.is_ascii_alphanumeric() || "/-_.".contains(c);
+        return (!path.is_empty() && path.chars().all(plain))
+            .then(|| format!("https://rumble.com/{path}"));
+    }
+    let plain = |c: char| c.is_ascii_alphanumeric() || "-_".contains(c);
+    (!bare.is_empty() && bare.chars().all(plain)).then(|| format!("https://rumble.com/c/{bare}"))
+}
+
 /// A Kick channel's slug from its name or link. Kick makes the slug from the user name with
 /// underscores turned into hyphens ("Nukeem_Gaming" is kick.com/nukeem-gaming), and the account
 /// connection and most people give the user name.
@@ -111,7 +125,12 @@ impl ChatUi {
         self.generation += 1;
         for (name, service, channel) in dests {
             let url = chat_url(service, &channel);
-            if url.is_err() && matches!(service, Service::Custom | Service::Facebook) {
+            if url.is_err()
+                && matches!(
+                    service,
+                    Service::Custom | Service::Facebook | Service::Rumble
+                )
+            {
                 continue;
             }
             let reuse = old
@@ -401,6 +420,22 @@ mod tests {
         );
         assert!(chat_url(Service::YouTube, "@mychannel").is_err());
         assert!(chat_url(Service::Kick, "").is_err());
+        assert_eq!(
+            rumble_link(" https://www.rumble.com/user/Some_One/ ").as_deref(),
+            Some("https://rumble.com/user/Some_One")
+        );
+        assert_eq!(
+            rumble_link("SomeOne").as_deref(),
+            Some("https://rumble.com/c/SomeOne")
+        );
+        for bad in [
+            "",
+            "bad name!",
+            "https://rumble.com/",
+            "https://evil.example/x",
+        ] {
+            assert_eq!(rumble_link(bad), None, "{bad}");
+        }
         assert!(chat_url(Service::Kick, "bad name!").is_err());
     }
 

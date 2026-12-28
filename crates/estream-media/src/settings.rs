@@ -322,16 +322,18 @@ pub enum Service {
     YouTube,
     Facebook,
     Kick,
+    Rumble,
     #[default]
     Custom,
 }
 
 impl Service {
-    pub const ALL: [Service; 5] = [
+    pub const ALL: [Service; 6] = [
         Service::Twitch,
         Service::YouTube,
         Service::Facebook,
         Service::Kick,
+        Service::Rumble,
         Service::Custom,
     ];
 
@@ -341,6 +343,7 @@ impl Service {
             Service::YouTube => "YouTube",
             Service::Facebook => "Facebook Live",
             Service::Kick => "Kick",
+            Service::Rumble => "Rumble",
             Service::Custom => "Custom (RTMP, SRT, RIST, WHIP)",
         }
     }
@@ -353,6 +356,8 @@ impl Service {
             Service::Facebook => "rtmps://live-api-s.facebook.com:443/rtmp/",
             // Kick's ingest (Amazon IVS), the same for every channel.
             Service::Kick => "rtmps://fa723fc1b171.global-contribute.live-video.net/app/",
+            // The static key's page shows the server too, in case Rumble gives another one.
+            Service::Rumble => "rtmp://rtmp.rumble.com/live",
             Service::Custom => "",
         }
     }
@@ -361,17 +366,18 @@ impl Service {
     pub fn max_video_kbps(self) -> Option<u32> {
         match self {
             Service::Twitch => Some(6_000),
-            Service::Kick => Some(8_000),
+            Service::Kick | Service::Rumble => Some(8_000),
             _ => None,
         }
     }
 
     /// The platforms offered in the quick Go Live box (Custom stays in Settings).
-    pub const PLATFORMS: [Service; 4] = [
+    pub const PLATFORMS: [Service; 5] = [
         Service::Twitch,
         Service::YouTube,
         Service::Kick,
         Service::Facebook,
+        Service::Rumble,
     ];
 
     /// The platform's recommended H.264 video bitrate for a canvas (its published guidance,
@@ -397,6 +403,13 @@ impl Service {
                 (true, true) => 8_000,
                 (true, false) => 6_000,
                 (false, _) => 4_500,
+            },
+            // The top of Rumble's published ranges.
+            Service::Rumble => match (lines >= 1080, high_fps) {
+                (true, true) => 6_000,
+                (true, false) => 4_500,
+                (false, true) => 4_000,
+                (false, false) => 3_000,
             },
             Service::Facebook => {
                 if lines >= 1080 {
@@ -424,7 +437,7 @@ impl Service {
         let high_fps = fps > 40.0;
         Some(match self {
             Service::Twitch => 6_000,
-            Service::Kick => 8_000,
+            Service::Kick | Service::Rumble => 8_000,
             Service::YouTube => match (lines, high_fps) {
                 (l, true) if l >= 2160 => 50_000,
                 (l, false) if l >= 2160 => 42_000,
@@ -478,6 +491,7 @@ impl Service {
             Service::Twitch => Some("https://dashboard.twitch.tv/settings/stream"),
             Service::YouTube => Some("https://www.youtube.com/live_dashboard"),
             Service::Kick => Some("https://kick.com/dashboard/settings/stream"),
+            Service::Rumble => Some("https://rumble.com/account/static-stream-key"),
             Service::Facebook => Some("https://www.facebook.com/live/producer"),
             Service::Custom => None,
         }
@@ -825,6 +839,8 @@ mod tests {
         );
         assert_eq!(Service::Kick.recommended_kbps(1920, 1080, 60.0), 8_000);
         assert_eq!(Service::Facebook.recommended_kbps(1280, 720, 30.0), 4_000);
+        assert_eq!(Service::Rumble.recommended_kbps(1920, 1080, 60.0), 6_000);
+        assert_eq!(Service::Rumble.recommended_kbps(1280, 720, 30.0), 3_000);
         for s in Service::PLATFORMS {
             assert!(s.key_page().is_some_and(|u| u.starts_with("https://")));
             // Every platform's range holds its table value.

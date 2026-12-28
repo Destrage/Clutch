@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 pub const DEFAULT_TEMPLATE: &str = "Live now: {title}\n{links}";
 
 /// The placeholders a template can use, for the settings hint.
-pub const PLACEHOLDERS: &str = "{title} {category} {links} {twitch} {youtube} {kick}";
+pub const PLACEHOLDERS: &str = "{title} {category} {links} {twitch} {youtube} {kick} {rumble}";
 
 /// No automatic announcement to a webhook within this long of the last one.
 pub const ANNOUNCE_GAP: Duration = Duration::from_secs(10 * 60);
@@ -30,6 +30,7 @@ pub fn platform_name(service: Service) -> &'static str {
         Service::Twitch => "Twitch",
         Service::YouTube => "YouTube",
         Service::Kick => "Kick",
+        Service::Rumble => "Rumble",
         Service::Facebook => "Facebook",
         Service::Custom => "Custom",
     }
@@ -57,6 +58,9 @@ pub fn watch_link(
             .ok_or(
                 "YouTube: go live through the Go live window, or paste your live link in Settings → Stream",
             ),
+        Service::Rumble => crate::chat::rumble_link(channel)
+            .map(Some)
+            .ok_or("Add your Rumble channel's link in Settings → Stream to share a link"),
         Service::Facebook | Service::Custom => Ok(None),
     }
 }
@@ -108,13 +112,14 @@ pub fn fill(template: &str, details: &Details) -> String {
             .map_or(String::new(), |l| l.url.clone())
     };
     let links = links_text(details.links);
-    let values: [(&str, String); 6] = [
+    let values: [(&str, String); 7] = [
         ("{title}", details.title.trim().to_owned()),
         ("{category}", details.category.trim().to_owned()),
         ("{links}", links),
         ("{twitch}", first(Service::Twitch)),
         ("{youtube}", first(Service::YouTube)),
         ("{kick}", first(Service::Kick)),
+        ("{rumble}", first(Service::Rumble)),
     ];
     let mut out = Vec::new();
     for line in template.lines() {

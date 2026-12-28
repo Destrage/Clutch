@@ -11,16 +11,20 @@ pub const BUILT_IN: [&str; 4] = ["uptime", "time", "title", "category"];
 
 /// Read-only variables Clutch keeps from the connected channels: counts, the latest supporters,
 /// this stream's totals, and the event a Stream event macro is running for.
-pub const CHANNEL: [&str; 31] = [
+pub const CHANNEL: [&str; 35] = [
     "viewers.total",
     "viewers.youtube",
     "viewers.twitch",
     "viewers.kick",
+    "viewers.rumble",
     "followers.twitch",
     "followers.kick",
+    "followers.rumble",
     "subscribers.youtube",
     "subscribers.twitch",
+    "subscribers.rumble",
     "likes.youtube",
+    "likes.rumble",
     "latest.follower",
     "latest.subscriber",
     "latest.gifter",

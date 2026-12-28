@@ -46,7 +46,7 @@ mod soundboard_ui;
 pub type Shared = Rc<RefCell<App>>;
 
 /// The platforms a Stream event trigger can be limited to, after "Any platform".
-const STREAM_PLATFORMS: [&str; 3] = ["youtube", "twitch", "kick"];
+const STREAM_PLATFORMS: [&str; 4] = ["youtube", "twitch", "kick", "rumble"];
 const BLEND_MODES: [BlendMode; 4] = BlendMode::ALL;
 const SIZE_MODES: [BoundsMode; 4] = [
     BoundsMode::None,
@@ -313,6 +313,12 @@ pub struct App {
     /// The connected Kick account (replying to Kick chat), and a sign-in in progress.
     kick: crate::kick::Session,
     kick_connect: Option<crate::kick::Connecting>,
+    /// The connected Rumble channel, the link being typed, and a check of it in progress.
+    rumble: crate::rumble::Session,
+    rumble_link: String,
+    rumble_connect: Option<std::sync::mpsc::Receiver<Result<crate::rumble::RumbleAccount, String>>>,
+    /// When sending to Rumble started, and whether a stream it doesn't show was reported.
+    rumble_sending: Option<(Instant, bool)>,
     /// Filling a destination's stream key from its account: the destination and the result.
     stream_fill: Vec<(usize, std::sync::mpsc::Receiver<StreamFill>)>,
     /// The destination whose key the Go Live box is waiting for after "Sign in".
@@ -448,7 +454,7 @@ enum ToastAction {
     StartYouTube(String),
     /// Switch a YouTube destination (by settings index) to the stream its broadcast uses.
     UseYouTubeKey(usize, crate::youtube::StreamSetup),
-    /// Open a page (the YouTube broadcast Clutch set up).
+    /// Open a page (the YouTube broadcast Clutch set up, Rumble's live streams).
     OpenUrl(String),
 }
 
@@ -804,6 +810,7 @@ fn stream_form(
             .iter()
             .position(|v| *v == s.service)
             .unwrap_or(0) as i32,
+        dest_rumble_offer: s.service == Service::Custom && crate::rumble::is_ingest(&s.server),
         stream_server: s.server.clone().into(),
         stream_key_set: !s.key.is_empty(),
         stream_protocol: protocol.into(),
@@ -1349,12 +1356,14 @@ impl App {
         let twitch = crate::twitch::Session::new(settings.twitch.clone());
         let youtube = crate::youtube::Session::new(settings.youtube.clone());
         let kick = crate::kick::Session::new(settings.kick.clone());
+        let rumble = crate::rumble::Session::new(settings.rumble.clone());
         let gpu_card_started = settings.graphics_card.clone();
         crate::livechat::emotes::set_third_party(settings.chat_third_party);
         let livechat = crate::livechat::LiveChat::new(crate::livechat::Accounts {
             twitch: twitch.clone(),
             youtube: youtube.clone(),
             kick: kick.clone(),
+            rumble: rumble.clone(),
         });
         let (share_tx, share_rx) = std::sync::mpsc::channel();
         let app = App {
@@ -1508,6 +1517,7 @@ impl App {
                 twitch: twitch.clone(),
                 youtube: youtube.clone(),
                 kick: kick.clone(),
+                rumble: rumble.clone(),
             }),
             kick,
             kick_connect: None,
@@ -1537,7 +1547,12 @@ impl App {
             viewers: crate::viewers::ViewerCounts::start(crate::viewers::Accounts {
                 twitch: twitch.clone(),
                 youtube: youtube.clone(),
+                rumble: rumble.clone(),
             }),
+            rumble,
+            rumble_link: String::new(),
+            rumble_connect: None,
+            rumble_sending: None,
             twitch,
             youtube,
             youtube_connect: None,
@@ -1752,8 +1767,15 @@ impl App {
             .collect();
         // The combined chat reads every destination that has chat.
         let twitch_login = self.settings.twitch.as_ref().map(|a| a.login.clone());
+        // Every Rumble destination has the connected channel's chat: read it once.
+        let first_rumble = enabled
+            .iter()
+            .position(|d| d.stream.service == Service::Rumble);
         let targets: Vec<crate::livechat::Target> = enabled
             .iter()
+            .enumerate()
+            .filter(|(i, d)| d.stream.service != Service::Rumble || Some(*i) == first_rumble)
+            .map(|(_, d)| d)
             .filter_map(|d| {
                 use crate::livechat::Platform;
                 let (platform, channel, connected) = match d.stream.service {
@@ -1775,6 +1797,11 @@ impl App {
                         Platform::YouTube,
                         String::new(),
                         self.settings.youtube.is_some(),
+                    ),
+                    Service::Rumble => (
+                        Platform::Rumble,
+                        String::new(),
+                        self.settings.rumble.is_some(),
                     ),
                     _ => return None,
                 };
@@ -1980,7 +2007,8 @@ impl App {
         crate::overlay::alerts::set_account_connected(
             self.settings.twitch.is_some()
                 || self.settings.youtube.is_some()
-                || self.settings.kick.is_some(),
+                || self.settings.kick.is_some()
+                || self.settings.rumble.is_some(),
         );
         self.handle_page_requests();
         if self.overlay_synced.elapsed() < Duration::from_millis(250) {
@@ -2540,17 +2568,32 @@ impl App {
             }
         }
         let mut reply_to: Vec<Option<Platform>> = vec![None];
-        reply_to.extend(platforms.iter().map(|p| Some(*p)));
+        reply_to.extend(
+            platforms
+                .iter()
+                .filter(|p| p.takes_replies())
+                .map(|p| Some(*p)),
+        );
+        // Rumble's chat can only be read; the "Send to" box says so (it has room for few words).
+        let everyone = match (
+            platforms.contains(&Platform::Rumble),
+            platforms.iter().any(|p| p.takes_replies()),
+        ) {
+            (true, true) => "All but Rumble",
+            (true, false) => "Read-only",
+            _ => "All platforms",
+        };
         let shown = (rows.clone(), reply_to.clone(), self.settings.chat_chime);
         if self.chat_shown.as_ref() != Some(&shown) {
             let targets: Vec<SharedString> = reply_to
                 .iter()
-                .map(|p| p.map_or("All platforms", |p| p.name()).into())
+                .map(|p| p.map_or(everyone, |p| p.name()).into())
                 .collect();
             w.set_chat_live(crate::ui::ChatLive {
                 messages: ModelRc::from(self.chat_lines.clone()),
                 states: ModelRc::new(VecModel::from(rows)),
                 targets: ModelRc::new(VecModel::from(targets)),
+                read_only: reply_to.len() == 1 && platforms.contains(&Platform::Rumble),
                 chime: self.settings.chat_chime,
             });
             self.chat_reply_to = reply_to;
@@ -3253,6 +3296,109 @@ impl App {
         }
     }
 
+    // ---- Rumble account ----
+
+    /// Checks the pasted Live Stream API link with Rumble in the background
+    /// ([`Self::tick_rumble`] saves it when it works).
+    fn rumble_connect(&mut self) {
+        let link = match crate::rumble::check_link(&self.rumble_link) {
+            Ok(link) => link,
+            Err(e) => return self.toast(e, true),
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _ = std::thread::Builder::new()
+            .name("estream-rumble-connect".into())
+            .spawn(move || {
+                let _ = tx.send(crate::rumble::connect(&link));
+            });
+        self.rumble_connect = Some(rx);
+        self.refresh_settings_form();
+    }
+
+    fn rumble_disconnect(&mut self) {
+        self.rumble_connect = None;
+        self.rumble.set(None);
+        self.settings.rumble = None;
+        self.settings.save(&self.paths.settings());
+        self.refresh_settings_form();
+    }
+
+    fn tick_rumble(&mut self) {
+        use std::sync::mpsc::TryRecvError;
+        let Some(rx) = &self.rumble_connect else {
+            return;
+        };
+        let result = match rx.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err("Couldn't check the Rumble link".into()),
+        };
+        self.rumble_connect = None;
+        match result {
+            Ok(account) => {
+                self.rumble_link.clear();
+                self.toast("Connected to Rumble".into(), false);
+                self.rumble.set(Some(account.clone()));
+                self.settings.rumble = Some(account);
+                self.settings.save(&self.paths.settings());
+                self.channel.refresh();
+                self.viewers.refresh();
+            }
+            Err(e) => self.toast(e, true),
+        }
+        self.refresh_settings_form();
+    }
+
+    /// Notices a stream Clutch sends that Rumble doesn't show (a static key without a template,
+    /// for example): said once, and kept on the destination's row.
+    fn check_rumble_shows(&mut self, rows: &mut [LiveRow]) {
+        let sending: Vec<usize> = self
+            .settings
+            .destinations
+            .iter()
+            .zip(rows.iter())
+            .enumerate()
+            .filter(|(_, (d, row))| d.stream.service == Service::Rumble && row.state == 2)
+            .map(|(i, _)| i)
+            .collect();
+        if sending.is_empty() {
+            self.rumble_sending = None;
+            return;
+        }
+        let (since, told) = *self
+            .rumble_sending
+            .get_or_insert_with(|| (Instant::now(), false));
+        if !crate::rumble::not_showing(since, self.viewers.rumble_live()) {
+            return;
+        }
+        for i in sending {
+            rows[i].health = 2;
+            rows[i].info = format!("Not showing on Rumble · {}", rows[i].info).into();
+        }
+        if !told {
+            self.rumble_sending = Some((since, true));
+            tracing::warn!("Rumble shows no live stream a minute after sending started");
+            self.toast(
+                "Clutch is sending to Rumble, but Rumble shows no live stream, so viewers may not \
+                 see it. Check that your static key has a live stream template on Rumble."
+                    .into(),
+                true,
+            );
+        }
+    }
+
+    /// Says that Rumble holds an ended stream open for a while: going live again within that time
+    /// continues it, so a finished one is best ended on Rumble too.
+    fn rumble_ended(&mut self) {
+        self.toast_with_action(
+            "Stream ended. If you're done, end it on Rumble too: going live again soon continues it."
+                .into(),
+            false,
+            "Open Rumble",
+            ToastAction::OpenUrl(crate::rumble::STREAMS_PAGE.to_owned()),
+        );
+    }
+
     // ---- Connected accounts (Settings → Stream) ----
 
     fn selected_service(&self) -> Option<Service> {
@@ -3297,6 +3443,18 @@ impl App {
                 self.kick_connect.is_some(),
                 String::new(),
             ),
+            Some(Service::Rumble) => (
+                "rumble",
+                self.settings.rumble.as_ref().map_or(String::new(), |a| {
+                    if a.name.is_empty() {
+                        "Rumble".into()
+                    } else {
+                        a.name.clone()
+                    }
+                }),
+                self.rumble_connect.is_some(),
+                String::new(),
+            ),
             _ => ("", String::new(), false, String::new()),
         }
     }
@@ -3331,6 +3489,8 @@ impl App {
                 }
             }
             (Some(_), "fill") => self.account_fill(),
+            (Some(Service::Rumble), "connect") => self.rumble_connect(),
+            (Some(Service::Rumble), "disconnect") => self.rumble_disconnect(),
             (Some(Service::Kick), "connect") => self.kick_connect(false),
             (Some(Service::Kick), "disconnect") => self.kick_disconnect(),
             (Some(Service::Kick), "cancel") => {
@@ -4465,6 +4625,7 @@ impl App {
         self.tick_twitch();
         self.tick_youtube();
         self.tick_kick();
+        self.tick_rumble();
         self.tick_chat_send();
         self.tick_stream_fill();
         self.tick_youtube_start();
@@ -7729,7 +7890,11 @@ impl App {
             self.stream_dests.clear();
             self.end_arm.clear();
             self.drop_unused_broadcast();
-            self.toast("Stream ended".into(), false);
+            if self.rumble_sending.take().is_some() {
+                self.rumble_ended();
+            } else {
+                self.toast("Stream ended".into(), false);
+            }
             self.update_outputs();
             return;
         }
@@ -8996,11 +9161,16 @@ impl App {
         };
         stream.stop_destination(engine, k);
         let d = &self.settings.destinations[config];
+        let rumble = d.stream.service == Service::Rumble;
         if d.stream.service == Service::YouTube && !d.is_vertical_feed() {
             self.drop_unused_broadcast();
         }
-        let name = self.settings.destinations[config].name.clone();
-        self.toast(format!("Ended the stream on {name}"), false);
+        if rumble && self.rumble_sending.take().is_some() {
+            self.rumble_ended();
+        } else {
+            let name = self.settings.destinations[config].name.clone();
+            self.toast(format!("Ended the stream on {name}"), false);
+        }
         self.update_outputs();
     }
 
@@ -10840,6 +11010,7 @@ impl App {
             .map(|(d, _)| (d.name.clone(), d.stream.service, d.channel.clone()))
             .collect();
         self.viewers.set_targets(targets);
+        self.check_rumble_shows(&mut rows);
         // YouTube chat looks for the broadcast only while Clutch streams to YouTube.
         self.livechat.set_youtube_on_air(
             self.settings
@@ -10852,7 +11023,7 @@ impl App {
         );
         let mut total = None;
         // Per platform, for the channel variables; and the YouTube live video, for its likes.
-        let (mut by_platform, mut video) = ([None::<u64>; 3], None);
+        let (mut by_platform, mut video) = ([None::<u64>; 4], None);
         for (d, row) in self.settings.destinations.iter().zip(rows.iter_mut()) {
             if row.state == 2
                 && let Some(n) = self.viewers.get(row.name.as_str())
@@ -10863,6 +11034,7 @@ impl App {
                     Service::YouTube => Some(0),
                     Service::Twitch => Some(1),
                     Service::Kick => Some(2),
+                    Service::Rumble => Some(3),
                     _ => None,
                 };
                 if let Some(at) = at {
@@ -10874,9 +11046,12 @@ impl App {
             }
         }
         w.set_viewers_total(total.map_or(-1, |n| n.min(i32::MAX as u64) as i32));
-        let [youtube, twitch, kick] = by_platform;
-        let mut changed = self.channel.set_viewers(youtube, twitch, kick);
+        let [youtube, twitch, kick, rumble] = by_platform;
+        let mut changed = self.channel.set_viewers(youtube, twitch, kick, rumble);
         changed.extend(self.channel.tick(self.stream.is_some(), video));
+        if let Some(data) = self.viewers.rumble() {
+            changed.extend(self.channel.set_rumble(&data));
+        }
         self.channel_changed(&changed);
         let active: Vec<LiveRow> = rows.iter().filter(|r| r.state != 0).cloned().collect();
         sync_model(&self.live_active_model, active);
@@ -12250,6 +12425,16 @@ impl App {
         if let Some(action) = field.strip_prefix("account-") {
             return self.account_action(action);
         }
+        if field == "dest-make-rumble" {
+            if let Some(d) = self
+                .dest_selected
+                .and_then(|i| self.settings.destinations.get_mut(i))
+            {
+                d.stream.service = Service::Rumble;
+                self.settings.save(&self.paths.settings());
+            }
+            return self.refresh_settings_form();
+        }
         if field == "youtube-own" {
             let on = value > 0.5;
             if on != self.settings.youtube_client.is_some() {
@@ -12608,6 +12793,11 @@ impl App {
     pub fn settings_text(&mut self, field: &str, value: &str) {
         let value = value.trim();
         match field {
+            // Kept until Connect; never saved as typed.
+            "rumble-link" => {
+                self.rumble_link = value.to_owned();
+                return;
+            }
             "youtube-client-id" | "youtube-client-secret" => {
                 if let Some(client) = &mut self.settings.youtube_client {
                     if field == "youtube-client-id" {

@@ -19,6 +19,7 @@ pub struct Accounts {
     pub twitch: crate::twitch::Session,
     pub youtube: crate::youtube::Session,
     pub kick: crate::kick::Session,
+    pub rumble: crate::rumble::Session,
 }
 
 /// What the background fetch asks for and finds.
@@ -140,14 +141,19 @@ impl Channel {
         youtube: Option<u64>,
         twitch: Option<u64>,
         kick: Option<u64>,
+        rumble: Option<u64>,
     ) -> Vec<&'static str> {
-        let total = [youtube, twitch, kick].into_iter().flatten().sum::<u64>();
-        let any = youtube.or(twitch).or(kick).is_some();
+        let total = [youtube, twitch, kick, rumble]
+            .into_iter()
+            .flatten()
+            .sum::<u64>();
+        let any = youtube.or(twitch).or(kick).or(rumble).is_some();
         let mut changed = Vec::new();
         for (name, n) in [
             ("viewers.youtube", youtube),
             ("viewers.twitch", twitch),
             ("viewers.kick", kick),
+            ("viewers.rumble", rumble),
             ("viewers.total", any.then_some(total)),
         ] {
             // Off air the count is 0, not the last one seen.
@@ -156,6 +162,14 @@ impl Channel {
             }
         }
         changed
+    }
+
+    /// Rumble's counts while streaming there. Returns the names whose value changed.
+    pub fn set_rumble(&mut self, data: &crate::rumble::Data) -> Vec<&'static str> {
+        rumble_counts(data)
+            .filter(|(name, n)| self.set(name, n.to_string()))
+            .map(|(name, _)| name)
+            .collect()
     }
 
     /// A new stream: this stream's totals start again at 0.
@@ -262,6 +276,17 @@ fn number(n: f64) -> String {
     }
 }
 
+/// The counts in Rumble's answer, by variable name.
+fn rumble_counts(data: &crate::rumble::Data) -> impl Iterator<Item = (&'static str, u64)> {
+    [
+        ("followers.rumble", data.followers),
+        ("subscribers.rumble", data.subscribers),
+        ("likes.rumble", data.live.and_then(|l| l.likes)),
+    ]
+    .into_iter()
+    .filter_map(|(name, n)| Some((name, n?)))
+}
+
 /// The counts the connected accounts give, by variable name.
 fn fetch(accounts: &Accounts, video: Option<&str>) -> Vec<(&'static str, u64)> {
     let mut found = Vec::new();
@@ -287,6 +312,9 @@ fn fetch(accounts: &Accounts, video: Option<&str>) -> Vec<(&'static str, u64)> {
     {
         found.push(("followers.kick", n));
     }
+    if let Ok(data) = accounts.rumble.data(Duration::from_secs(5)) {
+        found.extend(rumble_counts(&data));
+    }
     found
 }
 
@@ -303,6 +331,23 @@ mod tests {
             wake: Arc::new(AtomicBool::new(false)),
             stop: Arc::new(AtomicBool::new(true)),
         }
+    }
+
+    #[test]
+    fn rumble_counts_become_variables() {
+        let mut c = channel();
+        let mut data = crate::rumble::Data {
+            followers: Some(120),
+            live: Some(crate::rumble::Live {
+                watching: Some(3),
+                likes: Some(4),
+            }),
+            ..Default::default()
+        };
+        assert_eq!(c.set_rumble(&data), ["followers.rumble", "likes.rumble"]);
+        data.followers = Some(121);
+        assert_eq!(c.set_rumble(&data), ["followers.rumble"]);
+        assert_eq!(c.get("followers.rumble"), Some("121"));
     }
 
     #[test]
@@ -347,10 +392,10 @@ mod tests {
     #[test]
     fn viewers_add_up_and_drop_to_zero_off_air() {
         let mut c = channel();
-        c.set_viewers(Some(12), None, Some(3));
+        c.set_viewers(Some(12), None, Some(3), None);
         assert_eq!(c.get("viewers.total"), Some("15"));
         assert_eq!(c.get("viewers.twitch"), Some("0"));
-        c.set_viewers(None, None, None);
+        c.set_viewers(None, None, None, None);
         assert_eq!(c.get("viewers.total"), Some("0"));
     }
 
@@ -358,7 +403,7 @@ mod tests {
     fn every_value_is_a_channel_variable() {
         let mut c = channel();
         c.new_stream();
-        c.set_viewers(Some(1), Some(1), Some(1));
+        c.set_viewers(Some(1), Some(1), Some(1), None);
         for kind in StreamEventKind::ALL {
             c.event(&StreamEvent::new(kind, "x").amount(2.0), Platform::Twitch);
         }
