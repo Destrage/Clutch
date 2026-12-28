@@ -241,6 +241,62 @@ pub struct Section {
     pub form: Form,
 }
 
+/// A destination whose platform gives a new server and key for a stream (TikTok): the window
+/// asks for them, with the last ones filled in.
+#[derive(Clone)]
+pub struct KeyEntry {
+    /// Index into `settings.destinations`.
+    pub config: usize,
+    pub name: String,
+    pub service: Service,
+    pub server: String,
+    /// The key typed in the window (empty keeps the saved one).
+    pub key: String,
+    /// A key is saved already.
+    pub saved: bool,
+    /// What is wrong with what was typed.
+    pub problem: Option<&'static str>,
+}
+
+/// A common mistake in a pasted server or stream key, in words the user can act on.
+pub fn key_problem(service: Option<Service>, key: &str) -> Option<&'static str> {
+    let lower = key.to_ascii_lowercase();
+    if ["rtmp://", "rtmps://", "srt://", "http://", "https://"]
+        .iter()
+        .any(|p| lower.starts_with(p))
+    {
+        return Some(if service.is_some_and(Service::key_changes) {
+            "That's the server address. Paste it under Server, and the stream key here."
+        } else {
+            "That's the server address, not the stream key. Clutch fills in the server \
+             for you, so paste the stream key instead."
+        });
+    }
+    if key.chars().any(char::is_whitespace) {
+        return Some(
+            "Stream keys have no spaces. Copy the key again with the Copy button on the platform's page.",
+        );
+    }
+    None
+}
+
+/// What is wrong with a server pasted from a platform's key page.
+pub fn server_problem(server: &str) -> Option<&'static str> {
+    let server = server.trim();
+    if server.is_empty() {
+        return Some(
+            "Paste the server address too. It is next to the stream key on the platform's page.",
+        );
+    }
+    let lower = server.to_ascii_lowercase();
+    if !(lower.starts_with("rtmp://") || lower.starts_with("rtmps://")) {
+        return Some(
+            "The server address starts with rtmp:// or rtmps://. Copy it again from the platform's page.",
+        );
+    }
+    None
+}
+
 /// What applying a section did.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Applied {
@@ -292,6 +348,10 @@ pub struct Window {
     pub sections: Vec<Section>,
     /// Enabled destinations without a connected account (streamed with their key).
     pub keys_only: Vec<String>,
+    /// Before going live: destinations whose server and key may be too old to use again.
+    pub keys: Vec<KeyEntry>,
+    /// Go live was pressed.
+    pressed: bool,
     /// Editing while live (Save, no broadcast choice, no video start).
     pub live: bool,
     /// Only saving the details in the open setup (offline Stream details): nothing is sent to
@@ -369,6 +429,8 @@ impl Window {
         let mut window = Self {
             sections: Vec::new(),
             keys_only: Vec::new(),
+            keys: Vec::new(),
+            pressed: false,
             live,
             saving: mode == Mode::Save,
             sessions,
@@ -399,6 +461,18 @@ impl Window {
             if d.is_vertical_feed() {
                 window.vertical = true;
                 window.vertical_feeds.push(*config);
+                continue;
+            }
+            if mode == Mode::GoLive && service.key_changes() {
+                window.keys.push(KeyEntry {
+                    config: *config,
+                    name: d.name.clone(),
+                    service,
+                    server: d.stream.server.clone(),
+                    key: String::new(),
+                    saved: !d.stream.key.is_empty(),
+                    problem: None,
+                });
                 continue;
             }
             if !window.sessions.connected(service) {
@@ -481,9 +555,52 @@ impl Window {
         window
     }
 
-    /// Whether any destination has a connected account (else there's nothing to ask).
+    /// Whether any destination has a connected account or a key to check (else there's nothing
+    /// to ask).
     pub fn has_sections(&self) -> bool {
-        !self.sections.is_empty()
+        !self.sections.is_empty() || !self.keys.is_empty()
+    }
+
+    /// Checks the servers and keys that were typed; going live (`go`) also needs them to be
+    /// there. Returns false when something is wrong, which the window then shows.
+    pub fn check_keys(&mut self, go: bool) -> bool {
+        for k in &mut self.keys {
+            let missing = k.key.is_empty() && !k.saved;
+            k.problem = key_problem(Some(k.service), &k.key)
+                .or_else(|| {
+                    (go || !k.server.trim().is_empty())
+                        .then(|| server_problem(&k.server))
+                        .flatten()
+                })
+                .or_else(|| (go && missing).then_some("Paste your stream key to go live."));
+        }
+        self.keys.iter().all(|k| k.problem.is_none())
+    }
+
+    /// Text typed for key entry `i`.
+    pub fn key_text(&mut self, i: usize, field: &str, value: &str) {
+        if let Some(k) = self.keys.get_mut(i) {
+            match field {
+                "server" => k.server = value.trim().to_owned(),
+                _ => k.key = value.trim().to_owned(),
+            }
+        }
+    }
+
+    /// The key entries as the window shows them.
+    pub fn key_rows(&self) -> Vec<crate::ui::DetailsKey> {
+        self.keys
+            .iter()
+            .map(|k| crate::ui::DetailsKey {
+                platform: k.service.label().into(),
+                name: k.name.clone().into(),
+                server: k.server.clone().into(),
+                key: k.key.clone().into(),
+                saved: k.saved,
+                problem: k.problem.unwrap_or_default().into(),
+                landscape: k.service.is_portrait() && !self.portrait.contains(&k.config),
+            })
+            .collect()
     }
 
     /// (Re)loads section `i` in the background.
@@ -1136,6 +1253,7 @@ impl Window {
         if !ready {
             return false;
         }
+        self.pressed = true;
         self.applied.clear();
         for i in 0..self.sections.len() {
             if !self.sections[i].skipped {
@@ -1298,7 +1416,10 @@ impl Window {
         let settled = |s: &Section| {
             s.skipped || s.given_up || self.applied.iter().any(|(c, _)| *c == s.config)
         };
-        let pressed = self.auto || self.sections.iter().any(|s| s.tried || s.skipped);
+        // Skipping the only sections is an answer too, unless there are still keys to look at.
+        let pressed = self.auto
+            || self.pressed
+            || (self.keys.is_empty() && self.sections.iter().any(|s| s.tried || s.skipped));
         if pressed && self.sections.iter().all(settled) {
             return Some(Outcome::Done(std::mem::take(&mut self.applied)));
         }
@@ -1952,6 +2073,55 @@ mod tests {
             },
         );
         d
+    }
+
+    fn tiktok_destination(server: &str, key: &str) -> crate::settings::DestinationConfig {
+        let mut d = crate::settings::DestinationConfig {
+            name: "TikTok".into(),
+            enabled: true,
+            ..Default::default()
+        };
+        d.stream.service = Service::TikTok;
+        d.stream.server = server.into();
+        d.stream.key = key.into();
+        d
+    }
+
+    #[test]
+    fn tiktok_is_asked_for_its_key_before_going_live() {
+        let d = tiktok_destination("rtmp://push.example/live", "old");
+        let mut w = Window::open(&[(3, &d)], sessions(), "Setup", "");
+        assert!(w.has_sections());
+        assert!(w.keys_only.is_empty());
+        assert!(w.poll().is_none(), "waits for Go live");
+        // The saved key is good enough, and a new one is taken.
+        assert!(w.check_keys(true));
+        w.key_text(0, "key", " new ");
+        assert!(w.check_keys(true));
+        assert_eq!(w.keys[0].key, "new");
+        assert!(w.apply());
+        assert_eq!(w.poll(), Some(Outcome::Done(Vec::new())));
+        assert!(w.skipped().is_empty());
+        // Without the window there is nothing to ask.
+        let w = Window::remembered(&[(3, &d)], sessions(), "Setup", "");
+        assert!(!w.has_sections());
+        assert_eq!(w.keys_only, ["TikTok"]);
+    }
+
+    #[test]
+    fn mistakes_in_a_tiktok_key_are_named() {
+        let d = tiktok_destination("", "");
+        let mut w = Window::open(&[(0, &d)], sessions(), "Setup", "");
+        assert!(!w.check_keys(true), "nothing filled in");
+        assert!(w.check_keys(false), "saving doesn't need it");
+        w.key_text(0, "server", "push.example/live");
+        assert!(!w.check_keys(false));
+        w.key_text(0, "server", "rtmp://push.example/live");
+        assert!(!w.check_keys(true), "the key is missing");
+        w.key_text(0, "key", "rtmp://push.example/live");
+        assert!(!w.check_keys(true), "the server in the key's place");
+        w.key_text(0, "key", "abc?expire=1&sign=2");
+        assert!(w.check_keys(true));
     }
 
     #[test]

@@ -118,6 +118,10 @@ fn service(name: &str) -> Service {
         Service::Facebook
     } else if n.contains("kick") {
         Service::Kick
+    } else if n.contains("rumble") {
+        Service::Rumble
+    } else if n.contains("tiktok") {
+        Service::TikTok
     } else {
         Service::Custom
     }

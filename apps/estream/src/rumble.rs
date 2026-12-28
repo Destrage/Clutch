@@ -42,14 +42,6 @@ impl RumbleAccount {
     }
 }
 
-/// Whether `server` is one of Rumble's stream servers.
-pub fn is_ingest(server: &str) -> bool {
-    let rest = server.split_once("://").map_or(server, |(_, r)| r);
-    let host = rest.split(['/', ':']).next().unwrap_or_default();
-    let host = host.trim().to_ascii_lowercase();
-    host == "rumble.com" || host.ends_with(".rumble.com")
-}
-
 /// The Live Stream API link in `text`, or why it isn't one.
 pub fn check_link(text: &str) -> Result<String, String> {
     let text = text.trim();
@@ -482,15 +474,6 @@ pub mod tests {
         ] {
             assert!(check_link(bad).is_err(), "{bad}");
         }
-    }
-
-    #[test]
-    fn rumble_servers_are_recognised() {
-        assert!(is_ingest("rtmp://studio-rtmp.rumble.com/live"));
-        assert!(is_ingest("rtmp://rtmp.rumble.com:1935/live/"));
-        assert!(!is_ingest("rtmp://notrumble.com/live"));
-        assert!(!is_ingest("rtmp://live.twitch.tv/rumble.com"));
-        assert!(!is_ingest(""));
     }
 
     #[test]

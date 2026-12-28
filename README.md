@@ -20,7 +20,7 @@ Clutch runs on Windows 10/11 (x64) and on Linux (x86_64, Wayland or X11). See [L
 ## Getting started
 
 1. **First run.** Pick what you'll use Clutch for: streaming games, talking to camera, recording videos, or vertical video. Clutch finds your screen, webcam, microphone and encoder, then builds a ready scene. Noise suppression is on for the mic. "Choose the resolution myself" shows every canvas preset.
-2. **Go live.** Click **Go Live**, pick Twitch, YouTube, Kick or Facebook Live, and paste your stream key. "Where do I find it?" opens the platform's key page. Clutch recognizes the platform from the key, catches a pasted server address, and picks the server, the encoder and the platform's recommended bitrate. Use **More options** for custom servers, SRT/RIST/WHIP, or your own encoder settings. To stream to another platform as well, use **Add platform** in the menu next to Go Live.
+2. **Go live.** Click **Go Live**, pick Twitch, YouTube, Kick, Facebook Live, Rumble or TikTok, and paste your stream key (for TikTok, its server too). "Where do I find it?" opens the platform's key page. Clutch recognizes the platform from the key, catches a pasted server address, and picks the server, the encoder and the platform's recommended bitrate. Use **More options** for custom servers, SRT/RIST/WHIP, or your own encoder settings. To stream to another platform as well, use **Add platform** in the menu next to Go Live.
 
 ## Requirements
 

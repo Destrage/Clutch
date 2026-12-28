@@ -22,7 +22,7 @@ import { VariablesPanel } from "variables.slint";
 import { Sidebar } from "sidebar.slint";
 import { SceneStrip } from "stage.slint";
 import { ChatTabRow, ChatLive, ChatLine, ChatStateRow, SignInDialog } from "chat.slint";
-import { GoLiveDialog, GoLiveCheckDialog, StreamDetailsDialog, DetailsSection, DestCanvas } from "golive.slint";
+import { GoLiveDialog, GoLiveCheckDialog, StreamDetailsDialog, DetailsSection, DetailsKey, DestCanvas } from "golive.slint";
 import { ColorPicking, ColorPickerPanel } from "color.slint";
 import { TourOverlay, TourStep, TourRect } from "tour.slint";
 
@@ -247,6 +247,9 @@ export component AppWindow inherits Window {
     in property <int> chat-people-total: -1;
     in property <[string]> chat-people;
     in property <ChatLive> chat-live;
+    /// Enabled platforms whose chat can't be read ("" none), and the page to open instead.
+    in property <string> chat-none;
+    in property <string> chat-none-url;
     // Signing in to a platform inside Clutch (shown over everything).
     in property <bool> signin-open;
     in property <string> signin-title;
@@ -354,6 +357,8 @@ export component AppWindow inherits Window {
     in property <[string]> golive-platforms;
     in property <int> golive-platform: -1;
     in-out property <string> golive-key;
+    in property <bool> golive-needs-server;
+    in-out property <string> golive-server;
     in property <string> golive-message;
     in property <bool> golive-message-error;
     in property <string> golive-auto;
@@ -375,6 +380,9 @@ export component AppWindow inherits Window {
     // The Go live window (stream details per connected platform).
     in-out property <bool> details-open;
     in property <[DetailsSection]> details-sections;
+    in property <[DetailsKey]> details-keys;
+    callback details-key-text(int, string, string);
+    callback details-key-page(int);
     in property <string> details-keys-only;
     in property <bool> details-live;
     in property <bool> details-saving;
@@ -1126,6 +1134,8 @@ export component AppWindow inherits Window {
             chat-people-total: root.chat-people-total;
             chat-people: root.chat-people;
             chat-live: root.chat-live;
+            chat-none: root.chat-none;
+            chat-open-none => { root.settings-text("open-link", root.chat-none-url); }
             chat-select(i) => { root.chat-select(i); }
             chat-pointer(k, x, y, b, dx, dy) => { root.chat-pointer(k, x, y, b, dx, dy); }
             chat-key(t, d, c, s, a) => { root.chat-key(t, d, c, s, a); }
@@ -1361,6 +1371,8 @@ export component AppWindow inherits Window {
         platforms: root.golive-platforms;
         platform: root.golive-platform;
         key <=> root.golive-key;
+        needs-server: root.golive-needs-server;
+        server <=> root.golive-server;
         message: root.golive-message;
         message-error: root.golive-message-error;
         auto-settings: root.golive-auto;
@@ -1411,6 +1423,9 @@ export component AppWindow inherits Window {
     if root.details-open: StreamDetailsDialog {
         sections: root.details-sections;
         keys-only: root.details-keys-only;
+        keys: root.details-keys;
+        key-text(i, field, value) => { root.details-key-text(i, field, value); }
+        key-page(i) => { root.details-key-page(i); }
         live: root.details-live;
         saving: root.details-saving;
         setup: root.details-setup;
