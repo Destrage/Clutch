@@ -23,6 +23,11 @@ character on a plain card. The raw picture is not one of them.
 - **Face lost:** Mask holds the last covered picture for up to 0.5 s, then shows the card until the
   face is found again. Avatar eases to a resting pose.
 - **Changing settings:** turning a cover on drops the current raw frame at once.
+- **Unknown choices:** an Avatar value from a newer version hides the camera picture.
+- **Fast moves:** the steadied head can trail behind, so a mask grows until it reaches every point of
+  the face found in that frame.
+- **Undo and redo** can turn an avatar off too, so they ask first while live, recording or in the
+  virtual camera. Macros and the remote API act at once, as they do for ending a stream.
 
 Waiting delays the picture by the tracking time. The spike measures it; the target is 33 ms or less.
 
@@ -36,9 +41,11 @@ thread per covered camera at up to 30 fps. The video thread never waits for it.
 `tract` runs both models correctly but is about six times slower on the landmark model (below), too
 slow for weak laptops. ONNX Runtime (`ort`, pinned exactly: it is a release candidate) is used
 for this crate only, single-threaded, CPU only, telemetry off. `estream-denoise` stays on `tract`.
-The prebuilt Windows library imports DirectML, which is never used: it is linked to load on first use,
-so it is neither shipped nor loaded. Linux gets a CPU-only library.
-It also needs the Visual C++ library, which Clutch's static release build doesn't have (task 2.4).
+On Windows it is Microsoft's own CPU build of `onnxruntime.dll`, fetched on the first build and checked
+against its published SHA-256. It is loaded at run time, from the program's own folder only (Windows
+has an old copy that must not be picked up). It needs four Visual C++ files that Clutch's static
+release build doesn't have, so the installer puts them next to it. If it can't load, only avatars are
+unavailable, and they fail closed. On Linux a CPU-only library is linked in.
 
 ## Spike result (2026-12-28)
 **License:** Google's model cards for BlazeFace short range, Face Mesh V2 and Blendshape V2 each
@@ -115,6 +122,22 @@ built-in models with fixed attachment points, so every combination fits and keep
 - In Mask, an imported model may have holes or be too small. A solid head shape is always drawn behind
   it, so the face stays covered whatever the model looks like.
 - The license stored in a VRM file is shown before the import is saved.
+
+### Little light
+The first try on a real camera, in a dim room, shook, and the mouth never closed. What changed:
+- The models get a brightened picture (up to 8 times, black level taken off, noise averaged). The shown
+  camera picture isn't touched.
+- The face picture is combined with the ones before it (`calm.rs`). Where nothing moves, a new frame adds a
+  quarter; where a lip or eyelid moves, it is used as it is. The noise estimate starts at nothing and grows
+  slowly, so a head that suddenly leaves counts as a change and isn't kept alive by the old picture.
+- Head turn comes from about 30 points that hardly move with the expression, not from four. The chin is
+  not one of them, so talking doesn't make the head nod.
+- Smoothing measures the noise. Without noise it adds almost no delay; with noise it holds still
+  whatever turns back from frame to frame, and still follows moves that go further or go on.
+- The gap between closed lips and the usual smile and eyebrow height are learned per person.
+- A still head with camera noise at 40% light: the shown turn changed 1.9 degrees per frame before and
+  0.12 now (`steadiness` in `estream-face/tests/tracking.rs`).
+- In Avatar only, the size follows the eyes alone; the outline of the face is only needed to cover it.
 
 ### Name
 "Avatar" is both the setting and the public name. The two choices say what happens ("Avatar only",

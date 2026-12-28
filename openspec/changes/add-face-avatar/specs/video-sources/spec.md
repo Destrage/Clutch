@@ -19,7 +19,8 @@ by an earlier version SHALL load with the setting off.
 
 ### Requirement: Character Follows the Face
 The character SHALL follow the streamer's head position, turn and tilt, SHALL blink with them, and
-SHALL open its mouth with theirs. Tracking SHALL run on the PC without sending camera pictures
+SHALL open and close its mouth with theirs. Characters with a mouth or eyebrows SHALL also follow
+smiles and raised or lowered eyebrows. A head that keeps still SHALL look still, also in dim light. Tracking SHALL run on the PC without sending camera pictures
 anywhere, and SHALL NOT block rendering.
 
 #### Scenario: Talking and turning

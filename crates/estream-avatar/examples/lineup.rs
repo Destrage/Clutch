@@ -14,12 +14,13 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cell: u32 = if args.len() > 1 { 600 } else { 300 };
     let gpu = GpuContext::new_headless(&GpuOptions::default()).unwrap();
-    let renderer = ModelRenderer::new(&gpu, &Compositor::new(&gpu));
-    // Yaw, pitch, roll, eyes, mouth.
+    let renderer = ModelRenderer::new(&gpu, &Compositor::new(&gpu).source_bindings());
+    // Yaw, pitch, roll, eyes, mouth, smile, brows.
     let poses = [
-        (0.0f32, 0.0f32, 0.0f32, 1.0, 0.0),
-        (-0.55, 0.1, 0.05, 1.0, 0.8),
-        (0.6, -0.15, -0.12, 0.0, 0.3),
+        (0.0f32, 0.0f32, 0.0f32, 1.0, 0.0, 0.0, 0.0),
+        (-0.3, 0.1, 0.05, 1.0, 0.0, 1.0, 0.0),
+        (-0.55, 0.1, 0.05, 1.0, 0.8, 0.0, 1.0),
+        (0.6, -0.15, -0.12, 0.0, 0.3, -1.0, -1.0),
     ];
     let chosen: Vec<_> = BUILT_IN
         .iter()
@@ -34,7 +35,7 @@ fn main() {
     for (i, built_in) in chosen.iter().enumerate() {
         let character = Arc::new(Character::new(&gpu, built_in.load().unwrap()));
         let mut avatar = Avatar::new(&gpu, renderer.clone(), character);
-        for (j, (yaw, pitch, roll, eyes, mouth)) in poses.into_iter().enumerate() {
+        for (j, (yaw, pitch, roll, eyes, mouth, smile, brows)) in poses.into_iter().enumerate() {
             let face = FacePose {
                 head: HeadPose {
                     center: Vec2::new(0.5, 0.54) * cell as f32,
@@ -45,6 +46,8 @@ fn main() {
                 eye_left: eyes,
                 eye_right: 1.0f32.min(eyes + mouth),
                 mouth,
+                smile,
+                brows,
             };
             let out = gpu.create_render_texture("lineup", cell, cell, MODEL_OUTPUT_FORMAT);
             let mut encoder = gpu.device.create_command_encoder(&Default::default());

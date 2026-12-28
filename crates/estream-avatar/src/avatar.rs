@@ -1,6 +1,6 @@
 //! Characters on the GPU, posed after a face.
 
-use crate::character::{CharacterData, Role};
+use crate::character::{CharacterData, Part, Role};
 use estream_face::FacePose;
 use estream_gpu::{GpuContext, Material, Model, ModelRenderer, ModelScene, PartState};
 use glam::{Mat4, Quat, Vec2, Vec3};
@@ -17,6 +17,10 @@ const MARGIN: f32 = 1.06;
 /// The jaw's hinge, and how far it swings in radians.
 const HINGE: Vec3 = Vec3::new(0.0, -0.1, 0.1);
 const SWING: f32 = 0.2;
+/// Height of a closed mouth, relative to its shape in the file. Only a line is left.
+const LIPS: f32 = 0.09;
+/// How far eyebrows move, in units.
+const BROWS: f32 = 0.13;
 
 /// What the user chose for the character.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -42,11 +46,24 @@ pub struct Character {
     model: Model,
     parts: Vec<(Role, Mat4, Material, bool)>,
     radius: f32,
+    /// Half the width of the mouth.
+    mouth: f32,
+    /// Color inside the mouth.
+    inside: [f32; 3],
 }
 
 impl Character {
     pub fn new(gpu: &GpuContext, data: CharacterData) -> Self {
         let radius = data.radius();
+        let width = |p: &Part| {
+            let far = p.mesh.vertices.iter().map(|v| v.position[0].abs());
+            far.fold(0.0, f32::max) * p.place.x_axis.truncate().length()
+        };
+        let mouths = || data.parts.iter().filter(|p| p.role.is_mouth());
+        let mouth = mouths().map(width).fold(0.05, f32::max);
+        let inside = mouths()
+            .max_by(|a, b| width(a).total_cmp(&width(b)))
+            .map_or([0.0; 3], |p| p.material.color);
         let (meshes, parts): (Vec<_>, _) = data
             .parts
             .into_iter()
@@ -56,6 +73,8 @@ impl Character {
             model: Model::new(gpu, &meshes),
             parts,
             radius,
+            mouth,
+            inside,
         }
     }
 
@@ -64,6 +83,14 @@ impl Character {
         let jaw = Mat4::from_translation(HINGE)
             * Mat4::from_quat(Quat::from_rotation_x(face.mouth * SWING))
             * Mat4::from_translation(-HINGE);
+        // A closed mouth is a line; smiling makes it wider and lifts its corners.
+        let height = LIPS + (1.2 - LIPS) * face.mouth;
+        let wide = (1.0 + 0.22 * face.smile - 0.12 * face.mouth).max(0.6);
+        let bend = move |role: Role| match role {
+            Role::Mouth => 0.3 * face.smile / self.mouth / height,
+            Role::Grin => 0.3 * (0.8 + 0.4 * face.smile) / self.mouth / height,
+            _ => 0.0,
+        };
         self.parts.iter().map(move |(role, place, material, main)| {
             let mut material = *material;
             if let (true, Some(color)) = (*main, look.color) {
@@ -77,7 +104,9 @@ impl Character {
                 Role::Body => *place,
                 Role::EyeLeft => eye(face.eye_left),
                 Role::EyeRight => eye(face.eye_right),
-                Role::Mouth => squash(0.25 + 0.95 * face.mouth, 1.0),
+                Role::Mouth | Role::Grin => *place * Mat4::from_scale(Vec3::new(wide, height, 1.0)),
+                Role::Vent => squash(0.4 + 0.8 * face.mouth, 1.0),
+                Role::Brow => Mat4::from_translation(Vec3::Y * BROWS * face.brows) * *place,
                 Role::Jaw => jaw * *place,
                 Role::LookLeft | Role::LookRight | Role::Talk => {
                     light = match role {
@@ -88,6 +117,13 @@ impl Character {
                     *place
                 }
             };
+            if role.is_mouth() {
+                // Teeth and tongue disappear behind closed lips.
+                let seen = (face.mouth * 5.0).min(1.0);
+                for (c, dark) in material.color.iter_mut().zip(self.inside) {
+                    *c = dark + (*c - dark) * seen;
+                }
+            }
             material.glow = material.glow.map(|g| g * light);
             if light < 1.0 {
                 // A lamp that is off is dark, not a bright surface.
@@ -96,6 +132,7 @@ impl Character {
             PartState {
                 transform: head * local,
                 material,
+                bend: bend(*role),
             }
         })
     }

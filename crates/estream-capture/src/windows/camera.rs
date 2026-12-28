@@ -5,6 +5,7 @@
 //! converts them to RGB on the GPU with the stream's color matrix and range.
 
 pub use crate::camera::{CameraFormat, best_format};
+use crate::cover::{Cover, CoverSettings, Picture};
 use estream_core::{Size, Timestamp};
 use estream_engine::source::parse;
 use estream_engine::{
@@ -465,6 +466,8 @@ pub struct CameraSettings {
     pub device: String,
     /// Format key (see [`CameraFormat::key`]); empty = automatic.
     pub format: String,
+    #[serde(flatten)]
+    pub(crate) cover: CoverSettings,
 }
 
 pub struct CameraSource {
@@ -474,6 +477,8 @@ pub struct CameraSource {
     frame: Option<Nv12Frame>,
     binding: Option<wgpu::BindGroup>,
     sequence: u64,
+    /// With an avatar on. Camera pictures then only go in here, never into `frame`.
+    cover: Option<Cover>,
     status: SourceStatus,
     next_attempt: Instant,
     /// When the camera recently dropped out while still connected (to notice it happening often).
@@ -493,25 +498,15 @@ impl CameraSource {
             frame: None,
             binding: None,
             sequence: 0,
+            cover: None,
             status: SourceStatus::Unavailable("Starting camera…".into()),
             next_attempt: Instant::now(),
             dropouts: Vec::new(),
         }
     }
-}
 
-impl VideoSource for CameraSource {
-    fn update(&mut self, _: &SourceContext<'_>, settings: &Value) -> Result<(), SourceError> {
-        let new: CameraSettings = parse(settings)?;
-        if new != self.settings {
-            self.worker = None;
-            self.next_attempt = Instant::now();
-            self.settings = new;
-        }
-        Ok(())
-    }
-
-    fn tick(&mut self, ctx: &SourceContext<'_>, encoder: &mut wgpu::CommandEncoder, _: Timestamp) {
+    /// Takes the newest picture from the camera, if there is one.
+    fn read(&mut self, ctx: &SourceContext<'_>, encoder: &mut wgpu::CommandEncoder) {
         if self.settings.device.is_empty() {
             self.status = SourceStatus::Unavailable("Choose a camera".into());
             return;
@@ -533,7 +528,7 @@ impl VideoSource for CameraSource {
                 // Wait for the other app to let go instead of grabbing the camera back.
                 self.next_attempt = now + Duration::from_secs(3);
                 self.status = SourceStatus::Unavailable(stopped.reason);
-            } else if stopped.still_connected && self.frame.is_some() {
+            } else if stopped.still_connected && self.frame().is_some() {
                 // A hiccup while running: open it again at once and keep showing the last
                 // picture meanwhile. Only say something when it keeps happening.
                 self.dropouts
@@ -558,6 +553,23 @@ impl VideoSource for CameraSource {
         }
         self.sequence = shared.sequence;
         let (w, h) = (shared.width, shared.height);
+        let matrix = shared.matrix.unwrap_or(YuvMatrix::for_height(h));
+        if let Some(cover) = &mut self.cover {
+            cover.submit(
+                Picture {
+                    data: &shared.frame,
+                    width: w,
+                    height: h,
+                    stride: shared.stride,
+                    matrix,
+                    full_range: shared.full_range,
+                },
+                Instant::now(),
+            );
+            drop(shared);
+            self.running();
+            return;
+        }
         if self
             .frame
             .as_ref()
@@ -571,7 +583,6 @@ impl VideoSource for CameraSource {
             self.frame = Some(frame);
         }
         if let Some(frame) = &self.frame {
-            let matrix = shared.matrix.unwrap_or(YuvMatrix::for_height(h));
             frame.upload(
                 ctx.gpu,
                 &shared.frame,
@@ -581,17 +592,50 @@ impl VideoSource for CameraSource {
             );
             drop(shared);
             frame.convert(&self.converter, encoder);
-            // A warning about repeated dropouts stays up until they stop for a while.
-            let now = Instant::now();
-            self.dropouts
-                .retain(|t| now.duration_since(*t) < DROPOUT_WINDOW);
-            if self.dropouts.len() < DROPOUTS_SHOWN {
-                self.status = SourceStatus::Active;
-            }
+            self.running();
+        }
+    }
+
+    /// A picture arrived.
+    fn running(&mut self) {
+        // A warning about repeated dropouts stays up until they stop for a while.
+        let now = Instant::now();
+        self.dropouts
+            .retain(|t| now.duration_since(*t) < DROPOUT_WINDOW);
+        if self.dropouts.len() < DROPOUTS_SHOWN {
+            self.status = SourceStatus::Active;
+        }
+    }
+}
+
+impl VideoSource for CameraSource {
+    fn update(&mut self, ctx: &SourceContext<'_>, settings: &Value) -> Result<(), SourceError> {
+        let new: CameraSettings = parse(settings)?;
+        if (&new.device, &new.format) != (&self.settings.device, &self.settings.format) {
+            self.worker = None;
+            self.next_attempt = Instant::now();
+        }
+        if new.cover.mode().is_some() {
+            // The uncovered picture goes at once, not when the covered one is ready.
+            self.frame = None;
+            self.binding = None;
+        }
+        Cover::apply(&mut self.cover, ctx, &self.settings.cover, &new.cover);
+        self.settings = new;
+        Ok(())
+    }
+
+    fn tick(&mut self, ctx: &SourceContext<'_>, encoder: &mut wgpu::CommandEncoder, _: Timestamp) {
+        self.read(ctx, encoder);
+        if let Some(cover) = &mut self.cover {
+            cover.tick(ctx, encoder, Instant::now());
         }
     }
 
     fn frame(&self) -> Option<SourceFrame<'_>> {
+        if let Some(cover) = &self.cover {
+            return cover.frame();
+        }
         let frame = self.frame.as_ref()?;
         Some(SourceFrame {
             binding: self.binding.as_ref()?,
@@ -600,6 +644,9 @@ impl VideoSource for CameraSource {
     }
 
     fn status(&self) -> SourceStatus {
+        if let Some(cover) = &self.cover {
+            return cover.status(&self.status);
+        }
         self.status.clone()
     }
 }
@@ -639,10 +686,16 @@ pub fn source_type() -> SourceType {
                         .map(|f| SelectOption::new(f.key(), f.label())),
                 );
             }
-            PropertySchema::new(vec![
+            let mut list = vec![
                 Property::select("device", "Device", device_options, device),
                 Property::select("format", "Resolution / frame rate", format_options, ""),
-            ])
+            ];
+            list.extend(
+                parse::<CoverSettings>(settings)
+                    .unwrap_or_default()
+                    .properties(false),
+            );
+            PropertySchema::new(list)
         },
         |ctx, settings| {
             let mut s = CameraSource::new(ctx);
@@ -651,16 +704,54 @@ pub fn source_type() -> SourceType {
         },
     )
     .with_validation(|_| {
-        PropertySchema::new(vec![
+        let mut list = vec![
             Property::select("device", "Device", vec![], ""),
             Property::select("format", "Resolution / frame rate", vec![], ""),
-        ])
+        ];
+        list.extend(CoverSettings::default().properties(true));
+        PropertySchema::new(list)
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[allow(clippy::unwrap_used, clippy::expect_used)]
+    fn turning_the_avatar_on_drops_the_uncovered_picture_at_once() {
+        use estream_gpu::{Compositor, GpuContext, GpuOptions, GradientRenderer};
+        let software = GpuOptions {
+            force_software: true,
+            ..Default::default()
+        };
+        let gpu = GpuContext::new_headless(&GpuOptions::default())
+            .or_else(|_| GpuContext::new_headless(&software))
+            .unwrap();
+        let ctx = SourceContext {
+            gpu: &gpu,
+            compositor: &Compositor::new(&gpu),
+            gradients: &GradientRenderer::new(&gpu),
+            source: estream_core::SourceId::new(),
+        };
+        let mut source = CameraSource::new(&ctx);
+        let frame = source.converter.create_frame(&gpu, 64, 48);
+        let view = frame.output.create_view(&Default::default());
+        source.binding = Some(ctx.compositor.create_source_binding(&gpu, &view));
+        source.frame = Some(frame);
+        assert!(source.frame().is_some());
+        for avatar in ["mask", "avatar"] {
+            source
+                .update(&ctx, &serde_json::json!({ "avatar": avatar }))
+                .unwrap();
+            assert!(source.frame().is_none(), "{avatar}");
+            assert!(source.frame.is_none() && source.binding.is_none());
+        }
+        source
+            .update(&ctx, &serde_json::json!({ "avatar": 5 }))
+            .expect_err("not a choice");
+        assert!(source.cover.is_some(), "bad settings leave the avatar on");
+    }
 
     #[test]
     fn enumeration_does_not_crash() {

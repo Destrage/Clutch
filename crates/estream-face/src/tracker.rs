@@ -6,6 +6,7 @@
 //! leave the real face without its mask in between.
 
 use crate::FaceError;
+use crate::calm::Calm;
 use crate::frame::{FrameView, Region};
 use glam::Vec3;
 use ort::environment::Environment;
@@ -54,6 +55,24 @@ pub struct FaceTracker {
     mesh: Session,
     input: Vec<f32>,
     region: Option<Region>,
+    calm: Calm,
+}
+
+/// Loads `onnxruntime.dll` from the program's own folder and nowhere else: Windows has an old one of
+/// its own, and a search could pick up a stranger's.
+#[cfg(windows)]
+fn runtime() -> Result<ort::environment::EnvironmentBuilder, FaceError> {
+    let program = std::env::current_exe().map_err(|e| FaceError::Model(e.to_string()))?;
+    let dll = program.with_file_name("onnxruntime.dll");
+    if !dll.exists() {
+        return Err(FaceError::Model("onnxruntime.dll is missing".into()));
+    }
+    ort::init_from(dll).map_err(|e| FaceError::Model(e.to_string()))
+}
+
+#[cfg(not(windows))]
+fn runtime() -> Result<ort::environment::EnvironmentBuilder, FaceError> {
+    Ok(ort::init())
 }
 
 /// ONNX Runtime allows one environment per process, shared by every tracker.
@@ -63,7 +82,7 @@ fn environment() -> Result<Environment, FaceError> {
     if let Some(env) = &*slot {
         return Ok(env.clone());
     }
-    let env = ort::init()
+    let env = runtime()?
         .with_name("clutch")
         .with_telemetry(false)
         .build()?;
@@ -93,17 +112,20 @@ impl FaceTracker {
             mesh: session(&env, MESH)?,
             input: Vec::new(),
             region: None,
+            calm: Calm::default(),
         })
     }
 
     /// Forgets the tracked face; the next frame is searched as a whole.
     pub fn reset(&mut self) {
         self.region = None;
+        self.calm.reset();
     }
 
     /// The face in `frame`, or `None` when there is none the models are sure about.
     pub fn track(&mut self, frame: &FrameView<'_>) -> Result<Option<Landmarks>, FaceError> {
-        let mut found = match self.region.take() {
+        let before = self.region.take();
+        let mut found = match before {
             Some(region) => self.landmarks(frame, region)?,
             None => None,
         };
@@ -119,6 +141,7 @@ impl FaceTracker {
         });
         if found.is_none() || drifted {
             // The largest face is the one closest to the camera.
+            self.calm.reset();
             found = match detections.iter().max_by(|a, b| a.size.total_cmp(&b.size)) {
                 Some(d) => self.landmarks(
                     frame,
@@ -132,7 +155,11 @@ impl FaceTracker {
                 None => None,
             };
         }
-        self.region = found.as_ref().map(|face| region_of(&face.points));
+        // The same cut as before while the head keeps still: moving it with the noise adds more.
+        self.region = found.as_ref().map(|face| {
+            let new = region_of(&face.points);
+            before.filter(|old| old.nearly(&new)).unwrap_or(new)
+        });
         Ok(found)
     }
 
@@ -197,6 +224,7 @@ impl FaceTracker {
             return Ok(None);
         }
         frame.cut(region, MESH_SIZE, 1.0, 0.0, &mut self.input);
+        self.calm.clean(region, MESH_SIZE, &mut self.input);
         let shape = [1, MESH_SIZE, MESH_SIZE, 3];
         let outputs = self.mesh.run(ort::inputs![TensorRef::from_array_view((
             shape,

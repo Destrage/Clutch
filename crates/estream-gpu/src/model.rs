@@ -5,7 +5,7 @@
 //! picture or on transparent ([`ModelScene::place`]). The square is only as large as the model on
 //! screen, so a small head in a large camera picture stays cheap.
 
-use crate::{Compositor, GpuContext};
+use crate::{GpuContext, SourceBindings};
 use glam::{Mat4, Vec3};
 use std::sync::Arc;
 use wgpu::util::DeviceExt;
@@ -126,6 +126,9 @@ impl Model {
 pub struct PartState {
     pub transform: Mat4,
     pub material: Material,
+    /// Bends the shape into a "U": moves its points up by this times their squared distance from
+    /// the middle, before the transform.
+    pub bend: f32,
 }
 
 #[repr(C)]
@@ -163,7 +166,7 @@ impl PartUniform {
             color: with(m.color, m.metal),
             glow: with(m.glow, m.rough.clamp(0.03, 1.0)),
             wear: with(m.wear_color, m.wear),
-            surface: [m.coat, m.bump, m.bump_scale, 0.0],
+            surface: [m.coat, m.bump, m.bump_scale, state.bend],
         }
     }
 }
@@ -195,7 +198,8 @@ fn uniform_entry(binding: u32, size: usize, dynamic: bool) -> wgpu::BindGroupLay
 }
 
 impl ModelRenderer {
-    pub fn new(gpu: &GpuContext, compositor: &Compositor) -> Arc<Self> {
+    /// Compiles shaders, which can take a while: not for the video thread.
+    pub fn new(gpu: &GpuContext, bindings: &SourceBindings) -> Arc<Self> {
         let device = &gpu.device;
         let layout = |label, entries: &[wgpu::BindGroupLayoutEntry]| {
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -298,7 +302,7 @@ impl ModelRenderer {
         let place = pipeline(
             "model place",
             include_str!("shaders/model_place.wgsl"),
-            [&place_layout, compositor.source_layout()],
+            [&place_layout, bindings.layout()],
             &[],
             MODEL_OUTPUT_FORMAT,
             false,
@@ -312,7 +316,7 @@ impl ModelRenderer {
             &[0; 4],
         );
         Arc::new(Self {
-            nothing: compositor.create_source_binding(gpu, &clear.create_view(&Default::default())),
+            nothing: bindings.create(gpu, &clear.create_view(&Default::default())),
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("model"),
                 mag_filter: wgpu::FilterMode::Linear,

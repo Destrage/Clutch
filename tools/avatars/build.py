@@ -6,7 +6,9 @@ Every head faces -Y (glTF +Z) around the origin; 1 unit is about half a head. Ob
 `role|material`. Roles the app moves: eye_l and eye_r (squashed when the eye closes), mouth (opened),
 look_l and look_r (lights that dim when the eye closes), talk (lights that follow the voice). Left and
 right are the picture's own from behind the mask: eye_l is the wearer's left (+X).
-Parts named jaw swing down with the mouth.
+Parts named jaw swing down with the mouth, and parts named brow move with the eyebrows.
+Parts named grin are a mouth that smiles by itself.
+Parts named vent are slots in a helmet: they open a little with the mouth but never close.
 The closed `body` must hide a face from every side.
 """
 import bpy, math, os, sys
@@ -143,14 +145,16 @@ def eyes(y, z, dx=.36, s=.25, iris='15131a', white=W, lid=None):
     role()
 
 
-def mouth(y, z, w=.3, h=.2, teeth=True):
-    role('mouth', (0, y, z)); ball((0, y, z), (w, .09, h), M('4a1020', .5)); ball((0, y - .05, z - h * .45), (w * .55, .06, h * .42), M('f0607a', .4))
+def mouth(y, z, w=.3, h=.2, teeth=True, kind='mouth'):
+    role(kind, (0, y, z)); ball((0, y, z), (w, .09, h), M('4a1020', .5)); ball((0, y - .05, z - h * .45), (w * .55, .06, h * .42), M('f0607a', .4))
     if teeth: box((0, y - .06, z + h * .62), (w * .55, .04, h * .2), W, bev=.03)
     role()
 
 
 def brows(y, z, m, dx=.36, a=12, w=.22):
+    role('brow')
     for sx in (-1, 1): box((sx * dx, y, z), (w, .06, .055), m, (0, sx * a, 0), .05)
+    role()
 
 
 # ------------------------------------------------ cartoon characters
@@ -161,7 +165,7 @@ def knight():
     plate(k, [(-52, 20), (52, 20), (52, 2), (-52, 2)], dk, off=-.01, thick=.03, rnd=.2)
     for sx, n in ((-1, 'eye_r'), (1, 'eye_l')): role(n, (sx * .34, -1.0, .22)); ball((sx * .34, -1.0, .22), (.13, .08, .15), g); ball((sx * .33, -1.07, .22), (.05, .04, .07), K); role()
     rect(k, (-5, 5), (-52, 40), au, off=.02, thick=.09, rnd=.1); rect(k, (-60, 60), (21, 29), au, off=.02, thick=.07, rnd=.1)
-    role('mouth', (0, -1.0, -.42)); pair(k, [(14, -12), (34, -12), (34, -15), (14, -15)], dk, off=.02, thick=.02); pair(k, [(14, -20), (34, -20), (34, -23), (14, -23)], dk, off=.02, thick=.02); pair(k, [(14, -28), (34, -28), (34, -31), (14, -31)], dk, off=.02, thick=.02); role()
+    role('vent', (0, -1.0, -.42)); pair(k, [(14, -12), (34, -12), (34, -15), (14, -15)], dk, off=.02, thick=.02); pair(k, [(14, -20), (34, -20), (34, -23), (14, -23)], dk, off=.02, thick=.02); pair(k, [(14, -28), (34, -28), (34, -31), (14, -31)], dk, off=.02, thick=.02); role()
     for sx in (-1, 1): cyl((sx * 1.0, 0, .15), .2, .14, au, (0, 90, 0))
     for i in range(7): t = i / 6; ball((0, -.35 + t * 1.45, 1.25 + math.sin(t * 2.6) * .45 - t * .35), (.16, .3, .33 - .1 * t), rd)
 
@@ -181,7 +185,7 @@ def ninja():
     k = dict(x=1, y=.98, z=1.08, sq=1, taper=.05)
     c, s, r, st = M('2c3152', .8, main=True), M('f0b98c', .5), M('e0304a', .6), M('c8d0dc', .25, .9); core(k, c)
     plate(k, [(-50, 27), (50, 27), (44, -3), (-44, -3)], s, off=-.012, thick=.03, rnd=.45); plate(k, [(-62, 4), (62, 4), (70, -28), (-70, -28)], c, off=.0, thick=.06, rnd=.2); plate(k, [(-48, -14), (48, -14), (40, -44), (-40, -44)], c, off=.05, thick=.05, rnd=.5)
-    eyes(-.93, .2, .34, .2, '5a3520'); brows(-1.03, .47, M('1c1512'), a=20, w=.2)
+    eyes(-.93, .2, .34, .2, '5a3520'); brows(-1.03, .47, M('1c1512'), a=-14, w=.2)
     rect(k, (-179.9, 179.9), (30, 42), r, off=.01, thick=.05, rnd=0); rect(k, (-19, 19), (29, 43), st, off=.05, thick=.05, rnd=.1)
     for sx in (-1, 1): box((.35 + sx * .14, 1.06, .5 - sx * .12), (.42, .04, .1), r, (0, 25 + sx * 14, 30), .03); stud(k, sx * 14, 36, .035, .03, M('6a7280', .3, .9), .1)
 
@@ -205,7 +209,7 @@ def racer():
     plate(k, [(-70, 30), (70, 30), (62, -6), (-62, -6)], K, off=.0, thick=.05, rnd=.3); plate(k, [(-65, 27), (65, 27), (57, -3), (-57, -3)], v, off=.04, thick=.05, rnd=.3)
     rect(k, (-14, 14), (34, 89), w, off=.0, thick=.03, rnd=0); pair(k, [(18, 89), (24, 89), (24, 34), (18, 34)], w, off=.0, thick=.03, rnd=0)
     plate(k, [(-52, -12), (52, -12), (46, -46), (-46, -46)], w, off=.0, thick=.07, rnd=.3)
-    role('mouth', (0, -1.1, -.52)); rect(k, (-13, 13), (-34, -24), K, off=.065, thick=.03); pair(k, [(20, -23), (30, -22), (28, -33), (20, -34)], K, off=.065, thick=.03); role()
+    role('vent', (0, -1.1, -.52)); rect(k, (-13, 13), (-34, -24), K, off=.065, thick=.03); pair(k, [(20, -23), (30, -22), (28, -33), (20, -34)], K, off=.065, thick=.03); role()
     role('talk'); rect(k, (-30, 30), (-1.5, 1), M('5ad8ff', .3, glow=1.3), off=.09, thick=.015); role()
     for sx in (-1, 1): p = shape(sx * 80, 11, k); cyl(p * 1.04, .17, .12, y, (0, 90, 0))
 
@@ -254,17 +258,30 @@ def wizard():
     for sx in (-1, 1): ball((sx * .28, -1.08, -.3), (.34, .13, .11), b, (0, sx * 18, 0))
 
 
-def fox():
-    o, w, d = M('f5822a', .6, main=True), M('fff4e6', .6), M('38221c', .5); ball((0, 0, 0), (1.06, .98, 1.02), o)
-    for sx in (-1, 1): ball((sx * .5, -.42, -.34), (.5, .56, .48), w); cyl((sx * .62, .05, 1.05), .38, .95, o, (0, sx * 16, 0), top=.03); cyl((sx * .62, -.12, .99), .24, .66, d, (6, sx * 16, 0), top=.02)
-    ball((0, -.9, -.26), (.36, .46, .26), w); ball((0, -1.33, -.14), (.14, .11, .1), K); ball((0, -.77, .02), (.2, .5, .2), o); eyes(-.9, .24, .42, .21, 'c86a10'); mouth(-1.1, -.52, .19, .15, False)
+def santa():
+    k = dict(x=1, y=.98, z=1.08, sq=1, taper=.05); s, h, f = M('f0bd98', .5), M('cf1f30', .75, main=True), M('f7f7fa', .9, bump=.7, scale=9); core(k, s)
+    # Hat: a red cone that folds over to the side, a fur rim and a pompom.
+    ball((0, .02, .62), (.97, .95, .5), h); at = [(0, .04, 1.0), (.1, .07, 1.3), (.3, .1, 1.52), (.56, .12, 1.58), (.8, .12, 1.42), (.93, .1, 1.16)]
+    for i, r in enumerate((.72, .52, .37, .27, .2, .15)):
+        ball(at[i], r, h)
+        if i: a, b = Vector(at[i - 1]), Vector(at[i]); d = b - a; cyl((a + b) / 2, (.72, .52, .37, .27, .2)[i - 1], d.length, h, [math.degrees(x) for x in d.to_track_quat('Z', 'Y').to_euler()], top=r, bev=0)
+    ball((.97, .09, .92), .2, f)
+    for a in range(0, 360, 15): ball((.97 * math.sin(R(a)), .02 - .95 * math.cos(R(a)), .68), (.19, .19, .17), f)
+    # Beard in curls, moustache, rosy cheeks.
+    plate(k, [(-82, -10), (82, -10), (60, -80), (-60, -80)], f, off=0, thick=.1, rnd=.3); ball((0, -.62, -1.0), (.72, .42, .5), f)
+    for x, z, r in ((-.78, -.3, .24), (.78, -.3, .24), (-.72, -.62, .27), (.72, -.62, .27), (-.52, -.95, .28), (.52, -.95, .28), (-.26, -1.25, .26), (.26, -1.25, .26), (0, -1.42, .24), (-.32, -.86, .24), (.32, -.86, .24), (0, -1.0, .28)): ball((x, -.98 + abs(x) * .62 + max(0, -z - .8) * .25, z), (r, r * .8, r), f)
+    for sx in (-1, 1): ball((sx * .27, -1.1, -.27), (.32, .14, .13), f, (0, sx * 16, 0)); ball((sx * .52, -.86, -.06), (.17, .09, .12), M('ee8478', .6)); ball((sx * 1.0, 0, -.02), (.12, .17, .24), s)
+    eyes(-.89, .16, .33, .2, '3f6fb0'); brows(-1.08, .39, f, a=8, w=.2); ball((0, -1.06, -.1), (.17, .18, .15), M('e88a74', .5)); mouth(-1.12, -.52, .24, .15, False, 'grin')
 
 
 def cat():
     g, l, p = M('6e7690', .65, main=True), M('dfe3ee', .65), M('f090a0', .5); ball((0, 0, 0), (1.08, .98, 1.0), g)
     for sx in (-1, 1):
         cyl((sx * .62, .05, .98), .42, .75, g, (0, sx * 18, 0), top=.04); cyl((sx * .61, -.14, .93), .27, .5, p, (8, sx * 18, 0), top=.03); ball((sx * .2, -.92, -.28), (.27, .22, .21), l)
-        for i in range(3): cyl((sx * .78, -.92, -.2 - i * .1), .012, .75, l, (0, 90 + sx * (12 - i * 12), sx * 14), bev=0)
+        for i in range(3):
+            # From the cheek outwards, spreading like a fan.
+            up = 15 - i * 15; reach = .38; out = math.cos(R(up)) * reach
+            cyl((sx * (.4 + out * math.cos(R(14))), -.95 + out * math.sin(R(14)), -.23 - i * .05 + math.sin(R(up)) * reach), .012, reach * 2, l, (0, sx * (90 - up), sx * 14), bev=0)
         for i in range(2): box((sx * .92, -.42, .12 - i * .2), (.05, .2, .04), M('4a5068', .7), (0, 0, sx * -22), .03)
     ball((0, -1.12, -.14), (.09, .07, .06), p); eyes(-.88, .2, .42, .25, '7ad03a'); mouth(-1.02, -.55, .17, .14, False)
     for x in (-.2, 0, .2): box((x, -.6, .82), (.05, .16, .04), M('4a5068', .7), (42, 0, 0), .03)
@@ -274,9 +291,9 @@ def pumpkin():
     o, i = M('f07818', .5, main=True), M('ffc23a', .5, glow=1.5); ball((0, 0, 0), (.95, .92, .98), o)
     for a in range(10): t = 2 * math.pi * a / 10; ball((.42 * math.sin(t), .42 * math.cos(t), 0), (.62, .62, .98), o)
     cyl((0, 0, 1.08), .17, .5, M('4a7a30', .8, bump=.5), (0, 14, 0), top=.1)
-    for sx, n in ((-1, 'eye_r'), (1, 'eye_l')): role(n, (sx * .4, -.8, .22)); tri((sx * .4, -.9, .2), .36, .3, i, sx * -14); role()
-    role('mouth', (0, -1.0, -.38)); ball((0, -.96, -.38), (.55, .16, .2), i)
-    for x, z in ((-.28, -.26), (.05, -.23), (.32, -.27), (-.12, -.53), (.2, -.52)): box((x, -1.1, z), (.07, .05, .08), o, bev=.01)
+    for sx, n in ((-1, 'eye_r'), (1, 'eye_l')): role(n, (sx * .4, -.8, .22)); tri((sx * .4, -.9, .26), .36, .3, i, 180 - sx * 20); role()
+    role('grin', (0, -1.0, -.42)); ball((0, -.96, -.42), (.58, .16, .2), i)
+    for x, z in ((-.28, -.3), (.05, -.27), (.32, -.31), (-.12, -.57), (.2, -.56)): box((x, -1.1, z), (.07, .05, .08), o, bev=.01)
     role()
 
 
@@ -325,15 +342,6 @@ def helmet():
     rect(k, (-26, 26), (62, 74), cf, off=.055); role('talk'); rect(k, (-34, 34), (-7, -5), M('4ad0ff', .3, glow=2), off=.073, thick=.008, rnd=0, bev=0); role()
 
 
-def android():
-    k = dict(x=.88, y=1.0, z=1.22, sq=.95, taper=.3); ce, gm, cu, cy = M('d9dcdf', .22, 0, .8, wear='b9b4ac', worn=.4, main=True), M('2b2f35', .3, 1, bump=.2, scale=40), M('b5683a', .28, 1), M('39d5ff', .2, glow=2.2); core(k, gm, .95)
-    plate(k, [(-34, 84), (34, 84), (52, 22), (-52, 22)], ce, thick=.06, rnd=.12); pair(k, [(40, 84), (100, 84), (100, 14), (57, 21)], ce, rnd=.1); pair(k, [(104, 84), (178, 84), (178, -20), (104, 14)], ce, rnd=.06); pair(k, [(12, 1), (56, 13), (66, -22), (22, -30)], ce, off=.02, thick=.06, rnd=.3)
-    plate(k, [(-7, 18), (7, 18), (11, -18), (-11, -18)], ce, off=.05, thick=.08, rnd=.3); role('jaw'); plate(k, [(-20, -39), (20, -39), (24, -66), (-24, -66)], ce, off=.02, thick=.07, rnd=.3); role(); pair(k, [(30, -35), (70, -26), (76, -52), (32, -62)], ce, thick=.06)
-    for s, n in ((-1, 'look_r'), (1, 'look_l')): stud(k, s * 25, 9.5, .15, .1, BLK, -.03); stud(k, s * 25, 9.5, .1, .04, gm, .03); role(n, tuple(shape(s * 25, 9.5, k))); stud(k, s * 25, 9.5, .062, .03, cy, .05); role(); cyl((s * .9, 0, .03), .22, .16, gm, (0, 90, 0)); cyl((s * .99, 0, .03), .14, .05, cu, (0, 90, 0)); role('talk'); cyl((s * 1.02, 0, .03), .05, .04, cy, (0, 90, 0), bev=.01); role()
-    for i in range(7): rect(k, (-15 + i * 4.6, -12.6 + i * 4.6), (-36, -28), cu, off=0, thick=.03, bev=0)
-    role('talk'); rect(k, (-1.2, 1.2), (30, 74), cy, off=.055, thick=.01, rnd=0, bev=0); role()
-
-
 def survivor():
     k = dict(x=.96, y=1.02, z=1.15, sq=.9, taper=.18); ru, st, gl, hd, gr = M('2a2d2b', .7, bump=.35, scale=26), M('6a7078', .35, 1, wear='3a2a1c', worn=.5, bump=.2, scale=20), M('0c1512', .04, .5, 1), M('5d6142', .85, wear='46452f', worn=.5, bump=.6, scale=34, main=True), M('9adf5a', .3, glow=1.4); core(k, ru)
     rect(k, (62, 298), (-60, 88), hd, off=.02, thick=.06, rnd=.02); rect(k, (-66, 66), (36, 88), hd, off=.02, thick=.07, rnd=.05); pair(k, [(58, 40), (72, 40), (72, -58), (58, -46)], hd, off=.03, thick=.09, rnd=.1)
@@ -347,7 +355,7 @@ def survivor():
     role(); plate(k, [(-9, 6), (9, 6), (16, -20), (-16, -20)], ru, off=.02, thick=.08, rnd=.3)
 
 
-STYLES = {'cartoon': [knight, soldier, ninja, zombie, racer, robot, alien, block, pirate, wizard, fox, cat, pumpkin, toast], 'realistic': [crusader, trooper, helmet, android, survivor]}
+STYLES = {'cartoon': [knight, soldier, ninja, zombie, racer, robot, alien, block, pirate, wizard, santa, cat, pumpkin, toast], 'realistic': [crusader, trooper, helmet, survivor]}
 
 
 def export(f):

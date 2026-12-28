@@ -22,6 +22,12 @@ pub enum Role {
     EyeRight,
     /// Opens with the mouth.
     Mouth,
+    /// A mouth that smiles by itself.
+    Grin,
+    /// Slots in a helmet: open a little with the mouth and never close.
+    Vent,
+    /// Eyebrows: move up and down.
+    Brow,
     /// Swings down with the mouth.
     Jaw,
     /// Lights that dim as the eye closes.
@@ -32,12 +38,19 @@ pub enum Role {
 }
 
 impl Role {
+    pub(crate) fn is_mouth(self) -> bool {
+        matches!(self, Self::Mouth | Self::Grin)
+    }
+
     /// Nodes are named `role|material`; anything else belongs to the body.
     fn of(node: &str) -> Self {
         match node.split('|').next().unwrap_or_default() {
             "eye_l" => Self::EyeLeft,
             "eye_r" => Self::EyeRight,
             "mouth" => Self::Mouth,
+            "grin" => Self::Grin,
+            "vent" => Self::Vent,
+            "brow" => Self::Brow,
             "jaw" => Self::Jaw,
             "look_l" => Self::LookLeft,
             "look_r" => Self::LookRight,

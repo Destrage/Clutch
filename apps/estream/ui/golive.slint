@@ -984,3 +984,55 @@ export component GoLiveCheckDialog inherits Modal {
         }
     }
 }
+
+// "Show your real face?": an avatar is about to be turned off while others can see the camera.
+export component UncoverDialog inherits Modal {
+    in property <string> name;
+    /// `true`: show the camera picture; `false`: keep the avatar.
+    callback answer(bool);
+
+    card-width: 440px;
+    fixed-frame: true;
+
+    FocusScope {
+        height: 0px;
+        init => { self.focus(); }
+        key-pressed(e) => {
+            if (e.text == Key.Escape) {
+                root.answer(false);
+                return EventResult.accept;
+            }
+            return EventResult.reject;
+        }
+    }
+    VerticalLayout {
+        padding: 24px;
+        spacing: 14px;
+        HorizontalLayout {
+            spacing: 12px;
+            Rectangle {
+                width: 40px;
+                height: 40px;
+                border-radius: 11px;
+                background: Theme.warn;
+                Icon { source: Icons.triangle-alert; size: 20px; tint: Theme.on-accent; }
+            }
+            VerticalLayout {
+                alignment: center;
+                Text { text: "Show your real face?"; color: Theme.text; font-size: Theme.font-xl; font-weight: 700; }
+            }
+        }
+        Text {
+            text: "This turns off the avatar on “" + root.name + "” while your picture is going out. Everyone watching sees your camera at once.";
+            color: Theme.text;
+            font-size: Theme.font-m;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Rectangle { horizontal-stretch: 1; }
+            Button { text: "Keep the avatar"; kind: "primary"; clicked => { root.answer(false); } }
+            Button { text: "Show my face"; kind: "danger"; clicked => { root.answer(true); } }
+        }
+    }
+}

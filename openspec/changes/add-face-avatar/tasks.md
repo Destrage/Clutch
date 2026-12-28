@@ -12,36 +12,41 @@
 - [x] 2.1 `estream-face` crate: thread, detection, landmarks, loss detection
 - [x] 2.2 Head pose, blink and mouth opening, with smoothing
 - [x] 2.3 Tests on still images and a synthetic sequence
-- [ ] 2.4 Windows releases: `cargo xtask` builds with `+crt-static`, and the prebuilt ONNX Runtime then needs
-      `MSVCP140.dll`. Before the app links the crate, choose and test on a PC without the Visual C++ runtime:
-      load Microsoft's `onnxruntime.dll` at run time (preferred: if it can't load, only Avatar is unavailable),
-      or link it as in `estream-face/build.rs` and install the runtime DLLs next to `clutch.exe`
+- [ ] 2.4 Windows releases: Microsoft's `onnxruntime.dll` (1.24.4, checksum checked) is loaded at run time from
+      the program's folder, with the Visual C++ files it needs next to it. Left: install on a PC without the
+      Visual C++ runtime
+- [x] 2.5 Dim light: steady head, a mouth that closes, smile and eyebrows; confirmed on a real camera
 
 ## 3. Characters
 - [x] 3.1 Depth-tested 3D renderer in `estream-gpu`, with golden-image tests
-- [ ] 3.2 Cartoon characters with blink and mouth shapes (10); user approves the look
-- [ ] 3.4 Realistic characters (4, then more genres), reacting to talking and blinking; user approves
+- [x] 3.2 Cartoon characters with blink and mouth shapes (13); look approved, fox and android removed on request
+- [x] 3.4 Realistic characters (4, then more genres), reacting to talking and blinking; look approved
 - [x] 3.5 Physically based shading with built-in reflections, checked against the Blender drafts
 - [x] 3.3 Main color and size (never smaller than the face; tested with a real face at 30 turns)
 
 ## 4. Camera source
-- [ ] 4.1 Shared cover stage used by the Windows and Linux cameras
-- [ ] 4.2 Avatar: character on transparent
-- [ ] 4.3 Mask: frames matched to their own tracking result
-- [ ] 4.4 Tests that no raw frame gets out: loading, failed model, lost face, slow tracker,
+- [x] 4.1 Shared cover stage used by the Windows and Linux cameras
+- [x] 4.2 Avatar: character on transparent
+- [x] 4.3 Mask: frames matched to their own tracking result
+- [x] 4.4 Tests that no raw frame gets out: loading, failed model, lost face, slow tracker,
       cover switched on mid-stream, camera reconnect
 
 ## 5. Studio
-- [ ] 5.1 Avatar, Character, Color and Size settings with hints
-- [ ] 5.2 Confirm before turning the avatar off while streaming or recording
-- [ ] 5.3 Warn when another source shows the same camera uncovered
+- [x] 5.1 Avatar, Character, Color and Size settings with hints
+- [x] 5.2 Confirm before turning the avatar off while streaming or recording
+- [x] 5.3 Warn when another source shows the same camera uncovered
 
-## 6. Create and import
-- [ ] 6.1 Part library with attachment points; recipe format; save, rename, delete
-- [ ] 6.2 Create page with live preview
-- [ ] 6.3 GLB import with position, size and direction
-- [ ] 6.4 VRM 0.x and 1.0 import: head bone, face shapes, license shown
+## 6. Expressions, import, anime characters, create (in this order, agreed 2026-12-29)
+- [ ] 6.1 Expressions (smile, eyebrows, mouth shapes) read by a model from the landmarks instead of distances;
+      license checked, conversion compared with the original
+- [ ] 6.2 VRM 0.x and 1.0 import: head bone, face shapes, license shown
+- [ ] 6.3 Anime shading (flat colors, clean shadow edges), face shapes and textures in the renderer
+- [ ] 6.4 GLB import with position, size and direction
 - [ ] 6.5 Solid head behind imported masks; limits and tests with broken files
+- [ ] 6.6 Anime characters, our own designs built in Blender: girl, boy, cat ears, fantasy. Drafts approved
+      by the user before they are added
+- [ ] 6.7 Create your own: part library with attachment points; recipe format; save, rename, delete
+- [ ] 6.8 Create page with live preview
 
 ## 7. Check
 - [ ] 7.1 CPU, GPU and delay on the dev PC and a weak laptop

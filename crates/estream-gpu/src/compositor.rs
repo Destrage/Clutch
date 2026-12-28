@@ -252,12 +252,38 @@ impl Compositor {
         &self.source_layout
     }
 
+    /// What it takes to make source bindings on another thread.
+    pub fn source_bindings(&self) -> SourceBindings {
+        SourceBindings {
+            layout: self.source_layout.clone(),
+            sampler: self.sampler.clone(),
+        }
+    }
+
     fn pipeline(&self, mode: BlendMode) -> &wgpu::RenderPipeline {
         let index = BlendMode::ALL
             .iter()
             .position(|m| *m == mode)
             .unwrap_or_default();
         &self.pipelines[index]
+    }
+}
+
+/// Makes source bindings away from the video thread (see [`Compositor::source_bindings`]).
+#[derive(Clone, Debug)]
+pub struct SourceBindings {
+    layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+}
+
+impl SourceBindings {
+    /// Same as [`Compositor::create_source_binding`].
+    pub fn create(&self, gpu: &GpuContext, view: &wgpu::TextureView) -> wgpu::BindGroup {
+        source_binding(gpu, &self.layout, &self.sampler, view)
+    }
+
+    pub fn layout(&self) -> &wgpu::BindGroupLayout {
+        &self.layout
     }
 }
 

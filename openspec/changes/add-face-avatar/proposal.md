@@ -14,12 +14,14 @@ itself and draw a 3D character that moves with it, on the PC, with nothing uploa
     streamer's head.
 - The character follows head turns, tilts and position, blinks, and opens its mouth when the
   streamer talks.
-- A **Character** choice in two styles, all original designs made for Clutch (inspired by game genres,
+- A **Character** choice in three styles, all original designs made for Clutch (inspired by game genres,
   never copies of characters from a game):
-  - **Cartoon**: knight, space soldier, ninja, zombie, racer, robot, alien, block head, fox and toast,
-    with eyes and a mouth that copy the streamer's.
-  - **Realistic**: knight, tactical soldier, racing helmet and android first, then more genres. Helmets
+  - **Cartoon**: knight, space soldier, ninja, zombie, racer, robot, alien, block head, pirate,
+    wizard, santa, cat, pumpkin and toast, with eyes and a mouth that copy the streamer's.
+  - **Realistic**: crusader, trooper, race driver and survivor. Helmets
     have no mouth, so lights or moving parts react to talking and blinking.
+  - **Anime** (added 2026-12-29): a few original characters in the style of virtual streamers, with faces that
+    change shape.
 - **Create your own**: pick a head shape, eyes, mouth, headwear, extras and colors from built-in parts,
   see it live, then name and save it.
 - **Import your own**: a VRM avatar or a GLB model from a file. Clutch shows the author and license

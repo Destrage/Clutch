@@ -241,3 +241,115 @@ fn speed() {
         );
     }
 }
+
+/// Camera noise: blotches of a few pixels that change every frame.
+struct Noise(u32);
+
+impl Noise {
+    fn next(&mut self) -> f32 {
+        // xorshift, summed to roughly a bell curve with a spread of 1.
+        let mut one = || {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 17;
+            self.0 ^= self.0 << 5;
+            self.0 as f32 / u32::MAX as f32 - 0.5
+        };
+        (one() + one() + one()) * 2.0
+    }
+
+    /// `frame` with its light turned down to `light`, then noise of `level` brightness steps.
+    fn over(&mut self, frame: &Frame, light: f32, level: f32) -> Frame {
+        let mut f = frame.clone();
+        let (w, h) = (W as usize, H as usize);
+        let mut row = vec![0.0; w / 3 + 1];
+        for y in 0..h {
+            if y % 3 == 0 {
+                row.fill_with(|| self.next() * level);
+            }
+            for x in 0..w {
+                let p = &mut f.data[y * w + x];
+                *p = (*p as f32 * light + row[x / 3] + self.next() * level * 0.5) as u8;
+            }
+        }
+        for c in &mut f.data[w * h..] {
+            *c = (128.0 + (*c as f32 - 128.0) * light + self.next() * level * 0.5) as u8;
+        }
+        f
+    }
+}
+
+/// How much a value shakes: the spread of its change from one frame to the next.
+fn shake(values: &[f32]) -> f32 {
+    let steps = values.windows(2).map(|v| (v[1] - v[0]).powi(2));
+    (steps.sum::<f32>() / (values.len() - 1) as f32).sqrt()
+}
+
+/// Prints how much a head that keeps still shakes, before and after steadying.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn steadiness() {
+    let pic = picture();
+    let mut still = scene(&pic, (300.0, 240.0), 1.3, 0.0, plain);
+    let mut cases = vec![(1.0, 2.0), (0.4, 5.0), (0.2, 3.0), (0.12, 2.0)];
+    // Another picture: its own light is part of the test.
+    if let Some(path) = std::env::var_os("CLUTCH_FACE_PICTURE") {
+        let pic = image::open(path).unwrap().to_rgb8();
+        let middle = (
+            FACE.0 + W as f32 / 2.0 - pic.width() as f32 / 2.0,
+            FACE.1 + H as f32 / 2.0 - pic.height() as f32 / 2.0,
+        );
+        still = scene(&pic, middle, 1.0, 0.0, plain);
+        cases = vec![(1.0, 0.0), (1.0, 1.0), (1.0, 2.0), (1.0, 4.0)];
+    }
+    let clean = track(&mut FaceTracker::new().unwrap(), &still).unwrap();
+    println!("light noise |        yaw°   pitch°    roll°   move%   size%   mouth    eyes  off%");
+    for (light, level) in cases {
+        let mut noise = Noise(77);
+        let mut t = FaceTracker::new().unwrap();
+        let mut filter = FaceFilter::default();
+        let mut off = vec![];
+        let (mut raw, mut steady, mut lost) = (vec![], vec![], 0);
+        for _ in 0..90 {
+            let Some(l) = track(&mut t, &noise.over(&still, light, level)) else {
+                lost += 1;
+                continue;
+            };
+            let apart = clean
+                .points
+                .iter()
+                .zip(&l.points)
+                .map(|(a, b)| a.distance(*b));
+            off.push(apart.sum::<f32>() / clean.points.len() as f32 / 1.12);
+            let list = |pose: estream_face::FacePose, to: &mut Vec<[f32; 7]>| {
+                let (yaw, pitch, roll) = pose.head.yaw_pitch_roll();
+                let d = f32::to_degrees;
+                let span = pose.head.eye_span / 100.0;
+                let at = pose.head.center.x / 1.12;
+                to.push([
+                    d(yaw),
+                    d(pitch),
+                    d(roll),
+                    at,
+                    span * 100.0,
+                    pose.mouth,
+                    pose.eye_left,
+                ]);
+            };
+            list(FaceFilter::default().update(&l, 0.033).unwrap(), &mut raw);
+            list(filter.update(&l, 0.033).unwrap(), &mut steady);
+        }
+        for (name, list) in [("found", &raw), ("shown", &steady)] {
+            if list.len() < 20 {
+                println!("{light:5} {level:5} | {name}: face lost in {lost} of 90");
+                continue;
+            }
+            print!("{light:5} {level:5} | {name}");
+            for k in 0..7 {
+                let v: Vec<f32> = list[10..].iter().map(|p| p[k]).collect();
+                print!(" {:7.3}", shake(&v));
+            }
+            print!(" {:6.2}", off.iter().sum::<f32>() / off.len() as f32);
+            println!("  lost {lost}, mouth {:.2}", list.last().unwrap()[5]);
+        }
+    }
+}

@@ -328,6 +328,10 @@ pub struct App {
     details_key_wait: Option<(usize, usize)>,
     /// "Go live anyway?" is open: the start it holds back.
     pending_start: Option<PendingStart>,
+    /// Turning an avatar off on air, waiting for the answer.
+    pending_uncover: Option<crate::avatar::Pending>,
+    /// Sources known to show an avatar's camera without one (each is announced once).
+    bare_twins: Vec<(String, String)>,
     /// The Alerts inspector's "Open Settings → Stream" was pressed.
     open_accounts: bool,
     /// What YouTube does with the stream, while streaming to YouTube with it connected.
@@ -1563,6 +1567,8 @@ impl App {
             golive_signin: None,
             details_key_wait: None,
             pending_start: None,
+            pending_uncover: None,
+            bare_twins: Vec::new(),
             open_accounts: false,
             yt_watch: None,
             yt_created: None,
@@ -5448,6 +5454,8 @@ impl App {
         }
         let Some(engine) = &self.engine else { return };
         let snapshot = engine.snapshot();
+        self.check_bare_twins(&snapshot);
+        let Some(engine) = &self.engine else { return };
         let Some(canvas) = self.canvas_of(&snapshot) else {
             return;
         };
@@ -8074,6 +8082,7 @@ impl App {
             let overload = self.encode_context().warning(&self.settings);
             w.set_prelive_optimize(overload.is_some());
             problems.extend(overload);
+            problems.extend(self.bare_twins.iter().map(crate::avatar::twin_warning));
             if !problems.is_empty() {
                 w.set_prelive_problems(ModelRc::new(VecModel::from(
                     problems
@@ -16706,7 +16715,90 @@ impl App {
             return;
         }
         settings[key] = value;
+        let has_avatar = estream_capture::camera::has_avatar;
+        if def.kind == "camera" && has_avatar(&def.settings) && !has_avatar(&settings) {
+            let pending = crate::avatar::Pending::Settings(source, settings.clone());
+            if self.asks_to_uncover(&def.name, pending) {
+                return;
+            }
+        }
         self.exec(Command::SetSourceSettings { source, settings });
+    }
+
+    /// While viewers, a recording or a call would see it, asks before the camera `name`
+    /// loses its avatar. `true`: asked, so don't do it yet.
+    fn asks_to_uncover(&mut self, name: &str, pending: crate::avatar::Pending) -> bool {
+        let on_air = self.stream.is_some() || self.recording.is_some() || self.vcam.is_some();
+        if !on_air {
+            return false;
+        }
+        let Some(w) = self.window() else { return false };
+        w.set_uncover_name(name.into());
+        w.set_uncover_open(true);
+        self.pending_uncover = Some(pending);
+        true
+    }
+
+    /// "Show your real face?": `show` does what was held back, otherwise it's dropped.
+    pub fn uncover_answer(&mut self, show: bool) {
+        if let Some(w) = self.window() {
+            w.set_uncover_open(false);
+        }
+        match self.pending_uncover.take().filter(|_| show) {
+            Some(crate::avatar::Pending::Settings(source, settings)) => {
+                self.exec(Command::SetSourceSettings { source, settings });
+            }
+            Some(crate::avatar::Pending::Undo) => self.step_history(false),
+            Some(crate::avatar::Pending::Redo) => self.step_history(true),
+            None => {}
+        }
+    }
+
+    /// Undo or redo from inside the app. Asks first if that would turn an avatar off on air.
+    fn undo_or_redo(&mut self, redo: bool) {
+        let uncovered = self.engine.as_ref().and_then(|e| {
+            let next = e.peek_history(redo).ok()??;
+            crate::avatar::uncovered(&e.snapshot(), &next)
+        });
+        if let Some(name) = uncovered {
+            let pending = if redo {
+                crate::avatar::Pending::Redo
+            } else {
+                crate::avatar::Pending::Undo
+            };
+            if self.asks_to_uncover(&name, pending) {
+                return;
+            }
+        }
+        self.step_history(redo);
+    }
+
+    fn step_history(&mut self, redo: bool) {
+        let Some(engine) = &self.engine else { return };
+        let (done, nothing) = if redo {
+            (engine.redo(), "Nothing to redo")
+        } else {
+            (engine.undo(), "Nothing to undo")
+        };
+        match done {
+            Ok(true) => self.refresh(),
+            Ok(false) => self.toast(nothing.into(), false),
+            Err(e) => self.toast(e.to_string(), true),
+        }
+    }
+
+    /// Says it when a source starts to show an avatar's camera without one.
+    fn check_bare_twins(&mut self, project: &estream_project::Project) {
+        let twins = crate::avatar::bare_twins(project);
+        if twins == self.bare_twins {
+            return;
+        }
+        let new = twins.iter().find(|t| !self.bare_twins.contains(t));
+        let warning = new.map(crate::avatar::twin_warning);
+        self.bare_twins = twins;
+        if let Some(warning) = warning {
+            self.toast(warning, true);
+        }
     }
 
     pub fn inspect_color(&mut self, color: slint::Color) {
@@ -17183,24 +17275,8 @@ impl App {
                 self.palette_filter("");
                 w.set_palette_open(true);
             }
-            Action::Undo => {
-                if let Some(engine) = &self.engine {
-                    match engine.undo() {
-                        Ok(true) => self.refresh(),
-                        Ok(false) => self.toast("Nothing to undo".into(), false),
-                        Err(e) => self.toast(e.to_string(), true),
-                    }
-                }
-            }
-            Action::Redo => {
-                if let Some(engine) = &self.engine {
-                    match engine.redo() {
-                        Ok(true) => self.refresh(),
-                        Ok(false) => self.toast("Nothing to redo".into(), false),
-                        Err(e) => self.toast(e.to_string(), true),
-                    }
-                }
-            }
+            Action::Undo => self.undo_or_redo(false),
+            Action::Redo => self.undo_or_redo(true),
             Action::Save => {
                 if let Some(engine) = &self.engine {
                     match engine.save() {
@@ -19259,6 +19335,7 @@ pub fn install(app: &Shared, w: &AppWindow) -> Vec<slint::Timer> {
     on!(on_golive_go, |a| a.golive_go());
     on!(on_golive_signin, |a| a.golive_signin());
     on!(on_prelive_answer, |a, go| a.prelive_answer(go));
+    on!(on_uncover_answer, |a, show| a.uncover_answer(show));
     on!(on_prelive_optimize_clicked, |a| a.prelive_optimize());
     on!(on_golive_more, |a| a.golive_more());
     on!(on_go_live_clicked, |a| a.go_live_clicked());

@@ -70,6 +70,7 @@ fn matte(color: [f32; 3]) -> Material {
 
 fn at(x: f32, z: f32, scale: f32, material: Material) -> PartState {
     PartState {
+        bend: 0.0,
         transform: Mat4::from_translation(Vec3::new(x, 0.0, z))
             * Mat4::from_scale(Vec3::splat(scale)),
         material,
@@ -83,7 +84,7 @@ fn render(
     rect: [f32; 4],
 ) -> Vec<u8> {
     let compositor = Compositor::new(gpu);
-    let renderer = ModelRenderer::new(gpu, &compositor);
+    let renderer = ModelRenderer::new(gpu, &compositor.source_bindings());
     let mut scene = ModelScene::new(gpu, renderer);
     let model = Model::new(gpu, &vec![ball(); states.len()]);
     let back = back.map(|c| {

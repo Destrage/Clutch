@@ -1262,7 +1262,7 @@ export component Select inherits Rectangle {
         x: 0;
         y: root.height + 4px;
         width: max(root.width, 220px);
-        height: min(root.options.length * 28px * Theme.grow + 8px, 320px * Theme.grow);
+        height: min(root.options.length * 28px * Theme.grow + 8px, 330px * Theme.grow);
         Rectangle {
             background: Theme.surface-3;
             border-radius: Theme.radius-m;
@@ -1270,7 +1270,7 @@ export component Select inherits Rectangle {
             border-color: Theme.border-strong;
             drop-shadow-blur: 16px;
             drop-shadow-color: #00000060;
-            Flickable {
+            flick := Flickable {
               content-height: option-list.preferred-height;
               option-list := VerticalLayout {
                 padding: 4px;
@@ -1293,6 +1293,15 @@ export component Select inherits Rectangle {
                     }
                 }
               }
+            }
+            // Says that there is more than fits.
+            if flick.content-height > flick.height: Rectangle {
+                x: parent.width - self.width - 2px;
+                y: 4px - flick.content-y / flick.content-height * (flick.height - 8px);
+                width: 4px;
+                height: flick.height / flick.content-height * (flick.height - 8px);
+                border-radius: 2px;
+                background: Theme.text-faint;
             }
         }
     }

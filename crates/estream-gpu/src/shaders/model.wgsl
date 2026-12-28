@@ -16,7 +16,7 @@ struct Part {
     glow: vec4<f32>,
     // Color under worn paint, how much is worn (0-1).
     wear: vec4<f32>,
-    // Clear coat, bump strength, bump size, unused.
+    // Clear coat, bump strength, bump size, bend.
     surface: vec4<f32>,
 };
 
@@ -33,7 +33,8 @@ struct VsOut {
 
 @vertex
 fn vs_main(@location(0) position: vec3<f32>, @location(1) normal: vec3<f32>) -> VsOut {
-    let world = part.model * vec4<f32>(position, 1.0);
+    let bent = position + vec3<f32>(0.0, part.surface.w * position.x * position.x, 0.0);
+    let world = part.model * vec4<f32>(bent, 1.0);
     var out: VsOut;
     out.position = view.view_proj * world;
     out.world = world.xyz;

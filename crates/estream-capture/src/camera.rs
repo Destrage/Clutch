@@ -1,6 +1,18 @@
 //! Camera formats, shared by the platform camera sources. Subtypes use the same names on
 //! every system (`NV12`, `YUY2`, `MJPG`), so a saved format key reads the same everywhere.
 
+/// Whether camera settings show an avatar instead of the plain picture. A choice this version
+/// doesn't know (from a newer one) counts as one, so it hides the face.
+pub fn has_avatar(settings: &serde_json::Value) -> bool {
+    settings
+        .get("avatar")
+        .is_some_and(|v| v.as_str().is_none_or(is_avatar))
+}
+
+pub(crate) fn is_avatar(choice: &str) -> bool {
+    !matches!(choice, "" | "off")
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct CameraFormat {
     pub width: u32,

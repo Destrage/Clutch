@@ -80,9 +80,60 @@ impl Region {
         let (u, v) = (u * self.size, v * self.size);
         (self.x + u * c - v * s, self.y + u * s + v * c)
     }
+
+    /// So close to `other` that a face fits equally well in both.
+    pub fn nearly(&self, other: &Self) -> bool {
+        let near = 0.04 * other.size;
+        (self.x - other.x).hypot(self.y - other.y) < near
+            && (self.size - other.size).abs() < near
+            && (self.angle - other.angle).abs() < 0.06
+    }
 }
 
+/// How a picture is brightened for the models, which know faces in normal light.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Light {
+    /// Taken off first: the gray veil of a dark, noisy picture.
+    black: f32,
+    gain: f32,
+}
+
+/// Average brightness faces are lifted to.
+const BRIGHT: f32 = 0.42;
+const MAX_GAIN: f32 = 8.0;
+/// From this gain on there is so much noise that samples are averaged over a wider area.
+const NOISY: f32 = 2.0;
+
 impl FrameView<'_> {
+    /// The light in the middle of `region`. Bright pictures stay as they are.
+    pub(crate) fn light(&self, region: Region) -> Light {
+        const N: usize = 32;
+        let mut levels = Vec::with_capacity(N * N);
+        for i in 0..N * N {
+            let at = |k: usize| ((k as f32 + 0.5) / N as f32 - 0.5) * 0.7;
+            let (x, y) = region.at(at(i % N), at(i / N));
+            if x >= 0.0 && y >= 0.0 && x < self.width as f32 && y < self.height as f32 {
+                let level = self.y[y as usize * self.stride + x as usize] as f32;
+                levels.push(((level - self.offset) * self.luma).clamp(0.0, 1.0));
+            }
+        }
+        if levels.is_empty() {
+            return Light {
+                black: 0.0,
+                gain: 1.0,
+            };
+        }
+        let mean = levels.iter().sum::<f32>() / levels.len() as f32;
+        let low = levels.len() / 20;
+        let dark = *levels.select_nth_unstable_by(low, f32::total_cmp).1;
+        // None of it in normal light, so nothing jumps where the correction begins.
+        let black = dark * 0.8 * ((BRIGHT - mean) / BRIGHT).clamp(0.0, 1.0);
+        Light {
+            black,
+            gain: (BRIGHT / (mean - black).max(1e-3)).clamp(1.0, MAX_GAIN),
+        }
+    }
+
     /// RGB in 0–1 at a pixel position (smooth in brightness), black outside the frame.
     fn rgb(&self, x: f32, y: f32) -> [f32; 3] {
         let (x, y) = (x - 0.5, y - 0.5);
@@ -111,21 +162,30 @@ impl FrameView<'_> {
     pub(crate) fn cut(&self, region: Region, n: usize, scale: f32, bias: f32, out: &mut Vec<f32>) {
         out.clear();
         out.reserve(n * n * 3);
+        let light = self.light(region);
+        let noisy = light.gain > NOISY;
         let taps = (region.size / n as f32 / 2.0).round().clamp(1.0, 2.0) as usize;
-        let (step, share) = (1.0 / (n * taps) as f32, 1.0 / (taps * taps) as f32);
+        let taps = if noisy { 3 } else { taps };
+        let wide = if noisy { 2.0 } else { 1.0 };
+        let (cell, share) = (1.0 / n as f32, 1.0 / (taps * taps) as f32);
+        let at = |k: usize, tap: usize| {
+            let inside = (tap as f32 + 0.5) / taps as f32 - 0.5;
+            (k as f32 + 0.5 + inside * wide) * cell - 0.5
+        };
         for row in 0..n {
             for col in 0..n {
                 let mut sum = [0.0f32; 3];
                 for i in 0..taps * taps {
-                    let u = ((col * taps + i % taps) as f32 + 0.5) * step - 0.5;
-                    let v = ((row * taps + i / taps) as f32 + 0.5) * step - 0.5;
-                    let (x, y) = region.at(u, v);
+                    let (x, y) = region.at(at(col, i % taps), at(row, i / taps));
                     let rgb = self.rgb(x, y);
                     for (s, c) in sum.iter_mut().zip(rgb) {
                         *s += c;
                     }
                 }
-                out.extend(sum.map(|s| s * share * scale + bias));
+                out.extend(sum.map(|s| {
+                    let lit = ((s * share - light.black) * light.gain).clamp(0.0, 1.0);
+                    lit * scale + bias
+                }));
             }
         }
     }

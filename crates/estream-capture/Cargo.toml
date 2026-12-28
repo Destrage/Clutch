@@ -11,7 +11,10 @@ workspace = true
 
 [dependencies]
 estream-audio.workspace = true
+estream-avatar.workspace = true
 estream-core.workspace = true
+estream-face.workspace = true
+glam.workspace = true
 cosmic-text.workspace = true
 image.workspace = true
 estream-engine.workspace = true

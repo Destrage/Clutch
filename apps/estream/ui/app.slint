@@ -22,7 +22,7 @@ import { VariablesPanel } from "variables.slint";
 import { Sidebar } from "sidebar.slint";
 import { SceneStrip } from "stage.slint";
 import { ChatTabRow, ChatLive, ChatLine, ChatStateRow, SignInDialog } from "chat.slint";
-import { GoLiveDialog, GoLiveCheckDialog, StreamDetailsDialog, DetailsSection, DetailsKey, DestCanvas } from "golive.slint";
+import { GoLiveDialog, GoLiveCheckDialog, UncoverDialog, StreamDetailsDialog, DetailsSection, DetailsKey, DestCanvas } from "golive.slint";
 import { ColorPicking, ColorPickerPanel } from "color.slint";
 import { TourOverlay, TourStep, TourRect } from "tour.slint";
 
@@ -370,6 +370,10 @@ export component AppWindow inherits Window {
     in property <string> golive-signin-label;
     callback golive-signin();
     /// "Go live anyway?" and what it lists.
+    /// Turning off a camera's avatar while live or recording.
+    in-out property <bool> uncover-open;
+    in property <string> uncover-name;
+    callback uncover-answer(bool);
     in-out property <bool> prelive-open;
     in property <[string]> prelive-problems;
     callback prelive-answer(bool);
@@ -1386,6 +1390,18 @@ export component AppWindow inherits Window {
         more-options => { root.golive-more(); }
         dismiss => {
             root.golive-open = false;
+            main-keys.focus();
+        }
+    }
+
+    if root.uncover-open: UncoverDialog {
+        name: root.uncover-name;
+        answer(show) => {
+            root.uncover-answer(show);
+            main-keys.focus();
+        }
+        dismiss => {
+            root.uncover-answer(false);
             main-keys.focus();
         }
     }

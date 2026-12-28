@@ -39,8 +39,13 @@ macro_rules! characters {
     };
 }
 
-/// In the order they are offered.
+/// In the order they are offered. The realistic ones come first: at the end of a long list nobody
+/// finds them.
 pub const BUILT_IN: &[BuiltIn] = characters![
+    "crusader" "Crusader" Realistic,
+    "trooper" "Trooper" Realistic,
+    "helmet" "Race driver" Realistic,
+    "survivor" "Survivor" Realistic,
     "knight" "Knight" Cartoon,
     "soldier" "Space soldier" Cartoon,
     "ninja" "Ninja" Cartoon,
@@ -51,13 +56,8 @@ pub const BUILT_IN: &[BuiltIn] = characters![
     "block" "Block head" Cartoon,
     "pirate" "Pirate" Cartoon,
     "wizard" "Wizard" Cartoon,
-    "fox" "Fox" Cartoon,
+    "santa" "Santa" Cartoon,
     "cat" "Cat" Cartoon,
     "pumpkin" "Pumpkin" Cartoon,
     "toast" "Toast" Cartoon,
-    "crusader" "Crusader" Realistic,
-    "trooper" "Trooper" Realistic,
-    "helmet" "Race driver" Realistic,
-    "android" "Android" Realistic,
-    "survivor" "Survivor" Realistic,
 ];

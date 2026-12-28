@@ -4,7 +4,7 @@
 
 use estream_avatar::{Avatar, BUILT_IN, Character, Look};
 use estream_core::Timestamp;
-use estream_face::{FaceFilter, FacePose, FaceTracker, Frame, Landmarks};
+use estream_face::{Face, FaceFilter, FacePose, FaceTracker, Frame, Landmarks};
 use estream_gpu::{
     Compositor, GpuContext, GpuOptions, MODEL_OUTPUT_FORMAT, ModelRenderer, readback,
 };
@@ -53,6 +53,7 @@ fn turned(
     points: &[Vec3],
     (yaw, pitch, roll): (f32, f32, f32),
     talk: f32,
+    lag: f32,
 ) -> (Vec<Vec3>, FacePose) {
     let middle = points.iter().sum::<Vec3>() / points.len() as f32;
     let turn = Quat::from_euler(EulerRot::YXZ, yaw, pitch, roll);
@@ -66,20 +67,31 @@ fn turned(
         points,
         presence: 1.0,
     };
-    let pose = FaceFilter::default().update(&landmarks, 0.03).unwrap();
+    let mut pose = FaceFilter::default().update(&landmarks, 0.03).unwrap();
+    if lag > 0.0 {
+        // The steadied pose trails behind a quick move and turn.
+        pose.head.center += Vec2::new(0.35, -0.2) * pose.head.eye_span * lag;
+        pose.head.rotation *= Quat::from_rotation_y(0.4 * lag);
+        pose.head.eye_span *= 1.0 - 0.15 * lag;
+    }
+    let pose = Face {
+        pose,
+        landmarks: landmarks.clone(),
+    }
+    .covering_pose();
     (landmarks.points, pose)
 }
 
 #[test]
 fn every_character_covers_the_face_at_every_turn_and_size() {
     let gpu = gpu();
-    let renderer = ModelRenderer::new(&gpu, &Compositor::new(&gpu));
+    let renderer = ModelRenderer::new(&gpu, &Compositor::new(&gpu).source_bindings());
     let points = real_face();
     let mut poses = Vec::new();
     for yaw in [-1.0, -0.5, 0.0, 0.5, 1.0] {
         for pitch in [-0.5, 0.0, 0.5] {
-            for (roll, talk) in [(0.0, 0.0), (0.4, 1.0)] {
-                poses.push((yaw, pitch, roll, talk));
+            for (roll, talk, lag) in [(0.0, 0.0, 0.0), (0.4, 1.0, 0.0), (0.0, 0.0, 1.0)] {
+                poses.push((yaw, pitch, roll, talk, lag));
             }
         }
     }
@@ -89,10 +101,10 @@ fn every_character_covers_the_face_at_every_turn_and_size() {
     for built_in in BUILT_IN {
         let character = Arc::new(Character::new(&gpu, built_in.load().unwrap()));
         let mut avatar = Avatar::new(&gpu, renderer.clone(), character);
-        let mut worst = (0, (0.0, 0.0, 0.0, 0.0));
+        let mut worst = (0, (0.0, 0.0, 0.0, 0.0, 0.0));
         for pose in &poses {
-            let (yaw, pitch, roll, talk) = *pose;
-            let (points, face) = turned(&points, (yaw, pitch, roll), talk);
+            let (yaw, pitch, roll, talk, lag) = *pose;
+            let (points, face) = turned(&points, (yaw, pitch, roll), talk, lag);
             let mut encoder = gpu.device.create_command_encoder(&Default::default());
             // The smallest size: covering the face comes first.
             let look = Look {
@@ -119,9 +131,9 @@ fn every_character_covers_the_face_at_every_turn_and_size() {
             ));
         }
     }
-    let (_, face) = turned(&points, (0.0, 0.0, 0.0), 0.0);
+    let (_, face) = turned(&points, (0.0, 0.0, 0.0), 0.0, 0.0);
     let ratio = face.head.radius / face.head.eye_span;
-    let (_, face) = turned(&points, (0.0, 0.0, 0.0), 1.0);
+    let (_, face) = turned(&points, (0.0, 0.0, 0.0), 1.0, 0.0);
     let open = face.head.radius / face.head.eye_span;
     println!("face radius per eye span: {ratio:.2}, chin dropped {open:.2}");
     assert!(shown.is_empty(), "face showing:\n{}", shown.join("\n"));

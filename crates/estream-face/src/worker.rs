@@ -6,7 +6,6 @@ use crate::pose::{FaceFilter, FacePose};
 use crate::tracker::{FaceTracker, Landmarks};
 use estream_core::Timestamp;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// Trackings start at least this far apart: about 30 a second, with room for uneven camera timing.
@@ -20,6 +19,22 @@ const SPARES: usize = 4;
 pub struct Face {
     pub pose: FacePose,
     pub landmarks: Landmarks,
+}
+
+impl Face {
+    /// The pose for a mask over this very frame. The steadied head can lag behind in fast moves, so
+    /// its radius grows until it reaches every point of the face as found.
+    pub fn covering_pose(&self) -> FacePose {
+        let mut pose = self.pose;
+        let reach = self
+            .landmarks
+            .points
+            .iter()
+            .map(|p| p.truncate().distance(pose.head.center))
+            .fold(0.0, f32::max);
+        pose.head.radius = pose.head.radius.max(reach);
+        pose
+    }
 }
 
 /// A camera frame with the face found in this very frame.
@@ -67,7 +82,6 @@ fn keep(spare: &mut Vec<Vec<u8>>, buffer: Vec<u8>) {
 /// Tracks the face of one camera until it is dropped.
 pub struct FaceWorker {
     shared: Arc<Shared>,
-    thread: Option<JoinHandle<()>>,
 }
 
 impl FaceWorker {
@@ -99,14 +113,10 @@ impl FaceWorker {
                     }
                 })
         };
-        let thread = match thread {
-            Ok(t) => Some(t),
-            Err(e) => {
-                shared.slots().state = WorkerState::Failed(e.to_string());
-                None
-            }
-        };
-        Self { shared, thread }
+        if let Err(e) = thread {
+            shared.slots().state = WorkerState::Failed(e.to_string());
+        }
+        Self { shared }
     }
 
     pub fn state(&self) -> WorkerState {
@@ -143,11 +153,10 @@ impl FaceWorker {
 
 impl Drop for FaceWorker {
     fn drop(&mut self) {
+        // The thread ends by itself. Waiting for it (it may be loading the models) would stop the
+        // video thread.
         self.shared.slots().stop = true;
         self.shared.wake.notify_one();
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
     }
 }
 

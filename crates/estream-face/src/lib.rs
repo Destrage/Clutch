@@ -5,6 +5,7 @@
 //! its own thread and hands every frame back together with its own result, so a caller can't pair a
 //! picture with the face position of another one.
 
+mod calm;
 mod frame;
 mod pose;
 mod tracker;

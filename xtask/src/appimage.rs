@@ -74,6 +74,7 @@ pub fn package() -> Result<()> {
             &docs.join(format!("{font}-OFL.txt")),
         )?;
     }
+    super::face_tracking_notices(&root, &docs)?;
     copy(
         &release.join("CREDITS.html"),
         &docs.join("Chromium-CEF-credits.html"),

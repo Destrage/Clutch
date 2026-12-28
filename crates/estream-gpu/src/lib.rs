@@ -21,7 +21,7 @@ pub use adapters::{AdapterPick, AutoReason, GpuInfo};
 pub use bridge::PreviewBridge;
 pub use compositor::{
     CANVAS_FORMAT, CanvasRenderer, Compositor, DrawItem, Morph, MorphBorder, MorphEnd,
-    upload_texture,
+    SourceBindings, upload_texture,
 };
 pub use context::{DeviceKey, GpuContext, GpuError, GpuOptions, Selection};
 pub use convert::{
