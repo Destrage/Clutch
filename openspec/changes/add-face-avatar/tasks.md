@@ -37,12 +37,12 @@
 - [x] 5.3 Warn when another source shows the same camera uncovered
 
 ## 6. Expressions, import, anime characters, create (in this order, agreed 2026-12-29)
-- [ ] 6.1 Expressions (smile, eyebrows, mouth shapes) read by a model from the landmarks instead of distances;
-      license checked, conversion compared with the original
-- [ ] 6.2 VRM 0.x and 1.0 import: head bone, face shapes, license shown
-- [ ] 6.3 Anime shading (flat colors, clean shadow edges), face shapes and textures in the renderer
+- [x] 6.1 Expressions (smile, eyebrows, mouth shapes) read by a model from the landmarks instead of distances;
+      license checked, read from the original file without a conversion
+- [x] 6.2 VRM 0.x and 1.0 import: head bone, face shapes, license shown
+- [x] 6.3 Anime shading (flat colors, clean shadow edges), face shapes and textures in the renderer
 - [ ] 6.4 GLB import with position, size and direction
-- [ ] 6.5 Solid head behind imported masks; limits and tests with broken files
+- [x] 6.5 Solid head behind imported masks; limits and tests with broken files
 - [ ] 6.6 Anime characters, our own designs built in Blender: girl, boy, cat ears, fantasy. Drafts approved
       by the user before they are added
 - [ ] 6.7 Create your own: part library with attachment points; recipe format; save, rename, delete

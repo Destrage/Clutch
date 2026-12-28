@@ -1,11 +1,13 @@
 //! Reading characters from GLB files.
 
-use estream_gpu::{Material, MeshData, ModelVertex};
+use estream_gpu::{Material, MeshData, ModelPicture, ModelVertex};
 use glam::{Mat4, Vec3};
 use gltf::mesh::Mode;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CharacterError {
+    #[error("{0}")]
+    Import(String),
     #[error("not a usable GLB file: {0}")]
     File(#[from] gltf::Error),
     #[error("the file has no shapes to show")]
@@ -26,8 +28,12 @@ pub enum Role {
     Grin,
     /// Slots in a helmet: open a little with the mouth and never close.
     Vent,
-    /// Eyebrows: move up and down.
-    Brow,
+    /// The wearer's left and right iris and pupil: move over the eye and close with it.
+    IrisLeft,
+    IrisRight,
+    /// The wearer's left and right eyebrow: move up and down.
+    BrowLeft,
+    BrowRight,
     /// Swings down with the mouth.
     Jaw,
     /// Lights that dim as the eye closes.
@@ -35,6 +41,8 @@ pub enum Role {
     LookRight,
     /// Lights that follow talking.
     Talk,
+    /// The solid head behind an imported mask.
+    Solid,
 }
 
 impl Role {
@@ -50,7 +58,10 @@ impl Role {
             "mouth" => Self::Mouth,
             "grin" => Self::Grin,
             "vent" => Self::Vent,
-            "brow" => Self::Brow,
+            "iris_l" => Self::IrisLeft,
+            "iris_r" => Self::IrisRight,
+            "brow_l" => Self::BrowLeft,
+            "brow_r" => Self::BrowRight,
             "jaw" => Self::Jaw,
             "look_l" => Self::LookLeft,
             "look_r" => Self::LookRight,
@@ -58,6 +69,57 @@ impl Role {
             _ => Self::Body,
         }
     }
+}
+
+/// Something an imported face does by changing its shape.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Move {
+    /// Left and right are the character's own.
+    BlinkLeft,
+    BlinkRight,
+    Open,
+    Smile,
+    Frown,
+    Pucker,
+    BrowUpLeft,
+    BrowUpRight,
+    BrowDownLeft,
+    BrowDownRight,
+    LookLeft,
+    LookRight,
+    LookUp,
+    LookDown,
+}
+
+impl Move {
+    pub(crate) const ALL: [Self; 14] = [
+        Self::BlinkLeft,
+        Self::BlinkRight,
+        Self::Open,
+        Self::Smile,
+        Self::Frown,
+        Self::Pucker,
+        Self::BrowUpLeft,
+        Self::BrowUpRight,
+        Self::BrowDownLeft,
+        Self::BrowDownRight,
+        Self::LookLeft,
+        Self::LookRight,
+        Self::LookUp,
+        Self::LookDown,
+    ];
+}
+
+/// Points that a [`Move`] shifts: the part, the vertex in it, and how far.
+pub type Shift = (usize, u32, Vec3);
+
+/// What only an imported character has.
+#[derive(Clone, Copy, Debug)]
+pub struct Body {
+    /// Where the body turns when the head does.
+    pub neck: Vec3,
+    /// Height below which the body fades out, and over what distance.
+    pub fade: (f32, f32),
 }
 
 /// One shape of a character.
@@ -76,6 +138,10 @@ pub struct Part {
 #[derive(Clone, Debug)]
 pub struct CharacterData {
     pub parts: Vec<Part>,
+    pub pictures: Vec<ModelPicture>,
+    pub moves: Vec<(Move, Vec<Shift>)>,
+    /// Set for the user's own models. They may have holes, so masks get a solid head behind them.
+    pub imported: Option<Body>,
 }
 
 fn number(extras: &serde_json::Value, key: &str) -> f32 {
@@ -111,6 +177,7 @@ fn read_material(source: &gltf::Material<'_>) -> (Material, bool) {
         wear: number(&extras, "wear"),
         bump: number(&extras, "bump"),
         bump_scale: number(&extras, "bump_scale"),
+        ..Default::default()
     };
     (material, number(&extras, "main") > 0.0)
 }
@@ -133,7 +200,11 @@ impl CharacterData {
                 };
                 let vertices: Vec<_> = positions
                     .zip(normals)
-                    .map(|(position, normal)| ModelVertex { position, normal })
+                    .map(|(position, normal)| ModelVertex {
+                        position,
+                        normal,
+                        ..Default::default()
+                    })
                     .collect();
                 let indices = match reader.read_indices() {
                     Some(indices) => indices.into_u32().collect(),
@@ -152,14 +223,28 @@ impl CharacterData {
         if parts.is_empty() {
             return Err(CharacterError::Empty);
         }
-        Ok(Self { parts })
+        Ok(Self {
+            parts,
+            pictures: Vec::new(),
+            moves: Vec::new(),
+            imported: None,
+        })
     }
 
     /// Radius around the origin that holds the whole character.
     pub fn radius(&self) -> f32 {
+        self.radius_of(1.0)
+    }
+
+    /// The same without what follows the body more than `lag`.
+    pub(crate) fn radius_of(&self, lag: f32) -> f32 {
+        // What has faded out needs no room.
+        let end = self.imported.map_or(f32::MIN, |b| b.fade.0 - b.fade.1);
         let far = |part: &Part| {
-            let at = |v: &ModelVertex| part.place.transform_point3(Vec3::from(v.position)).length();
-            part.mesh.vertices.iter().map(at).fold(0.0, f32::max)
+            let some = part.mesh.vertices.iter().filter(|v| v.lag <= lag);
+            let at = |v: &ModelVertex| part.place.transform_point3(Vec3::from(v.position));
+            let points = some.map(at).filter(|p| p.y >= end);
+            points.map(Vec3::length).fold(0.0, f32::max)
         };
         self.parts.iter().map(far).fold(0.1, f32::max)
     }

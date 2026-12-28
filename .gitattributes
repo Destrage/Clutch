@@ -5,3 +5,4 @@
 *.jpg binary
 *.glb binary
 crates/estream-face/licenses/* -text
+*.tflite binary

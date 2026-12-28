@@ -36,8 +36,8 @@ pub use glam;
 pub use gradient::{GradientRenderer, MAX_GRADIENT_SIDE, PAINT_FORMAT, PaintTexture, paint_size};
 pub use hdr::{HDR_MAPPED_FORMAT, HdrParams, HdrToSdr};
 pub use model::{
-    MODEL_OUTPUT_FORMAT, Material, MeshData, Model, ModelRenderer, ModelScene, ModelVertex,
-    PartState,
+    Alpha, MODEL_OUTPUT_FORMAT, Material, MeshData, Model, ModelPicture, ModelRenderer, ModelScene,
+    ModelVertex, ModelView, PartState, Toon,
 };
 pub use pool::TexturePool;
 pub use transition::{

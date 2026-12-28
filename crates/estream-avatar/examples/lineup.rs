@@ -1,9 +1,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 //! Draws every character in several poses into one picture:
-//! `cargo run -p estream-avatar --example lineup -- out.png [id ...]`
+//! `cargo run -p estream-avatar --example lineup -- out.png [id or model file ...]`
 
-use estream_avatar::{Avatar, BUILT_IN, Character, Look};
-use estream_face::{FacePose, HeadPose};
+use estream_avatar::{Avatar, BUILT_IN, Character, CharacterData, Look, Placement, import};
+use estream_face::{Expression, FacePose, HeadPose};
 use estream_gpu::{
     Compositor, GpuContext, GpuOptions, MODEL_OUTPUT_FORMAT, ModelRenderer, readback,
 };
@@ -22,18 +22,36 @@ fn main() {
         (-0.55, 0.1, 0.05, 1.0, 0.8, 0.0, 1.0),
         (0.6, -0.15, -0.12, 0.0, 0.3, -1.0, -1.0),
     ];
-    let chosen: Vec<_> = BUILT_IN
+    let ids = BUILT_IN
         .iter()
-        .filter(|c| args.len() < 2 || args[1..].iter().any(|a| a == c.id))
-        .collect();
+        .filter(|c| args.len() < 2 || args[1..].iter().any(|a| a == c.id));
+    let mut chosen: Vec<CharacterData> = ids.map(|c| c.load().unwrap()).collect();
+    for file in args.iter().skip(1).filter(|a| a.contains('.')) {
+        let start = std::time::Instant::now();
+        match import(&std::fs::read(file).unwrap(), &Placement::default()) {
+            Ok((data, details)) => {
+                let vertices: usize = data.parts.iter().map(|p| p.mesh.vertices.len()).sum();
+                let moves: Vec<_> = data.moves.iter().map(|(m, s)| (m, s.len())).collect();
+                println!(
+                    "{file}: {:?}, {vertices} vertices, {} parts, {} pictures\n{details:?}\n{moves:?}",
+                    start.elapsed(),
+                    data.parts.len(),
+                    data.pictures.len()
+                );
+                chosen.push(data);
+            }
+            Err(e) => println!("{file}: {e}"),
+        }
+    }
     let per_row = 2usize.min(chosen.len());
     let (w, h) = (
         cell * (per_row * poses.len()) as u32,
         cell * chosen.len().div_ceil(per_row) as u32,
     );
     let mut sheet = image::RgbaImage::from_pixel(w, h, image::Rgba([58, 62, 74, 255]));
-    for (i, built_in) in chosen.iter().enumerate() {
-        let character = Arc::new(Character::new(&gpu, built_in.load().unwrap()));
+    let per_line = per_row * poses.len();
+    for (i, data) in chosen.into_iter().enumerate() {
+        let character = Arc::new(Character::new(&gpu, &renderer, data));
         let mut avatar = Avatar::new(&gpu, renderer.clone(), character);
         for (j, (yaw, pitch, roll, eyes, mouth, smile, brows)) in poses.into_iter().enumerate() {
             let face = FacePose {
@@ -46,8 +64,13 @@ fn main() {
                 eye_left: eyes,
                 eye_right: 1.0f32.min(eyes + mouth),
                 mouth,
-                smile,
-                brows,
+                expression: Expression {
+                    smile,
+                    pucker: (smile * -0.5).max(0.0),
+                    brow_left: brows,
+                    brow_right: brows * smile.signum(),
+                    look: Vec2::new(-yaw * 1.5, brows * 0.5),
+                },
             };
             let out = gpu.create_render_texture("lineup", cell, cell, MODEL_OUTPUT_FORMAT);
             let mut encoder = gpu.device.create_command_encoder(&Default::default());
@@ -63,7 +86,7 @@ fn main() {
             gpu.queue.submit([encoder.finish()]);
             let pixels = readback::read_texture(&gpu, &out).unwrap();
             let picture = image::RgbaImage::from_raw(cell, cell, pixels).unwrap();
-            let x = ((i % per_row) * poses.len() + j) as u32 * cell;
+            let x = ((i * poses.len() + j) % per_line) as u32 * cell;
             let y = (i / per_row) as u32 * cell;
             image::imageops::overlay(&mut sheet, &picture, x.into(), y.into());
         }

@@ -4,6 +4,10 @@
 struct View {
     view_proj: mat4x4<f32>,
     eye: vec4<f32>,
+    // For vertices that don't move with their part.
+    body: mat4x4<f32>,
+    // Height of the fade at the bottom, its size, 1 to leave the body out.
+    options: vec4<f32>,
 };
 
 struct Part {
@@ -18,10 +22,16 @@ struct Part {
     wear: vec4<f32>,
     // Clear coat, bump strength, bump size, bend.
     surface: vec4<f32>,
+    // Drawn look: color in the shadow, and where the shadow's edge is.
+    shade: vec4<f32>,
+    // Drawn look on, hardness of the edge, opacity, alpha (0 opaque, above 0 the cut, below 0 mixed).
+    toon: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> view: View;
 @group(1) @binding(0) var<uniform> part: Part;
+@group(2) @binding(0) var picture: texture_2d<f32>;
+@group(2) @binding(1) var picture_sampler: sampler;
 
 // Centroid: at a silhouette the pixel center can lie outside the triangle, where normals are wrong.
 struct VsOut {
@@ -29,16 +39,26 @@ struct VsOut {
     @location(0) @interpolate(perspective, centroid) world: vec3<f32>,
     @location(1) @interpolate(perspective, centroid) normal: vec3<f32>,
     @location(2) @interpolate(perspective, centroid) object: vec3<f32>,
+    @location(3) @interpolate(perspective, centroid) uv: vec2<f32>,
+    @location(4) @interpolate(perspective, centroid) lag: f32,
 };
 
 @vertex
-fn vs_main(@location(0) position: vec3<f32>, @location(1) normal: vec3<f32>) -> VsOut {
+fn vs_main(
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) lag: f32,
+) -> VsOut {
     let bent = position + vec3<f32>(0.0, part.surface.w * position.x * position.x, 0.0);
-    let world = part.model * vec4<f32>(bent, 1.0);
+    let world = mix(part.model * vec4<f32>(bent, 1.0), view.body * vec4<f32>(bent, 1.0), lag);
     var out: VsOut;
     out.position = view.view_proj * world;
     out.world = world.xyz;
-    out.normal = (part.normal * vec4<f32>(normal, 0.0)).xyz;
+    let turned = mix(part.normal * vec4<f32>(normal, 0.0), view.body * vec4<f32>(normal, 0.0), lag);
+    out.normal = turned.xyz;
+    out.uv = uv;
+    out.lag = lag;
     out.object = position;
     return out;
 }
@@ -114,9 +134,24 @@ fn shoulder(c: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn fs_main(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let skin = textureSample(picture, picture_sampler, in.uv);
+    let cut = part.toon.w;
+    let opacity = skin.a * part.toon.z;
+    if ((cut > 0.0 && opacity < cut) || (view.options.z > 0.5 && in.lag > 0.5)) {
+        discard;
+    }
+    let faded = smoothstep(view.options.x - view.options.y, view.options.x, in.object.y);
+    let alpha = select(1.0, opacity, cut < 0.0) * faded;
+
     var n = normalize(select(-in.normal, in.normal, front));
     let v = normalize(view.eye.xyz - in.world);
-    var color = part.color.rgb;
+    if (part.toon.x > 0.5) {
+        let soft = max(1.0 - part.toon.y, 0.02);
+        let facing = dot(n, normalize(vec3<f32>(-0.35, 0.45, 0.82))) + part.shade.w;
+        let lit = mix(part.shade.rgb, part.color.rgb, smoothstep(-soft, soft, facing));
+        return vec4<f32>(min(skin.rgb * lit + part.glow.rgb, vec3<f32>(1.0)) * alpha, alpha);
+    }
+    var color = part.color.rgb * skin.rgb;
     var rough = part.glow.w;
     var metal = part.color.w;
 
@@ -148,5 +183,5 @@ fn fs_main(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f
         let c = reflectance(vec3<f32>(0.04), 0.04, nv).x * coat;
         light = light * (1.0 - c) + studio(r, 0.04) * c;
     }
-    return vec4<f32>(shoulder(light + part.glow.rgb), 1.0);
+    return vec4<f32>(shoulder(light + part.glow.rgb) * alpha, alpha);
 }

@@ -42,6 +42,8 @@ fn ball() -> MeshData {
             mesh.vertices.push(ModelVertex {
                 position: p,
                 normal: p,
+                uv: [p[0] * 0.5 + 0.5, p[1] * 0.5 + 0.5],
+                lag: 0.0,
             });
             if i < n && j < h {
                 let k = j * (n + 1) + i;
@@ -71,6 +73,7 @@ fn matte(color: [f32; 3]) -> Material {
 fn at(x: f32, z: f32, scale: f32, material: Material) -> PartState {
     PartState {
         bend: 0.0,
+        hidden: false,
         transform: Mat4::from_translation(Vec3::new(x, 0.0, z))
             * Mat4::from_scale(Vec3::splat(scale)),
         material,
@@ -85,8 +88,8 @@ fn render(
 ) -> Vec<u8> {
     let compositor = Compositor::new(gpu);
     let renderer = ModelRenderer::new(gpu, &compositor.source_bindings());
-    let mut scene = ModelScene::new(gpu, renderer);
-    let model = Model::new(gpu, &vec![ball(); states.len()]);
+    let mut scene = ModelScene::new(gpu, renderer.clone());
+    let model = Model::new(gpu, &renderer, &vec![ball(); states.len()], &[]);
     let back = back.map(|c| {
         let texture = upload_texture(gpu, "back", 1, 1, wgpu::TextureFormat::Rgba8UnormSrgb, &c);
         compositor.create_source_binding(gpu, &texture.create_view(&Default::default()))

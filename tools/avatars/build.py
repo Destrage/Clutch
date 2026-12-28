@@ -6,7 +6,8 @@ Every head faces -Y (glTF +Z) around the origin; 1 unit is about half a head. Ob
 `role|material`. Roles the app moves: eye_l and eye_r (squashed when the eye closes), mouth (opened),
 look_l and look_r (lights that dim when the eye closes), talk (lights that follow the voice). Left and
 right are the picture's own from behind the mask: eye_l is the wearer's left (+X).
-Parts named jaw swing down with the mouth, and parts named brow move with the eyebrows.
+Parts named jaw swing down with the mouth, and parts named brow_l and brow_r move with the
+eyebrows, and iris_l and iris_r with where the eyes look.
 Parts named grin are a mouth that smiles by itself.
 Parts named vent are slots in a helmet: they open a little with the mouth but never close.
 The closed `body` must hide a face from every side.
@@ -139,8 +140,9 @@ W, K = M('ffffff', .15), M('15131a', .12)
 def eyes(y, z, dx=.36, s=.25, iris='15131a', white=W, lid=None):
     for sx, name in ((-1, 'eye_r'), (1, 'eye_l')):
         c = (sx * dx, y, z); role(name, c)
-        ball(c, (s, s * .55, s * 1.15), white); ball((sx * dx * .94, y - s * .38, z), (s * .56, s * .3, s * .68), M(iris, .1)); ball((sx * dx * .94, y - s * .53, z), (s * .32, s * .2, s * .42), K)
+        ball(c, (s, s * .55, s * 1.15), white); role(name.replace('eye', 'iris'), c); ball((sx * dx * .94, y - s * .38, z), (s * .56, s * .3, s * .68), M(iris, .1)); ball((sx * dx * .94, y - s * .53, z), (s * .32, s * .2, s * .42), K)
         ball((sx * dx * .94 + s * .2, y - s * .72, z + s * .28), s * .12, M('ffffff', .1, glow=.6))
+        role(name, c)
         if lid: ball((sx * dx, y + .015, z + s * .42), (s * 1.12, s * .68, s * .9), lid, (0, sx * 12, 0))
     role()
 
@@ -152,8 +154,7 @@ def mouth(y, z, w=.3, h=.2, teeth=True, kind='mouth'):
 
 
 def brows(y, z, m, dx=.36, a=12, w=.22):
-    role('brow')
-    for sx in (-1, 1): box((sx * dx, y, z), (w, .06, .055), m, (0, sx * a, 0), .05)
+    for sx in (-1, 1): role('brow_l' if sx > 0 else 'brow_r', (sx * dx, y, z)); box((sx * dx, y, z), (w, .06, .055), m, (0, sx * a, 0), .05)
     role()
 
 
@@ -163,7 +164,7 @@ def knight():
     st, dk, au, rd = M('aab4c4', .28, .85, main=True), M('0a0b10', .6), M('e8b23a', .25, .9), M('d8293a', .55); g = M('59d8ff', .3, glow=1.2)
     k = dict(x=1, y=1.02, z=1.15, sq=.55, taper=0); core(k, st); tor((0, 0, -.98), .9, .09, au)
     plate(k, [(-52, 20), (52, 20), (52, 2), (-52, 2)], dk, off=-.01, thick=.03, rnd=.2)
-    for sx, n in ((-1, 'eye_r'), (1, 'eye_l')): role(n, (sx * .34, -1.0, .22)); ball((sx * .34, -1.0, .22), (.13, .08, .15), g); ball((sx * .33, -1.07, .22), (.05, .04, .07), K); role()
+    for sx, n in ((-1, 'eye_r'), (1, 'eye_l')): role(n, (sx * .34, -1.0, .22)); ball((sx * .34, -1.0, .22), (.13, .08, .15), g); role(n.replace('eye', 'iris'), (sx * .34, -1.0, .22)); ball((sx * .33, -1.07, .22), (.05, .04, .07), K); role()
     rect(k, (-5, 5), (-52, 40), au, off=.02, thick=.09, rnd=.1); rect(k, (-60, 60), (21, 29), au, off=.02, thick=.07, rnd=.1)
     role('vent', (0, -1.0, -.42)); pair(k, [(14, -12), (34, -12), (34, -15), (14, -15)], dk, off=.02, thick=.02); pair(k, [(14, -20), (34, -20), (34, -23), (14, -23)], dk, off=.02, thick=.02); pair(k, [(14, -28), (34, -28), (34, -31), (14, -31)], dk, off=.02, thick=.02); role()
     for sx in (-1, 1): cyl((sx * 1.0, 0, .15), .2, .14, au, (0, 90, 0))
@@ -195,7 +196,7 @@ def zombie():
     ball((.42, -.35, .84), (.38, .4, .3), M('e88aa0', .35)); tor((.42, -.42, .78), .38, .05, M('a03045', .5), (28, 20, 0))
     for x, y, z, r in ((.3, -.5, .98, .17), (.52, -.52, .95, .17), (.42, -.33, 1.08, .19), (.62, -.32, .98, .16), (.24, -.26, 1.07, .17), (.44, -.12, 1.07, .18), (.4, -.62, .88, .13)): ball((x, y, z), r, M('f0a0b4', .3))
     for sx, n, rad, col, pup in ((-1, 'eye_r', .3, 'ffffff', 'd02020'), (1, 'eye_l', .23, 'fff2a0', '15131a')):
-        c = (sx * .38, -.88, .2); tor((c[0], -.86, c[2]), rad, .055, d, (90, 0, 0)); role(n, c); ball(c, (rad, .17, rad * 1.05), M(col, .2)); ball((c[0], -1.04, c[2]), rad * .33, M(pup, .2)); role()
+        c = (sx * .38, -.88, .2); tor((c[0], -.86, c[2]), rad, .055, d, (90, 0, 0)); role(n, c); ball(c, (rad, .17, rad * 1.05), M(col, .2)); role(n.replace('eye', 'iris'), c); ball((c[0], -1.04, c[2]), rad * .33, M(pup, .2)); role()
     role('mouth', (0, -.93, -.45)); ball((0, -.93, -.45), (.4, .1, .22), M('4a1020', .5)); ball((0, -.98, -.55), (.22, .06, .09), M('8a5a70', .4))
     for x, z in ((-.24, -.33), (-.04, -.31), (.22, -.33), (.1, -.59), (-.18, -.57)): box((x, -1.02, z), (.055, .04, .08), M('f0e6b0', .4), bev=.02)
     role()
@@ -236,7 +237,7 @@ def alien():
 
 def block():
     s, h = M('f2bd8a', .6), M('4a7fe0', .6, main=True); box((0, 0, -.08), (.95, .92, .98), s, bev=.07); box((0, .03, .8), (1.01, .99, .32), h, bev=.06); box((0, -1.15, .56), (.95, .35, .06), h, bev=.05); box((0, -.98, .8), (.2, .05, .16), M('ffd23c', .4), bev=.03)
-    for sx, n in ((-1, 'eye_r'), (1, 'eye_l')): role(n, (sx * .4, -.93, .1)); box((sx * .4, -.93, .1), (.2, .04, .2), W, bev=.02); box((sx * .34, -.97, .08), (.11, .03, .13), K, bev=.02); role()
+    for sx, n in ((-1, 'eye_r'), (1, 'eye_l')): role(n, (sx * .4, -.93, .1)); box((sx * .4, -.93, .1), (.2, .04, .2), W, bev=.02); role(n.replace('eye', 'iris'), (sx * .4, -.93, .1)); box((sx * .34, -.97, .08), (.11, .03, .13), K, bev=.02); role()
     role('mouth', (0, -.94, -.55)); box((0, -.94, -.55), (.36, .04, .18), M('4a1020'), bev=.02); box((0, -.97, -.44), (.28, .03, .05), W, bev=.01); role(); box((0, -1.0, -.22), (.13, .1, .09), M('dc9f6c', .6), bev=.03)
 
 

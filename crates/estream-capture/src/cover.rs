@@ -252,8 +252,8 @@ fn load(
             let loaded = character
                 .load()
                 .map(|data| {
-                    let character = Arc::new(Character::new(&gpu, data));
                     let renderer = renderer.unwrap_or_else(|| ModelRenderer::new(&gpu, &bindings));
+                    let character = Arc::new(Character::new(&gpu, &renderer, data));
                     (renderer, character)
                 })
                 .map_err(|e| e.to_string());
@@ -275,8 +275,7 @@ fn resting(size: Vec2) -> FacePose {
         eye_left: 1.0,
         eye_right: 1.0,
         mouth: 0.0,
-        smile: 0.0,
-        brows: 0.0,
+        expression: Default::default(),
     }
 }
 
@@ -293,8 +292,7 @@ fn between(a: &FacePose, b: &FacePose, t: f32) -> FacePose {
         eye_left: mix(a.eye_left, b.eye_left),
         eye_right: mix(a.eye_right, b.eye_right),
         mouth: mix(a.mouth, b.mouth),
-        smile: mix(a.smile, b.smile),
-        brows: mix(a.brows, b.brows),
+        expression: a.expression.lerp(&b.expression, t),
     }
 }
 
@@ -699,6 +697,7 @@ mod tests {
         let landmarks = Landmarks {
             points: points.collect(),
             presence: 1.0,
+            shapes: Default::default(),
         };
         let mut pose = resting(Vec2::new(W as f32, H as f32));
         pose.head.center = at;

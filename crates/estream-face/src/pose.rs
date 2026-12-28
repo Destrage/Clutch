@@ -1,5 +1,6 @@
-//! From landmarks to what moves a character: head position, rotation, blinks, mouth and eyebrows.
+//! From landmarks to what moves a character: head position, rotation, blinks, mouth and expression.
 
+use crate::shapes::{Shape, Shapes};
 use crate::tracker::Landmarks;
 use glam::{EulerRot, Mat3, Quat, Vec2, Vec3};
 
@@ -35,9 +36,6 @@ const LIDS_RIGHT: [usize; 4] = [159, 145, 33, 133];
 const LIDS_LEFT: [usize; 4] = [386, 374, 263, 362];
 /// Upper and lower inner edge of the lips.
 const LIPS: [[usize; 2]; 5] = [[13, 14], [82, 87], [312, 317], [81, 178], [311, 402]];
-const MOUTH_CORNERS: [usize; 2] = [61, 291];
-const BROWS: [usize; 6] = [105, 66, 107, 334, 296, 336];
-const EYE_CORNERS: [usize; 4] = [33, 133, 263, 362];
 
 /// Beyond this turn the far eye can't be seen well, and the near one is used for both.
 const ONE_EYE_YAW: f32 = 0.6;
@@ -92,6 +90,51 @@ impl HeadPose {
     }
 }
 
+/// What the face says besides blinking and opening the mouth. Everything is 0 for the person's
+/// usual face.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Expression {
+    /// -1 = corners of the mouth down, 1 = a wide smile.
+    pub smile: f32,
+    /// 1 = lips pursed, as in "oo".
+    pub pucker: f32,
+    /// The person's left and right eyebrow: -1 = down, 1 = raised.
+    pub brow_left: f32,
+    pub brow_right: f32,
+    /// Where the eyes look, -1 to 1: x to the picture's right, y up.
+    pub look: Vec2,
+}
+
+impl Expression {
+    fn list(&self) -> [f32; 6] {
+        let Vec2 { x, y } = self.look;
+        [
+            self.smile,
+            self.pucker,
+            self.brow_left,
+            self.brow_right,
+            x,
+            y,
+        ]
+    }
+
+    fn from_list([smile, pucker, brow_left, brow_right, x, y]: [f32; 6]) -> Self {
+        Self {
+            smile,
+            pucker,
+            brow_left,
+            brow_right,
+            look: Vec2::new(x, y),
+        }
+    }
+
+    /// Between this one (`t` = 0) and `other` (`t` = 1).
+    pub fn lerp(&self, other: &Self, t: f32) -> Self {
+        let (a, b) = (self.list(), other.list());
+        Self::from_list(std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t))
+    }
+}
+
 /// Everything a character copies from the face.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FacePose {
@@ -101,10 +144,7 @@ pub struct FacePose {
     pub eye_right: f32,
     /// 0 = closed, 1 = wide open.
     pub mouth: f32,
-    /// -1 = corners of the mouth down or lips pursed, 0 = as usual, 1 = a wide smile.
-    pub smile: f32,
-    /// Eyebrows: -1 = down, 0 = as usual, 1 = raised.
-    pub brows: f32,
+    pub expression: Expression,
 }
 
 /// How far apart two points are, relative to the distance of two others.
@@ -167,16 +207,18 @@ struct Usual {
 }
 
 impl Usual {
-    /// How far `value` is from the usual, where `range` counts as 1 (between -1 and 1).
-    fn change(&mut self, value: f32, range: f32, dt: f32) -> f32 {
+    /// How far `value` is from the usual, where `range` counts as 1 (between -1 and 1). The usual
+    /// stays within `most`: someone who is smiling when the camera starts doesn't look sad later.
+    fn change(&mut self, value: f32, (range, most): (f32, f32), dt: f32) -> f32 {
         if self.seen == 0.0 {
-            self.value = value;
+            self.value = value.clamp(-most, most);
         }
         self.seen += dt;
         let change = (value - self.value) / range;
         // Expressions pass, so what is far off teaches little.
         let time = (0.3 + self.seen).min(40.0) * (1.0 + 2.0 * change.abs().min(2.0));
         self.value += (value - self.value) * blend(dt, time);
+        self.value = self.value.clamp(-most, most);
         // Small changes are noise, not an expression.
         ((change.abs() - 0.2).max(0.0) / 0.8).min(1.0) * change.signum()
     }
@@ -228,12 +270,13 @@ pub struct FaceFilter {
     center: Steady,
     size: Steady,
     turn: Steady,
-    /// Mouth, smile, eyebrows and both eyes.
-    face: [Steady; 5],
+    /// Mouth, both eyes, then the expression.
+    face: [Steady; 9],
     eyes: [EyeRange; 2],
     lips: LipRange,
-    smile: Usual,
-    brows: Usual,
+    expression: [Usual; 6],
+    /// The movements with the worst noise taken out.
+    shapes: Option<Shapes>,
 }
 
 impl Default for FaceFilter {
@@ -243,7 +286,7 @@ impl Default for FaceFilter {
             center: Steady::default(),
             size: Steady::default(),
             turn: Steady::default(),
-            face: [Steady::default(); 5],
+            face: [Steady::default(); 9],
             eyes: [EyeRange {
                 open: 0.26,
                 seen: 0.0,
@@ -252,8 +295,8 @@ impl Default for FaceFilter {
                 closed: 0.03,
                 seen: 0.0,
             },
-            smile: Usual::default(),
-            brows: Usual::default(),
+            expression: [Usual::default(); 6],
+            shapes: None,
         }
     }
 }
@@ -262,6 +305,7 @@ impl FaceFilter {
     /// Starts over at the next pose. What was learned about the person and the light stays.
     pub fn reset(&mut self) {
         self.last = None;
+        self.shapes = None;
     }
 
     /// The steadied pose, `dt` seconds after the previous one. `None` for landmarks without a pose.
@@ -297,16 +341,12 @@ impl FaceFilter {
             .sum::<f32>();
         let gap = (gaps / LIPS.len() as f32 / span).max(0.0);
         let mouth = self.lips.openness(gap, dt);
-        let wide = ratio(p, [MOUTH_CORNERS[0], MOUTH_CORNERS[1], EYE_LEFT, EYE_RIGHT]);
-        let lift = (mean(p, &MOUTH_CORNERS) - mean(p, &[13, 14])).dot(up) / span;
-        let brows = (mean(p, &BROWS) - mean(p, &EYE_CORNERS)).dot(up) / span;
         let new = FacePose {
             head,
             eye_left: left,
             eye_right: right,
             mouth,
-            smile: self.smile.change(wide + lift, 0.13, dt),
-            brows: self.brows.change(brows, 0.06, dt),
+            expression: self.expression(&face.shapes, dt),
         };
         let pose = match self.last {
             Some((measured, shown)) => self.steady(&measured, &shown, &new, dt),
@@ -314,6 +354,55 @@ impl FaceFilter {
         };
         self.last = Some((new, pose));
         Some(pose)
+    }
+
+    fn expression(&mut self, s: &Shapes, dt: f32) -> Expression {
+        use Shape::*;
+        // Eyebrows and eyes shake most in a dark picture. A moment's delay doesn't show on them.
+        let k = blend(dt, 0.07);
+        let mut calm = self.shapes.unwrap_or(*s);
+        calm.0
+            .iter_mut()
+            .zip(&s.0)
+            .for_each(|(c, s)| *c += (s - *c) * k);
+        self.shapes = Some(calm);
+        let s = &calm;
+        let raised = |outer: Shape| s.both(BrowInnerUp, outer);
+        // Each value with how much of it counts as a full one, and how much can be a usual face.
+        let values = [
+            (
+                s.both(SmileLeft, SmileRight) - s.both(FrownLeft, FrownRight),
+                (0.55, 0.2),
+            ),
+            (s.get(Pucker).max(s.get(Funnel)), (0.6, 0.3)),
+            (raised(BrowOuterUpLeft) - s.get(BrowDownLeft), (0.45, 0.35)),
+            (
+                raised(BrowOuterUpRight) - s.get(BrowDownRight),
+                (0.45, 0.35),
+            ),
+            // The person's left is the picture's right.
+            (
+                s.both(LookOutLeft, LookInRight) - s.both(LookInLeft, LookOutRight),
+                (0.7, 0.3),
+            ),
+            // Looking down at the screen all the time is this person's straight ahead.
+            (
+                s.both(LookUpLeft, LookUpRight) - s.both(LookDownLeft, LookDownRight),
+                (0.6, 0.6),
+            ),
+        ];
+        let mut list = [0.0; 6];
+        for ((to, usual), (value, scale)) in list.iter_mut().zip(&mut self.expression).zip(values) {
+            *to = usual.change(value, scale, dt);
+        }
+        list[1] = list[1].max(0.0);
+        // A wide smile pulls the eyebrows down a little, which looks angry on a character.
+        for i in [2, 3] {
+            if list[i] < 0.0 {
+                list[i] *= 1.0 - 0.8 * list[0].max(0.0);
+            }
+        }
+        Expression::from_list(list)
     }
 
     fn steady(&mut self, before: &FacePose, last: &FacePose, new: &FacePose, dt: f32) -> FacePose {
@@ -348,6 +437,13 @@ impl FaceFilter {
             let k = self.face[i].share(line((b - m) / 3.0), line((b - a) / 3.0), dt);
             mix(a, b, k)
         };
+        let (m, a, b) = (
+            before.expression.list(),
+            last.expression.list(),
+            new.expression.list(),
+        );
+        let expression =
+            Expression::from_list(std::array::from_fn(|i| value(3 + i, m[i], a[i], b[i])));
         FacePose {
             head: HeadPose {
                 center,
@@ -355,11 +451,10 @@ impl FaceFilter {
                 radius,
                 rotation,
             },
-            eye_left: value(3, before.eye_left, last.eye_left, new.eye_left),
-            eye_right: value(4, before.eye_right, last.eye_right, new.eye_right),
+            eye_left: value(1, before.eye_left, last.eye_left, new.eye_left),
+            eye_right: value(2, before.eye_right, last.eye_right, new.eye_right),
             mouth: value(0, before.mouth, last.mouth, new.mouth),
-            smile: value(1, before.smile, last.smile, new.smile),
-            brows: value(2, before.brows, last.brows, new.brows),
+            expression,
         }
     }
 }
@@ -390,9 +485,6 @@ mod tests {
                 set(i, x, y, z);
             }
         }
-        for i in BROWS {
-            set(i, 0.0, 35.0, 0.0);
-        }
         for (s, [top, bottom, outer, inner]) in [(-1.0, LIDS_RIGHT), (1.0, LIDS_LEFT)] {
             set(top, s * 32.0, 20.0 + lids * 14.0, 0.0);
             set(bottom, s * 32.0, 20.0 - lids * 14.0, 0.0);
@@ -403,8 +495,6 @@ mod tests {
             set(top, 0.0, -45.0 + lips * 25.0, 0.0);
             set(bottom, 0.0, -45.0 - lips * 25.0, 0.0);
         }
-        set(MOUTH_CORNERS[0], -25.0, -45.0, 0.0);
-        set(MOUTH_CORNERS[1], 25.0, -45.0, 0.0);
         for q in &mut p {
             let v = rotation * *q;
             *q = Vec3::new(center.x + v.x, center.y - v.y, -v.z);
@@ -412,6 +502,7 @@ mod tests {
         Landmarks {
             points: p,
             presence: 1.0,
+            shapes: Default::default(),
         }
     }
 
@@ -564,27 +655,51 @@ mod tests {
     }
 
     #[test]
-    fn smiles_and_eyebrows_are_told_apart_from_the_usual_face() {
+    fn expressions_are_measured_from_the_usual_face() {
         let mut f = FaceFilter::default();
-        let mut show = |smile: f32, brows: f32, frames: usize| {
+        let mut show = |set: &[(Shape, f32)], frames: usize| {
             let mut l = face(Quat::IDENTITY, AT, 0.26, 0.0);
-            l.points[MOUTH_CORNERS[0]] += Vec3::new(-6.0, -4.0, 0.0) * smile;
-            l.points[MOUTH_CORNERS[1]] += Vec3::new(6.0, -4.0, 0.0) * smile;
-            for i in BROWS {
-                l.points[i].y -= 6.0 * brows;
+            // A stern person who looks down at the screen.
+            for (shape, v) in [(Shape::BrowDownLeft, 0.3), (Shape::BrowDownRight, 0.3)] {
+                l.shapes.0[shape as usize] = v;
+            }
+            l.shapes.0[Shape::LookDownLeft as usize] = 0.4;
+            l.shapes.0[Shape::LookDownRight as usize] = 0.4;
+            for (shape, v) in set {
+                l.shapes.0[*shape as usize] = *v;
             }
             let run = (0..frames).map(|_| f.update(&l, 0.033));
-            run.last().flatten().unwrap()
+            run.last().flatten().unwrap().expression
         };
-        let usual = show(0.0, 0.0, 60);
-        assert_eq!((usual.smile, usual.brows), (0.0, 0.0));
-        let happy = show(1.0, 0.0, 8);
-        assert!(happy.smile > 0.7 && happy.brows.abs() < 0.1, "{happy:?}");
-        let surprised = show(0.0, 1.0, 8);
-        assert!(
-            surprised.brows > 0.7 && surprised.smile < 0.15,
-            "{surprised:?}"
+        assert_eq!(show(&[], 60), Expression::default());
+        let happy = show(&[(Shape::SmileLeft, 0.8), (Shape::SmileRight, 0.8)], 8);
+        assert!(happy.smile > 0.7 && happy.brow_left == 0.0, "{happy:?}");
+        let sad = show(&[(Shape::FrownLeft, 0.6), (Shape::FrownRight, 0.6)], 8);
+        assert!(sad.smile < -0.6, "{sad:?}");
+        let doubt = show(
+            &[(Shape::BrowOuterUpLeft, 0.8), (Shape::BrowDownLeft, 0.0)],
+            8,
         );
+        assert!(
+            doubt.brow_left > 0.6 && doubt.brow_right.abs() < 0.1,
+            "{doubt:?}"
+        );
+        let aside = show(&[(Shape::LookOutLeft, 0.7), (Shape::LookInRight, 0.7)], 8);
+        assert!(aside.look.x > 0.6 && aside.look.y.abs() < 0.2, "{aside:?}");
+    }
+
+    #[test]
+    fn a_smile_from_the_start_is_a_smile() {
+        let mut f = FaceFilter::default();
+        let mut show = |smile: f32, frames: usize| {
+            let mut l = face(Quat::IDENTITY, AT, 0.26, 0.0);
+            l.shapes.0[Shape::SmileLeft as usize] = smile;
+            l.shapes.0[Shape::SmileRight as usize] = smile;
+            let run = (0..frames).map(|_| f.update(&l, 0.033));
+            run.last().flatten().unwrap().expression.smile
+        };
+        assert!(show(0.9, 120) > 0.9);
+        assert!(show(0.0, 15) > -0.3, "relaxed, not sad");
     }
 
     #[test]
@@ -604,6 +719,7 @@ mod tests {
         let flat = Landmarks {
             points: vec![Vec3::ONE; LANDMARKS],
             presence: 1.0,
+            shapes: Default::default(),
         };
         assert!(FaceFilter::default().update(&flat, 0.033).is_none());
     }

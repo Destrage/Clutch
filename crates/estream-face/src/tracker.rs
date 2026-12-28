@@ -8,6 +8,7 @@
 use crate::FaceError;
 use crate::calm::Calm;
 use crate::frame::{FrameView, Region};
+use crate::shapes::{ShapeReader, Shapes};
 use glam::Vec3;
 use ort::environment::Environment;
 use ort::logging::LogLevel;
@@ -40,6 +41,8 @@ pub struct Landmarks {
     pub points: Vec<Vec3>,
     /// How sure the model is that this is a face (0–1, above 0.5).
     pub presence: f32,
+    /// The expression.
+    pub shapes: Shapes,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -56,6 +59,7 @@ pub struct FaceTracker {
     input: Vec<f32>,
     region: Option<Region>,
     calm: Calm,
+    shapes: ShapeReader,
 }
 
 /// Loads `onnxruntime.dll` from the program's own folder and nowhere else: Windows has an old one of
@@ -113,6 +117,7 @@ impl FaceTracker {
             input: Vec::new(),
             region: None,
             calm: Calm::default(),
+            shapes: ShapeReader::new(),
         })
     }
 
@@ -252,8 +257,14 @@ impl FaceTracker {
                 Vec3::new(x, y, p[2] / n * region.size)
             })
             .collect();
-        let face = Landmarks { points, presence };
-        Ok((presence >= MIN_SCORE && plausible(&face.points, frame, region)).then_some(face))
+        if presence < MIN_SCORE || !plausible(&points, frame, region) {
+            return Ok(None);
+        }
+        Ok(Some(Landmarks {
+            shapes: self.shapes.read(&points),
+            points,
+            presence,
+        }))
     }
 }
 

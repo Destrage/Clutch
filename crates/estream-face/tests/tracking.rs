@@ -302,7 +302,9 @@ fn steadiness() {
         cases = vec![(1.0, 0.0), (1.0, 1.0), (1.0, 2.0), (1.0, 4.0)];
     }
     let clean = track(&mut FaceTracker::new().unwrap(), &still).unwrap();
-    println!("light noise |        yaw°   pitch°    roll°   move%   size%   mouth    eyes  off%");
+    println!(
+        "light noise |        yaw°   pitch°    roll°   move%   size%   mouth    eyes   smile    brow   lookx   looky   off%"
+    );
     for (light, level) in cases {
         let mut noise = Noise(77);
         let mut t = FaceTracker::new().unwrap();
@@ -320,7 +322,7 @@ fn steadiness() {
                 .zip(&l.points)
                 .map(|(a, b)| a.distance(*b));
             off.push(apart.sum::<f32>() / clean.points.len() as f32 / 1.12);
-            let list = |pose: estream_face::FacePose, to: &mut Vec<[f32; 7]>| {
+            let list = |pose: estream_face::FacePose, to: &mut Vec<[f32; 11]>| {
                 let (yaw, pitch, roll) = pose.head.yaw_pitch_roll();
                 let d = f32::to_degrees;
                 let span = pose.head.eye_span / 100.0;
@@ -333,6 +335,10 @@ fn steadiness() {
                     span * 100.0,
                     pose.mouth,
                     pose.eye_left,
+                    pose.expression.smile,
+                    pose.expression.brow_left,
+                    pose.expression.look.x,
+                    pose.expression.look.y,
                 ]);
             };
             list(FaceFilter::default().update(&l, 0.033).unwrap(), &mut raw);
@@ -344,7 +350,7 @@ fn steadiness() {
                 continue;
             }
             print!("{light:5} {level:5} | {name}");
-            for k in 0..7 {
+            for k in 0..11 {
                 let v: Vec<f32> = list[10..].iter().map(|p| p[k]).collect();
                 print!(" {:7.3}", shake(&v));
             }
@@ -352,4 +358,24 @@ fn steadiness() {
             println!("  lost {lost}, mouth {:.2}", list.last().unwrap()[5]);
         }
     }
+}
+
+/// Prints the expression in a picture and after moving single landmarks.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn expressions() {
+    let mut frame = scene(&picture(), (300.0, 240.0), 1.3, 0.0, plain);
+    if let Some(path) = std::env::var_os("CLUTCH_FACE_PICTURE") {
+        let pic = image::open(path).unwrap().to_rgb8();
+        let middle = (
+            FACE.0 + W as f32 / 2.0 - pic.width() as f32 / 2.0,
+            FACE.1 + H as f32 / 2.0 - pic.height() as f32 / 2.0,
+        );
+        frame = scene(&pic, middle, 1.0, 0.0, plain);
+    }
+    let l = track(&mut FaceTracker::new().unwrap(), &frame).unwrap();
+    for (i, v) in l.shapes.0.iter().enumerate() {
+        print!("{i}:{v:.2} ");
+    }
+    println!();
 }

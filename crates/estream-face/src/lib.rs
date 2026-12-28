@@ -8,11 +8,13 @@
 mod calm;
 mod frame;
 mod pose;
+mod shapes;
 mod tracker;
 mod worker;
 
 pub use frame::{Frame, FrameView};
-pub use pose::{FaceFilter, FacePose, HeadPose};
+pub use pose::{Expression, FaceFilter, FacePose, HeadPose};
+pub use shapes::{SHAPES, Shape, Shapes};
 pub use tracker::{FaceTracker, LANDMARKS, Landmarks};
 pub use worker::{Face, FaceWorker, TrackedFrame, WorkerState};
 

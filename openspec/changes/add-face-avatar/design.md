@@ -34,7 +34,8 @@ Waiting delays the picture by the tracking time. The spike measures it; the targ
 ### Tracking
 The MediaPipe face detector (BlazeFace short range) and Face Mesh V2 landmark model, as ONNX. Both
 run on every frame: the landmark model around the last known face, the detector on the whole picture. Head pose comes from the landmarks, and blink and mouth opening from distances
-between them, so the separate expression model isn't needed. Tracking runs on one `estream-face`
+between them. Smile, pursed lips, each eyebrow and where the eyes look come from a third model (Expressions,
+below). Tracking runs on one `estream-face`
 thread per covered camera at up to 30 fps. The video thread never waits for it.
 
 ### ONNX Runtime, not `tract`
@@ -138,6 +139,16 @@ The first try on a real camera, in a dim room, shook, and the mouth never closed
 - A still head with camera noise at 40% light: the shown turn changed 1.9 degrees per frame before and
   0.12 now (`steadiness` in `estream-face/tests/tracking.rs`).
 - In Avatar only, the size follows the eyes alone; the outline of the face is only needed to cover it.
+
+### Expressions
+Distances were too coarse for a smile or a single eyebrow. Google's Blendshape V2 model turns 146 of the
+landmarks into 52 movements of the face. `shapes.rs` reads the weights from Google's original file and does
+the sums itself, so there is no conversion to compare; a test checks that the file is the one the weight places
+belong to. It adds about 3 ms per frame.
+- Smile, pursed lips, eyebrows and gaze are measured from the person's usual face, learned while they are
+  on camera, because the model reads some resting faces as slightly smiling or frowning.
+- These values are smoothed over 70 ms. In heavy camera noise that cut the eyebrows' shaking to about a third.
+- Blinks and mouth opening keep the earlier method, which was confirmed on a real camera.
 
 ### Name
 "Avatar" is both the setting and the public name. The two choices say what happens ("Avatar only",

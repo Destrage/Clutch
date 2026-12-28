@@ -66,6 +66,7 @@ fn turned(
     let landmarks = Landmarks {
         points,
         presence: 1.0,
+        shapes: Default::default(),
     };
     let mut pose = FaceFilter::default().update(&landmarks, 0.03).unwrap();
     if lag > 0.0 {
@@ -99,7 +100,7 @@ fn every_character_covers_the_face_at_every_turn_and_size() {
     let out = gpu.create_render_texture("cover", SIZE, SIZE, MODEL_OUTPUT_FORMAT);
     let view = out.create_view(&Default::default());
     for built_in in BUILT_IN {
-        let character = Arc::new(Character::new(&gpu, built_in.load().unwrap()));
+        let character = Arc::new(Character::new(&gpu, &renderer, built_in.load().unwrap()));
         let mut avatar = Avatar::new(&gpu, renderer.clone(), character);
         let mut worst = (0, (0.0, 0.0, 0.0, 0.0, 0.0));
         for pose in &poses {

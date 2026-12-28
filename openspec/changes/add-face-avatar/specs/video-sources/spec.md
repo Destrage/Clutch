@@ -19,13 +19,17 @@ by an earlier version SHALL load with the setting off.
 
 ### Requirement: Character Follows the Face
 The character SHALL follow the streamer's head position, turn and tilt, SHALL blink with them, and
-SHALL open and close its mouth with theirs. Characters with a mouth or eyebrows SHALL also follow
-smiles and raised or lowered eyebrows. A head that keeps still SHALL look still, also in dim light. Tracking SHALL run on the PC without sending camera pictures
+SHALL open and close its mouth with theirs. Characters with a mouth, eyebrows or irises SHALL also follow
+smiles and pursed lips, each eyebrow raised or lowered, and where the eyes look. A head that keeps still SHALL look still, also in dim light. Tracking SHALL run on the PC without sending camera pictures
 anywhere, and SHALL NOT block rendering.
 
 #### Scenario: Talking and turning
 - **WHEN** the user turns their head to the left while talking
 - **THEN** the character turns the same way and its mouth moves
+
+#### Scenario: One eyebrow
+- **WHEN** the user raises one eyebrow and the character has eyebrows
+- **THEN** that eyebrow of the character rises and the other stays
 
 #### Scenario: Slow PC
 - **WHEN** tracking takes longer than a camera frame

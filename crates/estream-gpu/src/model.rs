@@ -23,6 +23,38 @@ const SIZES: [u32; 6] = [192, 288, 432, 648, 972, 1458];
 pub struct ModelVertex {
     pub position: [f32; 3],
     pub normal: [f32; 3],
+    pub uv: [f32; 2],
+    /// 0 moves with its part, 1 with the body ([`ModelView::body`]), in between with both.
+    pub lag: f32,
+}
+
+/// Shading like a drawing: lit, in shadow, and a clean edge between.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Toon {
+    /// Color in the shadow, instead of the material's.
+    pub shade: [f32; 3],
+    /// Moves the edge of the shadow (-1 to 1); above 0 more is lit.
+    pub shift: f32,
+    /// How hard the edge is (0-1).
+    pub hard: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Alpha {
+    #[default]
+    Opaque,
+    /// Shown where the picture's alpha is at least this.
+    Cut(f32),
+    /// Mixed with what was drawn before. `true` also hides what is drawn behind it later.
+    Blend(bool),
+}
+
+/// A picture on parts, sRGB with straight alpha.
+#[derive(Clone, Debug)]
+pub struct ModelPicture {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
 }
 
 /// How a part looks. Colors are linear.
@@ -41,6 +73,12 @@ pub struct Material {
     /// Unevenness and how fine it is.
     pub bump: f32,
     pub bump_scale: f32,
+    /// Shaded like a drawing. The values above, except color and glow, don't count then.
+    pub toon: Option<Toon>,
+    pub alpha: Alpha,
+    pub opacity: f32,
+    /// Index of the picture that `color` tints.
+    pub picture: Option<usize>,
 }
 
 impl Default for Material {
@@ -55,6 +93,10 @@ impl Default for Material {
             wear: 0.0,
             bump: 0.0,
             bump_scale: 6.0,
+            toon: None,
+            alpha: Alpha::Opaque,
+            opacity: 1.0,
+            picture: None,
         }
     }
 }
@@ -73,11 +115,107 @@ pub struct Model {
     indices: wgpu::Buffer,
     /// First index, index count and base vertex of each part.
     parts: Vec<(u32, u32, i32)>,
+    pictures: Vec<wgpu::BindGroup>,
+}
+
+/// Half the size, for showing a picture small without flicker.
+fn halved(p: &ModelPicture) -> ModelPicture {
+    let (width, height) = ((p.width / 2).max(1), (p.height / 2).max(1));
+    let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+    for y in 0..height {
+        for x in 0..width {
+            let mut sum = [0u32; 4];
+            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                let (sx, sy) = (
+                    (x * 2 + dx).min(p.width - 1),
+                    (y * 2 + dy).min(p.height - 1),
+                );
+                let i = ((sy * p.width + sx) * 4) as usize;
+                let a = u32::from(p.rgba[i + 3]);
+                // Clear pixels don't lend their color to the ones next to them.
+                for (s, c) in sum.iter_mut().zip(&p.rgba[i..i + 3]) {
+                    *s += u32::from(*c) * (a + 1);
+                }
+                sum[3] += a;
+            }
+            let weight = sum[3] + 4;
+            rgba.extend(sum[..3].iter().map(|s| (s / weight) as u8));
+            rgba.push((sum[3] / 4) as u8);
+        }
+    }
+    ModelPicture {
+        width,
+        height,
+        rgba,
+    }
+}
+
+fn upload_picture(gpu: &GpuContext, renderer: &ModelRenderer, p: &ModelPicture) -> wgpu::BindGroup {
+    let levels = p.width.max(p.height).max(1).ilog2() + 1;
+    let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("model skin"),
+        size: wgpu::Extent3d {
+            width: p.width,
+            height: p.height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: levels,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let mut small;
+    let mut level = p;
+    for mip_level in 0..levels {
+        gpu.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                mip_level,
+                ..texture.as_image_copy()
+            },
+            &level.rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(level.width * 4),
+                rows_per_image: Some(level.height),
+            },
+            wgpu::Extent3d {
+                width: level.width,
+                height: level.height,
+                depth_or_array_layers: 1,
+            },
+        );
+        small = halved(level);
+        level = &small;
+    }
+    renderer.bind_picture(gpu, &texture.create_view(&Default::default()))
 }
 
 impl Model {
-    /// Uploads the parts. Indices past a part's vertices are dropped with their triangle.
-    pub fn new(gpu: &GpuContext, meshes: &[MeshData]) -> Self {
+    /// Uploads the parts. Indices past a part's vertices are dropped with their triangle, and
+    /// pictures without the pixels they claim become white.
+    pub fn new(
+        gpu: &GpuContext,
+        renderer: &ModelRenderer,
+        meshes: &[MeshData],
+        pictures: &[ModelPicture],
+    ) -> Self {
+        let white = ModelPicture {
+            width: 1,
+            height: 1,
+            rgba: vec![255; 4],
+        };
+        let most = gpu.device.limits().max_texture_dimension_2d;
+        let sound = |p: &&ModelPicture| {
+            (1..=most).contains(&p.width)
+                && (1..=most).contains(&p.height)
+                && p.rgba.len() == p.width as usize * p.height as usize * 4
+        };
+        let pictures = pictures
+            .iter()
+            .map(|p| upload_picture(gpu, renderer, Some(p).filter(sound).unwrap_or(&white)))
+            .collect();
         let (mut vertices, mut indices, mut parts) = (Vec::new(), Vec::new(), Vec::new());
         for mesh in meshes {
             let first = indices.len();
@@ -117,6 +255,38 @@ impl Model {
                 wgpu::BufferUsages::INDEX,
             ),
             parts,
+            pictures,
+        }
+    }
+
+    /// Where part `i` starts among all the vertices.
+    pub fn first_vertex(&self, i: usize) -> usize {
+        self.parts.get(i).map_or(0, |p| p.2 as usize)
+    }
+}
+
+/// How the whole model is seen.
+#[derive(Clone, Copy, Debug)]
+pub struct ModelView {
+    pub view_proj: Mat4,
+    /// Camera position in the space the part transforms lead to.
+    pub eye: Vec3,
+    /// Where vertices go that don't move with their part ([`ModelVertex::lag`]).
+    pub body: Mat4,
+    /// Leaves out everything that moves more with the body than with its part.
+    pub head_only: bool,
+    /// Height in the model below which it fades out, and over what distance.
+    pub fade: Option<(f32, f32)>,
+}
+
+impl From<(Mat4, Vec3)> for ModelView {
+    fn from((view_proj, eye): (Mat4, Vec3)) -> Self {
+        Self {
+            view_proj,
+            eye,
+            body: Mat4::IDENTITY,
+            head_only: false,
+            fade: None,
         }
     }
 }
@@ -129,6 +299,7 @@ pub struct PartState {
     /// Bends the shape into a "U": moves its points up by this times their squared distance from
     /// the middle, before the transform.
     pub bend: f32,
+    pub hidden: bool,
 }
 
 #[repr(C)]
@@ -136,6 +307,8 @@ pub struct PartState {
 struct ViewUniform {
     view_proj: [[f32; 4]; 4],
     eye: [f32; 4],
+    body: [[f32; 4]; 4],
+    options: [f32; 4],
 }
 
 #[repr(C)]
@@ -147,6 +320,8 @@ struct PartUniform {
     glow: [f32; 4],
     wear: [f32; 4],
     surface: [f32; 4],
+    shade: [f32; 4],
+    toon: [f32; 4],
 }
 
 impl PartUniform {
@@ -167,6 +342,17 @@ impl PartUniform {
             glow: with(m.glow, m.rough.clamp(0.03, 1.0)),
             wear: with(m.wear_color, m.wear),
             surface: [m.coat, m.bump, m.bump_scale, state.bend],
+            shade: m.toon.map_or([0.0; 4], |t| with(t.shade, t.shift)),
+            toon: [
+                f32::from(u8::from(m.toon.is_some())),
+                m.toon.map_or(0.0, |t| t.hard.clamp(0.0, 1.0)),
+                m.opacity,
+                match m.alpha {
+                    Alpha::Opaque => 0.0,
+                    Alpha::Cut(at) => at.max(0.001),
+                    Alpha::Blend(_) => -1.0,
+                },
+            ],
         }
     }
 }
@@ -177,9 +363,14 @@ pub struct ModelRenderer {
     view_layout: wgpu::BindGroupLayout,
     part_layout: wgpu::BindGroupLayout,
     place_layout: wgpu::BindGroupLayout,
-    draw: wgpu::RenderPipeline,
+    picture_layout: wgpu::BindGroupLayout,
+    /// For opaque parts, and for see-through ones that do and don't hide what comes later.
+    draw: [wgpu::RenderPipeline; 3],
     place: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
+    picture_sampler: wgpu::Sampler,
+    /// For parts without a picture.
+    white: wgpu::BindGroup,
     /// Background for avatars without a camera picture.
     nothing: wgpu::BindGroup,
 }
@@ -215,41 +406,46 @@ impl ModelRenderer {
             "model part",
             &[uniform_entry(0, size_of::<PartUniform>(), true)],
         );
+        let texture_entry = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let sampler_entry = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        };
         let place_layout = layout(
             "model place",
             &[
                 uniform_entry(0, 16, false),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
+                texture_entry(1),
+                sampler_entry(2),
             ],
         );
+        let picture_layout = layout("model skin", &[texture_entry(0), sampler_entry(1)]);
         let pipeline = |label,
                         source: &str,
-                        layouts: [&wgpu::BindGroupLayout; 2],
+                        layouts: &[&wgpu::BindGroupLayout],
                         buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
                         format,
-                        three_d: bool| {
+                        // For 3D: mixes with what is there, and hides what comes later.
+                        three_d: Option<(bool, bool)>| {
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some(label),
                 source: wgpu::ShaderSource::Wgsl(source.into()),
             });
+            let layouts: Vec<_> = layouts.iter().copied().map(Some).collect();
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some(label),
-                bind_group_layouts: &layouts.map(Some),
+                bind_group_layouts: &layouts,
                 immediate_size: 0,
             });
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -262,15 +458,15 @@ impl ModelRenderer {
                     buffers,
                 },
                 primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: three_d.then(|| wgpu::DepthStencilState {
+                depth_stencil: three_d.map(|(_, hides)| wgpu::DepthStencilState {
                     format: DEPTH,
-                    depth_write_enabled: Some(true),
+                    depth_write_enabled: Some(hides),
                     depth_compare: Some(wgpu::CompareFunction::Less),
                     stencil: Default::default(),
                     bias: Default::default(),
                 }),
                 multisample: wgpu::MultisampleState {
-                    count: if three_d { SAMPLES } else { 1 },
+                    count: if three_d.is_some() { SAMPLES } else { 1 },
                     ..Default::default()
                 },
                 fragment: Some(wgpu::FragmentState {
@@ -279,7 +475,9 @@ impl ModelRenderer {
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
                         format,
-                        blend: None,
+                        blend: three_d
+                            .filter(|(mixes, _)| *mixes)
+                            .map(|_| wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
                 }),
@@ -287,25 +485,29 @@ impl ModelRenderer {
                 cache: None,
             })
         };
-        let draw = pipeline(
-            "model",
-            include_str!("shaders/model.wgsl"),
-            [&view_layout, &part_layout],
-            &[Some(wgpu::VertexBufferLayout {
-                array_stride: size_of::<ModelVertex>() as u64,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
-            })],
-            COLOR,
-            true,
-        );
+        let draw = [(false, true), (true, true), (true, false)].map(|how| {
+            pipeline(
+                "model",
+                include_str!("shaders/model.wgsl"),
+                &[&view_layout, &part_layout, &picture_layout],
+                &[Some(wgpu::VertexBufferLayout {
+                    array_stride: size_of::<ModelVertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![
+                        0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32
+                    ],
+                })],
+                COLOR,
+                Some(how),
+            )
+        });
         let place = pipeline(
             "model place",
             include_str!("shaders/model_place.wgsl"),
-            [&place_layout, bindings.layout()],
+            &[&place_layout, bindings.layout()],
             &[],
             MODEL_OUTPUT_FORMAT,
-            false,
+            None,
         );
         let clear = crate::upload_texture(
             gpu,
@@ -315,7 +517,32 @@ impl ModelRenderer {
             wgpu::TextureFormat::Rgba8Unorm,
             &[0; 4],
         );
+        let picture_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("model skin"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
+        });
+        let white = crate::upload_texture(
+            gpu,
+            "no skin",
+            1,
+            1,
+            wgpu::TextureFormat::Rgba8Unorm,
+            &[255; 4],
+        );
         Arc::new(Self {
+            white: bind_picture(
+                gpu,
+                &picture_layout,
+                &picture_sampler,
+                &white.create_view(&Default::default()),
+            ),
+            picture_layout,
+            picture_sampler,
             nothing: bindings.create(gpu, &clear.create_view(&Default::default())),
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("model"),
@@ -330,6 +557,32 @@ impl ModelRenderer {
             place,
         })
     }
+
+    fn bind_picture(&self, gpu: &GpuContext, view: &wgpu::TextureView) -> wgpu::BindGroup {
+        bind_picture(gpu, &self.picture_layout, &self.picture_sampler, view)
+    }
+}
+
+fn bind_picture(
+    gpu: &GpuContext,
+    layout: &wgpu::BindGroupLayout,
+    sampler: &wgpu::Sampler,
+    view: &wgpu::TextureView,
+) -> wgpu::BindGroup {
+    gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("model skin"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+        ],
+    })
 }
 
 #[derive(Debug)]
@@ -360,6 +613,8 @@ pub struct ModelScene {
     stride: usize,
     parts: Option<Parts>,
     targets: Option<Targets>,
+    /// Vertices with this frame's face, and which of the model's they replace.
+    changed: Option<(wgpu::Buffer, std::ops::Range<usize>)>,
 }
 
 impl ModelScene {
@@ -388,7 +643,35 @@ impl ModelScene {
             stride: size_of::<PartUniform>().next_multiple_of(align),
             parts: None,
             targets: None,
+            changed: None,
             renderer,
+        }
+    }
+
+    /// Draws `vertices` in place of the model's own ones from `first` on. They must be those of
+    /// whole parts. None: the model as it is.
+    pub fn change_vertices(&mut self, gpu: &GpuContext, first: usize, vertices: &[ModelVertex]) {
+        if vertices.is_empty() {
+            self.changed = None;
+            return;
+        }
+        let range = first..first + vertices.len();
+        let bytes: &[u8] = bytemuck::cast_slice(vertices);
+        match &mut self.changed {
+            Some((buffer, r)) if r.len() == range.len() => {
+                gpu.queue.write_buffer(buffer, 0, bytes);
+                *r = range;
+            }
+            changed => {
+                let buffer = gpu
+                    .device
+                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("model face"),
+                        contents: bytes,
+                        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    });
+                *changed = Some((buffer, range));
+            }
         }
     }
 
@@ -487,22 +770,29 @@ impl ModelScene {
         });
     }
 
-    /// Draws `model` with one state per part, about `pixels` large. `eye` is the camera position in
-    /// the same space the part transforms lead to.
+    /// Draws `model` with one state per part, in that order, about `pixels` large.
     pub fn draw(
         &mut self,
         gpu: &GpuContext,
         encoder: &mut wgpu::CommandEncoder,
         model: &Model,
         states: &[PartState],
-        (view_proj, eye): (Mat4, Vec3),
+        view: impl Into<ModelView>,
         pixels: f32,
     ) {
         self.set_size(gpu, pixels.clamp(1.0, 1e5).ceil() as u32);
         self.set_parts(gpu, states);
+        let view = view.into();
         let uniform = ViewUniform {
-            view_proj: view_proj.to_cols_array_2d(),
-            eye: eye.extend(1.0).to_array(),
+            view_proj: view.view_proj.to_cols_array_2d(),
+            eye: view.eye.extend(1.0).to_array(),
+            body: view.body.to_cols_array_2d(),
+            options: [
+                view.fade.map_or(-1e9, |f| f.0),
+                view.fade.map_or(1.0, |f| f.1.max(1e-3)),
+                f32::from(u8::from(view.head_only)),
+                0.0,
+            ],
         };
         gpu.queue
             .write_buffer(&self.view, 0, bytemuck::bytes_of(&uniform));
@@ -532,13 +822,33 @@ impl ModelScene {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_pipeline(&self.renderer.draw);
         pass.set_bind_group(0, &self.view_binding, &[]);
-        pass.set_vertex_buffer(0, model.vertices.slice(..));
         pass.set_index_buffer(model.indices.slice(..), wgpu::IndexFormat::Uint32);
-        for (i, (first, count, base)) in model.parts.iter().take(states.len()).enumerate() {
+        for (i, ((first, count, base), state)) in model.parts.iter().zip(states).enumerate() {
+            if state.hidden || *count == 0 {
+                continue;
+            }
+            let changed = self.changed.as_ref();
+            let base = match changed.filter(|(_, r)| r.contains(&(*base as usize))) {
+                Some((buffer, r)) => {
+                    pass.set_vertex_buffer(0, buffer.slice(..));
+                    base - r.start as i32
+                }
+                None => {
+                    pass.set_vertex_buffer(0, model.vertices.slice(..));
+                    *base
+                }
+            };
+            let material = &state.material;
+            pass.set_pipeline(match material.alpha {
+                Alpha::Opaque | Alpha::Cut(_) => &self.renderer.draw[0],
+                Alpha::Blend(true) => &self.renderer.draw[1],
+                Alpha::Blend(false) => &self.renderer.draw[2],
+            });
+            let picture = material.picture.and_then(|p| model.pictures.get(p));
+            pass.set_bind_group(2, picture.unwrap_or(&self.renderer.white), &[]);
             pass.set_bind_group(1, &parts.binding, &[(i * self.stride) as u32]);
-            pass.draw_indexed(*first..first + count, *base, 0..1);
+            pass.draw_indexed(*first..first + count, base, 0..1);
         }
     }
 
