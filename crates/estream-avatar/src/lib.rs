@@ -10,8 +10,13 @@ mod built_in;
 mod character;
 mod glb;
 mod import;
+mod library;
+mod recipe;
 
 pub use avatar::{Avatar, Character, Look};
 pub use built_in::{BUILT_IN, BuiltIn, Style};
 pub use character::{Body, CharacterData, CharacterError, Move, Part, Role, Shift};
+pub use estream_face::{Expression, FacePose, HeadPose};
 pub use import::{Details, Placement, import};
+pub use library::{Content, Library, Own, is_own, own_characters, revision, set_folder};
+pub use recipe::{Choice, Pick, Recipe, Slot};

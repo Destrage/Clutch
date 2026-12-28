@@ -1,0 +1,274 @@
+// "My characters": making, importing, changing and deleting the user's own avatars.
+
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Button, IconButton, TextField, Select, Slider, Segmented, FieldRow } from "widgets.slint";
+import { Modal, ModalBody } from "overlays.slint";
+import { ColorSwatch } from "color.slint";
+
+export struct CharacterRow {
+    id: string,
+    name: string,
+    kind: string,
+    current: bool,
+    /// Delete was pressed once: the next press does it.
+    deleting: bool,
+}
+
+export struct CharacterSlot {
+    key: string,
+    label: string,
+    options: [string],
+    current: int,
+    has-color: bool,
+    color: color,
+}
+
+export struct CharactersView {
+    // "list" | "create" | "import"
+    page: string,
+    rows: [CharacterRow],
+    slots: [CharacterSlot],
+    name: string,
+    message: string,
+    reading: bool,
+    /// An existing one is being changed.
+    changing: bool,
+    author: string,
+    license: [string],
+    /// What its face can't do.
+    face: string,
+    turn: int,
+    size: float,
+    up: float,
+}
+
+export component CharactersDialog inherits Modal {
+    in property <CharactersView> view;
+    in property <image> picture;
+    /// What, the character or part it is about, and a number.
+    callback act(string, string, int);
+    callback name-edited(string);
+    callback number(string, float);
+
+    card-width: 820px;
+    fixed-frame: true;
+
+    FocusScope {
+        height: 0px;
+        init => { self.focus(); }
+        key-pressed(e) => {
+            if (e.text == Key.Escape) {
+                if (root.view.page == "list") { root.dismiss(); } else { root.act("back", "", 0); }
+                return EventResult.accept;
+            }
+            return EventResult.reject;
+        }
+    }
+    HorizontalLayout {
+        padding: 24px;
+        padding-bottom: 12px;
+        Text {
+            text: root.view.page == "create" ? (root.view.changing ? "Change your character" : "Create a character")
+                : root.view.page == "import" ? (root.view.changing ? "Change your character" : "Import a character")
+                : "My characters";
+            color: Theme.text;
+            font-size: Theme.font-xl;
+            font-weight: 700;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        IconButton { icon: Icons.x; tooltip: "Close"; clicked => { root.dismiss(); } }
+    }
+    HorizontalLayout {
+        padding-left: 24px;
+        padding-right: 24px;
+        spacing: 20px;
+        vertical-stretch: 1;
+        VerticalLayout {
+            alignment: start;
+            Rectangle {
+                width: 340px;
+                height: 340px;
+                border-radius: Theme.radius-l;
+                background: Theme.surface-2;
+                clip: true;
+                Image {
+                    width: 100%;
+                    height: 100%;
+                    source: root.picture;
+                    image-fit: contain;
+                    accessible-role: image;
+                    accessible-label: "Preview of the character";
+                }
+            }
+        }
+        ModalBody {
+            gutter: 10px;
+            spacing: 10px;
+            min-height: 340px;
+            if root.view.message != "": Text {
+                text: root.view.message;
+                color: Theme.live;
+                font-size: Theme.font-m;
+                wrap: word-wrap;
+            }
+            if root.view.reading: Text {
+                text: "Reading the file…";
+                color: Theme.text-muted;
+                font-size: Theme.font-m;
+            }
+
+            // ---------------------------------------------------- the list
+            if root.view.page == "list" && root.view.rows.length == 0: Text {
+                text: "Nothing here yet. Put a character together from parts, or import a VRM avatar or GLB model you have.";
+                color: Theme.text-muted;
+                font-size: Theme.font-m;
+                wrap: word-wrap;
+            }
+            if root.view.page == "list": VerticalLayout {
+                spacing: 6px;
+                for row in root.view.rows: Rectangle {
+                    border-radius: Theme.radius-m;
+                    border-width: 1px;
+                    border-color: row.current ? Theme.accent : Theme.border;
+                    background: ta.has-hover ? Theme.hover : Theme.surface-2;
+                    ta := TouchArea { clicked => { root.act("select", row.id, 0); } }
+                    HorizontalLayout {
+                        padding: 10px;
+                        spacing: 6px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 2px;
+                            Text { text: row.name; color: Theme.text; font-size: Theme.font-m; font-weight: 600; overflow: elide; }
+                            Text { text: row.deleting ? "Press Delete again to remove it" : row.kind; color: row.deleting ? Theme.live : Theme.text-muted; font-size: Theme.font-s; overflow: elide; }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            HorizontalLayout {
+                                spacing: 6px;
+                                Button { text: "Use"; kind: "primary"; clicked => { root.act("use", row.id, 0); } }
+                                Button { text: "Change"; clicked => { root.act("edit", row.id, 0); } }
+                                Button { text: "Delete"; kind: row.deleting ? "danger" : "default"; clicked => { root.act("delete", row.id, 0); } }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---------------------------------------------------- making one
+            if root.view.page != "list": FieldRow {
+                label: "Name";
+                TextField {
+                    text: root.view.name;
+                    label: "Name";
+                    placeholder: "Name";
+                    horizontal-stretch: 1;
+                    edited(t) => { root.name-edited(t); }
+                }
+            }
+            if root.view.page == "create": VerticalLayout {
+                spacing: 10px;
+                for slot in root.view.slots: FieldRow {
+                    label: slot.label;
+                    Select {
+                        horizontal-stretch: 1;
+                        label: slot.label;
+                        options: slot.options;
+                        current-index: slot.current;
+                        selected(i) => { root.act("part", slot.key, i); }
+                    }
+                    Rectangle {
+                        width: 28px;
+                        if slot.has-color: ColorSwatch {
+                            value: slot.color;
+                            target: "avatar:" + slot.key;
+                            label: slot.label + " color";
+                            alpha: false;
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    Button { text: "Surprise me"; icon: Icons.sparkles; has-icon: true; clicked => { root.act("surprise", "", 0); } }
+                }
+            }
+
+            // ---------------------------------------------------- importing one
+            if root.view.page == "import": VerticalLayout {
+                spacing: 10px;
+                FieldRow {
+                    label: "Facing";
+                    Segmented {
+                        label: "Facing";
+                        options: ["Front", "Left", "Back", "Right"];
+                        current: root.view.turn;
+                        selected(i) => { root.act("turn", "", i); }
+                    }
+                }
+                FieldRow {
+                    label: "Size";
+                    Slider {
+                        horizontal-stretch: 1;
+                        label: "Size";
+                        value: root.view.size;
+                        minimum: 0.4;
+                        maximum: 4;
+                        changed(v) => { root.number("size", v); }
+                    }
+                }
+                FieldRow {
+                    label: "Height";
+                    Slider {
+                        horizontal-stretch: 1;
+                        label: "Height";
+                        value: root.view.up;
+                        minimum: -4;
+                        maximum: 4;
+                        changed(v) => { root.number("up", v); }
+                    }
+                }
+                if root.view.face != "": Text {
+                    text: root.view.face;
+                    color: Theme.text-muted;
+                    font-size: Theme.font-s;
+                    wrap: word-wrap;
+                }
+                Rectangle {
+                    border-radius: Theme.radius-m;
+                    background: Theme.surface-2;
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 4px;
+                        Text {
+                            text: root.view.author != "" ? "Made by " + root.view.author : "The file doesn't say who made it.";
+                            color: Theme.text;
+                            font-size: Theme.font-m;
+                            font-weight: 600;
+                            wrap: word-wrap;
+                        }
+                        for line in root.view.license: Text { text: line; color: Theme.text; font-size: Theme.font-s; wrap: word-wrap; }
+                        if root.view.license.length == 0: Text {
+                            text: "It has no license. Only use it if the author lets you.";
+                            color: Theme.text;
+                            font-size: Theme.font-s;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    HorizontalLayout {
+        padding: 24px;
+        padding-top: 16px;
+        spacing: 8px;
+        if root.view.page == "list": Button { text: "Create"; icon: Icons.plus; has-icon: true; kind: root.view.rows.length == 0 ? "primary" : "default"; clicked => { root.act("create", "", 0); } }
+        if root.view.page == "list": Button { text: "Import a file…"; icon: Icons.folder-open; has-icon: true; enabled: !root.view.reading; clicked => { root.act("import", "", 0); } }
+        Rectangle { horizontal-stretch: 1; }
+        if root.view.page != "list": Button { text: "Back"; clicked => { root.act("back", "", 0); } }
+        if root.view.page != "list": Button { text: "Save"; kind: "primary"; clicked => { root.act("save", "", 0); } }
+        if root.view.page == "list": Button { text: "Close"; clicked => { root.dismiss(); } }
+    }
+}

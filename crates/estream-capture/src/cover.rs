@@ -7,7 +7,10 @@
 //! when the face is lost, and when tracking is too slow. A camera source with an avatar must
 //! only show what comes from here.
 
-use estream_avatar::{Avatar, BUILT_IN, BuiltIn, Character, Look, Style};
+use estream_avatar::{
+    Avatar, BUILT_IN, BuiltIn, Character, CharacterData, Library, Look, Own, Style, is_own,
+    own_characters, revision,
+};
 use estream_core::{Rgba8, Size, Timestamp, color::srgb_to_linear};
 use estream_engine::{PropKind, Property, SelectOption, SourceContext, SourceFrame, SourceStatus};
 use estream_face::{FacePose, FaceWorker, Frame, HeadPose, TrackedFrame, WorkerState};
@@ -36,6 +39,30 @@ pub enum Mode {
     Avatar,
     /// The camera picture with the character over the face.
     Mask,
+}
+
+/// The button that opens the user's characters. The app acts on it, not the camera.
+pub const LIBRARY_BUTTON: &str = "avatar_library";
+
+/// A character to load.
+#[derive(Clone, Debug, PartialEq)]
+enum Chosen {
+    BuiltIn(&'static str),
+    Own(Own),
+}
+
+impl Chosen {
+    fn load(&self) -> Result<CharacterData, String> {
+        match self {
+            Self::BuiltIn(id) => BuiltIn::find(id)
+                .unwrap_or(&BUILT_IN[0])
+                .load()
+                .map_err(|e| e.to_string()),
+            Self::Own(own) => Library::open()
+                .ok_or("your characters weren't found")?
+                .load(own),
+        }
+    }
 }
 
 /// The avatar part of a camera's settings.
@@ -71,10 +98,14 @@ impl CoverSettings {
         }
     }
 
-    fn character(&self) -> &'static BuiltIn {
-        BuiltIn::find(&self.character)
-            .or_else(|| BuiltIn::find(DEFAULT_CHARACTER))
-            .unwrap_or(&BUILT_IN[0])
+    /// The chosen character, or the default one if it is gone or this version doesn't have it.
+    fn chosen(&self) -> Chosen {
+        if is_own(&self.character)
+            && let Some(own) = own_characters().iter().find(|o| o.id == self.character)
+        {
+            return Chosen::Own(own.clone());
+        }
+        Chosen::BuiltIn(BuiltIn::find(&self.character).map_or(DEFAULT_CHARACTER, |c| c.id))
     }
 
     fn look(&self) -> Look {
@@ -114,7 +145,18 @@ impl CoverSettings {
         if mode.is_none() && !every {
             return list;
         }
-        let characters = BUILT_IN.iter().map(|c| {
+        let own = own_characters();
+        let mut characters: Vec<_> = own
+            .iter()
+            .map(|o| SelectOption::new(o.id.as_str(), format!("{} (yours)", o.name)))
+            .collect();
+        if is_own(&self.character) && !own.iter().any(|o| o.id == self.character) {
+            characters.push(SelectOption::new(
+                self.character.as_str(),
+                "Not on this PC (Knight is shown)",
+            ));
+        }
+        characters.extend(BUILT_IN.iter().map(|c| {
             SelectOption::new(
                 c.id,
                 match c.style {
@@ -122,15 +164,19 @@ impl CoverSettings {
                     Style::Realistic => format!("{} (realistic)", c.name),
                 },
             )
-        });
+        }));
         let color = serde_json::to_value(DEFAULT_COLOR).unwrap_or_default();
         list.extend([
-            Property::select(
-                "character",
-                "Character",
-                characters.collect(),
-                DEFAULT_CHARACTER,
-            ),
+            Property::select("character", "Character", characters, DEFAULT_CHARACTER),
+            Property::new(
+                LIBRARY_BUTTON,
+                "",
+                PropKind::Button {
+                    text: "My characters…".into(),
+                },
+                0,
+            )
+            .hint("Create your own, or import a VRM or GLB file."),
             Property::float("avatar_size", "Size", 0.8, 1.6, 0.05, 1.0).hint(match mode {
                 Some(Mode::Mask) => "Never smaller than your face.",
                 _ => "",
@@ -214,6 +260,9 @@ pub struct Cover {
     mode: Mode,
     settings: CoverSettings,
     tracking: Box<dyn Tracking>,
+    /// What is shown or loading, and the state of the user's characters it was looked up in.
+    chosen: Chosen,
+    revision: u64,
     loading: Option<mpsc::Receiver<Loaded>>,
     load_error: Option<String>,
     renderer: Option<Arc<ModelRenderer>>,
@@ -242,21 +291,18 @@ pub struct Cover {
 fn load(
     ctx: &SourceContext<'_>,
     renderer: Option<Arc<ModelRenderer>>,
-    character: &'static BuiltIn,
+    character: Chosen,
 ) -> Result<mpsc::Receiver<Loaded>, String> {
     let (gpu, bindings) = (ctx.gpu.clone(), ctx.compositor.source_bindings());
     let (send, receive) = mpsc::channel();
     std::thread::Builder::new()
         .name("estream-avatar".into())
         .spawn(move || {
-            let loaded = character
-                .load()
-                .map(|data| {
-                    let renderer = renderer.unwrap_or_else(|| ModelRenderer::new(&gpu, &bindings));
-                    let character = Arc::new(Character::new(&gpu, &renderer, data));
-                    (renderer, character)
-                })
-                .map_err(|e| e.to_string());
+            let loaded = character.load().map(|data| {
+                let renderer = renderer.unwrap_or_else(|| ModelRenderer::new(&gpu, &bindings));
+                let character = Arc::new(Character::new(&gpu, &renderer, data));
+                (renderer, character)
+            });
             let _ = send.send(loaded);
         })
         .map(|_| receive)
@@ -319,6 +365,8 @@ impl Cover {
             mode,
             settings: settings.clone(),
             tracking,
+            chosen: settings.chosen(),
+            revision: revision(),
             loading: None,
             load_error: None,
             renderer: None,
@@ -344,7 +392,7 @@ impl Cover {
     }
 
     fn load(&mut self, ctx: &SourceContext<'_>) {
-        match load(ctx, self.renderer.clone(), self.settings.character()) {
+        match load(ctx, self.renderer.clone(), self.chosen.clone()) {
             Ok(receive) => self.loading = Some(receive),
             Err(e) => self.load_error = Some(e),
         }
@@ -366,7 +414,6 @@ impl Cover {
     }
 
     fn update(&mut self, ctx: &SourceContext<'_>, settings: &CoverSettings, mode: Mode) {
-        let character = settings.character().id != self.settings.character().id;
         self.settings = settings.clone();
         self.dirty = true;
         if mode != self.mode {
@@ -378,8 +425,16 @@ impl Cover {
             self.face = None;
             self.follow = 0.0;
         }
-        if character {
-            // The old character stays until the new one is ready.
+        self.choose(ctx);
+    }
+
+    /// Loads another character if a different one is wanted now, or the user changed theirs. The
+    /// old one stays until the new one is ready.
+    fn choose(&mut self, ctx: &SourceContext<'_>) {
+        self.revision = revision();
+        let chosen = self.settings.chosen();
+        if chosen != self.chosen {
+            self.chosen = chosen;
             self.load(ctx);
         }
     }
@@ -434,6 +489,9 @@ impl Cover {
         encoder: &mut wgpu::CommandEncoder,
         now: Instant,
     ) {
+        if revision() != self.revision {
+            self.choose(ctx);
+        }
         self.receive(ctx.gpu);
         let dt = self
             .ticked
@@ -1107,7 +1165,17 @@ mod tests {
             "unknown choices hide the face"
         );
         assert!(parse(serde_json::json!({ "avatar": 3 })).is_err());
+        // Someone else's own character: a built-in one is shown, and the list says why.
+        let theirs =
+            parse(serde_json::json!({ "avatar": "mask", "character": "my-12ab" })).unwrap();
+        assert_eq!(theirs.chosen(), Chosen::BuiltIn(DEFAULT_CHARACTER));
+        let list = theirs.properties(false);
+        let choice = list.iter().find(|p| p.key == "character").unwrap();
+        choice.check(&serde_json::json!("my-12ab")).unwrap();
         for all in CoverSettings::default().properties(true) {
+            if all.key == LIBRARY_BUTTON {
+                continue;
+            }
             let value = serde_json::to_value(CoverSettings::default()).unwrap();
             all.check(&value[&all.key]).unwrap();
         }

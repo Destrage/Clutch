@@ -41,14 +41,14 @@
       license checked, read from the original file without a conversion
 - [x] 6.2 VRM 0.x and 1.0 import: head bone, face shapes, license shown
 - [x] 6.3 Anime shading (flat colors, clean shadow edges), face shapes and textures in the renderer
-- [ ] 6.4 GLB import with position, size and direction
+- [x] 6.4 GLB import with position, size and direction
 - [x] 6.5 Solid head behind imported masks; limits and tests with broken files
 - [ ] 6.6 Anime characters, our own designs built in Blender: girl, boy, cat ears, fantasy. Drafts approved
       by the user before they are added
-- [ ] 6.7 Create your own: part library with attachment points; recipe format; save, rename, delete
-- [ ] 6.8 Create page with live preview
+- [x] 6.7 Create your own: part library with attachment points; recipe format; save, rename, delete
+- [x] 6.8 Create page with live preview
 
 ## 7. Check
-- [ ] 7.1 CPU, GPU and delay on the dev PC and a weak laptop
+- [ ] 7.1 (dev PC: tracking about 14 ms per frame, on its own thread) CPU, GPU and delay on the dev PC and a weak laptop
 - [ ] 7.2 In-app check on Windows and Linux with a real camera
 - [ ] 7.3 Third-party notices, docs, testing guide, release note about older versions

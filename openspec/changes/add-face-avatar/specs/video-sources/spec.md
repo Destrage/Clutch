@@ -82,6 +82,10 @@ save, rename and delete it. Saved characters SHALL appear next to the built-in o
 - **WHEN** the user picks a head, eyes, a mouth and headwear and saves it as "Boss"
 - **THEN** "Boss" can be chosen as the Character of any camera, also after a restart
 
+#### Scenario: Character that isn't there
+- **WHEN** a camera uses a saved character that was deleted or is on another PC
+- **THEN** the face stays covered by a built-in character, and the setting says that the chosen one isn't on this PC
+
 ### Requirement: Import a Character
 Clutch SHALL import VRM and GLB files as characters, SHALL show the author and license stored in a VRM
 file before saving, and SHALL reject files it can't use with a reason. In Mask on my face, an imported

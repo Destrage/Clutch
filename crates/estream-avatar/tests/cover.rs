@@ -2,7 +2,7 @@
 //! A mask must hide the whole tracked face. Uses a real face (`estream-face/models/NOTICE.md`) and
 //! turns its landmarks in 3D.
 
-use estream_avatar::{Avatar, BUILT_IN, Character, Look};
+use estream_avatar::{Avatar, BUILT_IN, Character, CharacterData, Look, Pick, Recipe, Slot};
 use estream_core::Timestamp;
 use estream_face::{Face, FaceFilter, FacePose, FaceTracker, Frame, Landmarks};
 use estream_gpu::{
@@ -99,8 +99,19 @@ fn every_character_covers_the_face_at_every_turn_and_size() {
     let mut shown = Vec::new();
     let out = gpu.create_render_texture("cover", SIZE, SIZE, MODEL_OUTPUT_FORMAT);
     let view = out.create_view(&Default::default());
-    for built_in in BUILT_IN {
-        let character = Arc::new(Character::new(&gpu, &renderer, built_in.load().unwrap()));
+    let mut all: Vec<(&str, CharacterData)> =
+        BUILT_IN.iter().map(|c| (c.id, c.load().unwrap())).collect();
+    // Made from parts: every head, with nothing else that hides anything.
+    for head in Slot::Head.choices() {
+        let mut recipe = Recipe {
+            hat: Pick::default(),
+            ..Default::default()
+        };
+        recipe.head.part = head.id.into();
+        all.push((head.id, recipe.build().unwrap()));
+    }
+    for (id, data) in all {
+        let character = Arc::new(Character::new(&gpu, &renderer, data));
         let mut avatar = Avatar::new(&gpu, renderer.clone(), character);
         let mut worst = (0, (0.0, 0.0, 0.0, 0.0, 0.0));
         for pose in &poses {
@@ -126,10 +137,7 @@ fn every_character_covers_the_face_at_every_turn_and_size() {
             }
         }
         if worst.0 > 0 {
-            shown.push(format!(
-                "{}: {} points at {:?}",
-                built_in.id, worst.0, worst.1
-            ));
+            shown.push(format!("{}: {} points at {:?}", id, worst.0, worst.1));
         }
     }
     let (_, face) = turned(&points, (0.0, 0.0, 0.0), 0.0, 0.0);
@@ -155,6 +163,33 @@ fn built_in_characters_load_and_react() {
         );
         assert!(estream_avatar::BuiltIn::find(c.id).is_some_and(|f| f.name == c.name));
     }
+}
+
+#[test]
+fn every_part_can_be_chosen_and_colored() {
+    for slot in Slot::ALL {
+        assert!(slot.choices().count() >= 6, "{slot:?}");
+        for choice in slot.choices() {
+            let mut recipe = Recipe::default();
+            *recipe.pick_mut(slot) = Pick {
+                part: choice.id.into(),
+                color: Some([255, 0, 0]),
+            };
+            assert_eq!(recipe.choice(slot).unwrap().id, choice.id);
+            let data = recipe.build().unwrap();
+            assert!(data.radius() < 3.0, "{}", choice.id);
+            let red = |p: &estream_avatar::Part| p.material.color == [1.0, 0.0, 0.0];
+            let has_color = slot != Slot::Mouth;
+            assert_eq!(data.parts.iter().any(red), has_color, "{}", choice.id);
+            assert!(data.parts.iter().any(|p| p.main), "{}", choice.id);
+        }
+    }
+    // Parts from a newer version: something is shown, and no hat rather than a wrong one.
+    let mut recipe = Recipe::default();
+    recipe.head.part = "head_future".into();
+    recipe.hat.part = "hat_future".into();
+    assert_eq!(recipe.choice(Slot::Head).unwrap().id, "head_round");
+    assert!(recipe.choice(Slot::Hat).is_none());
 }
 
 #[test]

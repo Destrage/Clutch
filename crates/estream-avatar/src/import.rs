@@ -324,7 +324,8 @@ fn relaxed(
     out
 }
 
-fn srgb(c: f32) -> f32 {
+/// Linear value of an sRGB one.
+pub(crate) fn srgb(c: f32) -> f32 {
     let c = c.clamp(0.0, 1.0);
     if c <= 0.04045 {
         c / 12.92

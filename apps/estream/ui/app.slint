@@ -24,6 +24,7 @@ import { SceneStrip } from "stage.slint";
 import { ChatTabRow, ChatLive, ChatLine, ChatStateRow, SignInDialog } from "chat.slint";
 import { GoLiveDialog, GoLiveCheckDialog, UncoverDialog, StreamDetailsDialog, DetailsSection, DetailsKey, DestCanvas } from "golive.slint";
 import { ColorPicking, ColorPickerPanel } from "color.slint";
+import { CharactersDialog, CharactersView, CharacterRow, CharacterSlot } from "characters.slint";
 import { TourOverlay, TourStep, TourRect } from "tour.slint";
 
 export { Theme, Platform, ColorPicking, Matching, VarHints }
@@ -374,6 +375,13 @@ export component AppWindow inherits Window {
     in-out property <bool> uncover-open;
     in property <string> uncover-name;
     callback uncover-answer(bool);
+    in-out property <bool> characters-open;
+    in property <CharactersView> characters;
+    in property <image> characters-image;
+    callback characters-act(string, string, int);
+    callback characters-name(string);
+    callback characters-number(string, float);
+    callback characters-dismiss();
     in-out property <bool> prelive-open;
     in property <[string]> prelive-problems;
     callback prelive-answer(bool);
@@ -1390,6 +1398,18 @@ export component AppWindow inherits Window {
         more-options => { root.golive-more(); }
         dismiss => {
             root.golive-open = false;
+            main-keys.focus();
+        }
+    }
+
+    if root.characters-open: CharactersDialog {
+        view: root.characters;
+        picture: root.characters-image;
+        act(what, id, i) => { root.characters-act(what, id, i); }
+        name-edited(t) => { root.characters-name(t); }
+        number(key, v) => { root.characters-number(key, v); }
+        dismiss => {
+            root.characters-dismiss();
             main-keys.focus();
         }
     }

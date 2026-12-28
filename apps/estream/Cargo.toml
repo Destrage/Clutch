@@ -24,6 +24,7 @@ estream-health.workspace = true
 estream-capture = { path = "../../crates/estream-capture" }
 estream-core.workspace = true
 estream-engine.workspace = true
+estream-avatar.workspace = true
 estream-gpu.workspace = true
 estream-media = { path = "../../crates/estream-media" }
 estream-project.workspace = true

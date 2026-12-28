@@ -11,6 +11,7 @@ eyebrows, and iris_l and iris_r with where the eyes look.
 Parts named grin are a mouth that smiles by itself.
 Parts named vent are slots in a helmet: they open a little with the mouth but never close.
 The closed `body` must hide a face from every side.
+Parts for "create your own" (head_*, eyes_*, mouth_*, hat_*, extra_*) go to the folder `parts` next to it.
 """
 import bpy, math, os, sys
 from mathutils import Matrix, Vector
@@ -356,6 +357,143 @@ def survivor():
     role(); plate(k, [(-9, 6), (9, 6), (16, -20), (-16, -20)], ru, off=.02, thick=.08, rnd=.3)
 
 
+# ------------------------------------------------ parts for "create your own"
+#
+# Every head is closed, hides a face by itself, and has its front at the same place, so all parts fit
+# all heads: eyes around (+-.36, -.92, .2), the mouth around (0, -.93, -.45), hats from z = .6 up.
+
+def head_round(): core(dict(x=1.02, y=1.0, z=1.1, sq=1, taper=.04), M('f0b98c', .5, main=True)); ears('f0b98c')
+def head_square(): box((0, 0, 0), (.96, .94, 1.02), M('f0b98c', .55, main=True), bev=.6, seg=10)
+def head_long(): core(dict(x=1.0, y=1.0, z=1.32, sq=.85, taper=.12), M('f0b98c', .5, main=True)); ears('f0b98c')
+def head_wide():
+    m = M('f0b98c', .5, main=True); ball((0, 0, .1), (1.08, 1.0, 1.02), m); ball((0, -.08, -.42), (1.06, .92, .66), m)
+def head_metal():
+    m, d = M('8fa4b8', .3, .75, main=True), M('2a323c', .4, .6); core(dict(x=1.0, y=1.0, z=1.08, sq=.6, taper=0), m); tor((0, 0, -.9), .82, .09, d)
+    for sx in (-1, 1): cyl((sx * 1.03, 0, .1), .24, .16, d, (0, 90, 0)); cyl((sx * 1.12, 0, .1), .12, .06, m, (0, 90, 0))
+def head_furry():
+    m = M('b98a5a', .95, bump=.9, scale=11, main=True); core(dict(x=1.05, y=1.0, z=1.08, sq=1, taper=0), m)
+    for sx in (-1, 1): ball((sx * .72, .1, .86), (.3, .16, .3), m); ball((sx * .7, -.03, .86), (.18, .08, .18), M('f0c8a0', .8))
+def ears(color):
+    for sx in (-1, 1): ball((sx * 1.0, 0, .02), (.12, .17, .24), M(color, .5, main=True))
+
+
+def brow_pair(z=.52, a=8, w=.2): brows(-1.0, z, M('2a1c14', .7), a=a, w=w)
+def eyes_big():
+    look = M('3c78e8', .1, main=True)
+    for sx, name in ((-1, 'eye_r'), (1, 'eye_l')):
+        c = (sx * .37, -.9, .2); role(name, c); ball(c, (.28, .17, .32), W); role(name.replace('eye', 'iris'), c)
+        ball((sx * .35, -1.02, .2), (.16, .08, .19), look); ball((sx * .35, -1.06, .2), (.09, .06, .11), K); ball((sx * .35 + .06, -1.11, .29), .035, M('ffffff', .1, glow=.6))
+    brow_pair(.62)
+def eyes_small():
+    for sx, name in ((-1, 'eye_r'), (1, 'eye_l')):
+        c = (sx * .34, -.95, .2); role(name, c); ball(c, (.12, .09, .16), M('15131a', .12, main=True)); ball((c[0] + .04, -1.03, .26), .03, M('ffffff', .1, glow=.6))
+    brow_pair(.48, w=.16)
+def eyes_sleepy():
+    look = M('6a4a30', .1, main=True)
+    for sx, name in ((-1, 'eye_r'), (1, 'eye_l')):
+        c = (sx * .36, -.9, .17); role(name, c); ball(c, (.25, .15, .25), W); ball((c[0], -.89, .26), (.275, .185, .2), M('8a6a80', .6)); role(name.replace('eye', 'iris'), c)
+        ball((sx * .35, -1.0, .1), (.13, .07, .12), look); ball((sx * .35, -1.035, .1), (.07, .05, .07), K)
+    brow_pair(.52, -4)
+def eyes_angry():
+    look = M('e03030', .1, main=True)
+    for sx, name in ((-1, 'eye_r'), (1, 'eye_l')):
+        c = (sx * .36, -.9, .18); role(name, c); ball(c, (.26, .15, .2), W, (0, sx * -16, 0)); role(name.replace('eye', 'iris'), c)
+        ball((sx * .33, -1.0, .17), (.11, .07, .13), look); ball((sx * .33, -1.035, .17), (.055, .05, .075), K)
+    brows(-1.0, .43, M('2a1c14', .7), a=-20, w=.26)
+def eyes_glow():
+    dark, g = M('0c0e14', .15, 0, 1), M('4af0ff', .3, glow=1.8, main=True); box((0, -.9, .2), (.78, .12, .27), dark, bev=.11, seg=4)
+    for sx, name in ((-1, 'eye_r'), (1, 'eye_l')): c = (sx * .35, -1.02, .2); role(name, c); box(c, (.2, .04, .12), g, bev=.035); role()
+def eyes_one():
+    c = (0, -.9, .24); role('eye_l', c); ball(c, (.42, .2, .42), W); role('iris_l', c)
+    ball((0, -1.06, .24), (.21, .07, .23), M('7ad03a', .1, main=True)); ball((0, -1.1, .24), (.11, .05, .13), K); ball((.08, -1.14, .35), .045, M('ffffff', .1, glow=.6))
+    role('brow_l', (0, -1.0, .76)); box((0, -1.0, .76), (.34, .07, .06), M('2a1c14', .7), bev=.05); role()
+
+
+def mouth_simple(): mouth(-.93, -.45, .28, .18)
+def mouth_grin():
+    mouth(-.93, -.44, .42, .2, False, 'grin'); role('grin', (0, -.93, -.44)); box((0, -1.0, -.34), (.3, .04, .055), W, bev=.02); role()
+def mouth_fangs():
+    mouth(-.93, -.45, .34, .2, False); role('mouth', (0, -.93, -.45))
+    for x in (-.2, .2): cyl((x, -1.01, -.37), .055, .16, M('fffdf0', .3), (180, 0, 0), top=.008, bev=0)
+    role()
+def mouth_small(): mouth(-.95, -.42, .13, .12, False)
+def mouth_robot():
+    d, g = M('0c0e14', .15, 0, 1), M('4af0ff', .3, glow=1.6); box((0, -.92, -.45), (.46, .08, .2), d, bev=.07); role('mouth', (0, -1.0, -.45))
+    for i in range(6): box((-.3 + i * .12, -1.0, -.45), (.035, .03, .12), g, bev=.012)
+    role()
+def mouth_beak():
+    y = M('f5a020', .4); cyl((0, -1.05, -.28), .24, .42, y, (102, 0, 0), top=.04); role('jaw'); cyl((0, -.98, -.42), .18, .28, y, (92, 0, 0), top=.04); role()
+
+
+def hat_cap():
+    c = M('d8293a', .7, main=True); ball((0, 0, .58), (1.1, 1.08, .66), c); plate(dict(x=1.1, y=1.08, z=1.2, sq=1, taper=0), [(-50, 38), (50, 38), (46, 30), (-46, 30)], c, off=.02, thick=.5, rnd=.4); ball((0, 0, 1.24), .08, c)
+def hat_propeller():
+    r, y, b = M('d8293a', .6, main=True), M('ffd23c', .6), M('3c78e8', .5)
+    for i in range(8):
+        # Eight wedges in two colors.
+        vs, fs = [], []
+        for j in range(9):
+            for n in range(7): a, t = R(i * 45 + n * 7.5), R(j * 11.25); vs.append((1.09 * math.cos(t) * math.sin(a), 1.07 * math.cos(t) * math.cos(a), .56 + .68 * math.sin(t)))
+        for j in range(8):
+            for n in range(6): q = j * 7 + n; fs.append((q, q + 7, q + 8, q + 1))
+        surface(vs, fs, r if i % 2 else y)
+    tor((0, 0, .56), 1.07, .06, r); cyl((0, 0, 1.36), .04, .3, b); ball((0, 0, 1.52), .08, y)
+    for sx in (-1, 1): ball((sx * .36, 0, 1.52), (.34, .12, .035), b, (sx * 18, 0, 0))
+def hat_top():
+    c, b = M('1c1a24', .5, main=True), M('d8293a', .5); cyl((0, 0, .74), 1.42, .09, c); cyl((0, 0, 1.3), .92, 1.1, c, top=1.0); cyl((0, 0, .9), .945, .22, b)
+def hat_crown():
+    g = M('ffc53a', .22, .95, main=True); tor((0, 0, .72), .94, .09, g); cyl((0, 0, .84), .95, .24, g, top=.97)
+    for i in range(9): a = R(i * 40); p = (.96 * math.sin(a), -.96 * math.cos(a)); cyl((p[0], p[1], 1.12), .17, .42, g, top=.02); ball((p[0] * 1.01, p[1] * 1.01, 1.35), .07, M(('e0304a', '3c78e8', '38c070')[i % 3], .1, 0, 1)); ball((p[0] * 1.04, p[1] * 1.04, .84), .055, M('ffffff', .1, 0, 1))
+def hat_party():
+    c = M('8a5cf0', .5, main=True); cyl((0, 0, 1.36), .66, 1.2, c, top=.03); ball((0, 0, 1.98), .15, M('ffd23c', .8))
+    for i in range(14): t = i / 14; a = R(i * 137.5); r = .66 * (1 - t) + .03 * t; ball((r * math.sin(a), -r * math.cos(a), .82 + t * 1.08), .06, M(('ffd23c', '59d8ff', 'ff7ab0')[i % 3], .5))
+def hat_headphones():
+    c, d = M('30343e', .35, .2, 1, main=True), M('14161a', .7)
+    for i in range(61): a = R(-90 + i * 3); ball((1.2 * math.sin(a), 0, .12 + 1.2 * math.cos(a)), (.09, .13, .09), c)
+    for sx in (-1, 1): cyl((sx * 1.12, 0, .08), .34, .2, d, (0, 90, 0)); cyl((sx * 1.24, 0, .08), .29, .12, c, (0, 90, 0)); cyl((sx * 1.31, 0, .08), .12, .04, M('4af0ff', .3, glow=1.3), (0, 90, 0))
+def hat_horns():
+    m = M('f2e4c4', .4, main=True)
+    for sx in (-1, 1):
+        last = None
+        for i in range(7):
+            t = i / 6; p = Vector((sx * (.62 + .42 * math.sin(t * 1.9)), -.05, .84 + t * .72)); r = .2 * (1 - t) + .025
+            if last: d = p - last[0]; cyl((p + last[0]) / 2, last[1], d.length, m, [math.degrees(x) for x in d.to_track_quat('Z', 'Y').to_euler()], top=r, bev=0)
+            ball(p, r, m); last = (p, r)
+def hat_ears():
+    f = M('6e7690', .65, main=True)
+    for sx in (-1, 1): cyl((sx * .62, .05, 1.02), .42, .75, f, (0, sx * 18, 0), top=.04); cyl((sx * .61, -.14, .97), .27, .5, M('f090a0', .5), (8, sx * 18, 0), top=.03)
+def hat_mohawk():
+    c = M('ff4a9a', .7, main=True)
+    for i in range(9): a = R(-52 + i * 18); cyl((0, .98 * math.sin(a), 1.02 * math.cos(a) + .12), .19, .62, c, (-math.degrees(a), 0, 0), top=.03, bev=0)
+
+
+def extra_glasses():
+    f, g = M('15131a', .2, 0, 1, main=True), M('15131a', .2, 0, 1)
+    for sx in (-1, 1): tor((sx * .37, -1.12, .2), .3, .045, f, (90, 0, 0)); cyl((sx * .86, -.6, .24), .035, 1.0, f, (90, 0, sx * -20))
+    cyl((0, -1.13, .24), .035, .2, f, (0, 90, 0))
+def extra_shades():
+    f = M('101014', .06, .3, 1, main=True)
+    for sx in (-1, 1): box((sx * .37, -1.12, .2), (.31, .05, .2), f, (0, 0, sx * 8), .08); cyl((sx * .86, -.6, .28), .035, 1.0, f, (90, 0, sx * -20))
+    box((0, -1.13, .3), (.14, .035, .04), f, bev=.02)
+def extra_moustache():
+    m = M('4a2c18', .85, bump=.5, scale=9, main=True)
+    for sx in (-1, 1): ball((sx * .2, -1.04, -.23), (.24, .1, .1), m, (0, sx * 12, 0)); ball((sx * .44, -.97, -.19), (.14, .07, .06), m, (0, sx * -28, 0))
+def extra_beard():
+    m = M('4a2c18', .85, bump=.6, scale=9, main=True)
+    for a in range(-84, 85, 12):
+        for t in range(3): z = -.36 - t * .26; s = max(0, 1 - abs(a) / 150); r = math.sqrt(max(0, 1 - (z / 1.25) ** 2)) * (1 + .12 * math.sin(R(2 * a)) ** 2); ball((1.0 * r * math.sin(R(a)), -.94 * r * math.cos(R(a)), z - .16 * s - (.12 if abs(a) < 30 else 0)), (.2, .17, .22), m)
+def extra_clown(): ball((0, -1.08, -.06), .2, M('e8283c', .2, 0, 1, main=True))
+def extra_patch():
+    m = M('16141a', .6, main=True); ball((.37, -1.02, .2), (.32, .12, .33), m); rect(dict(x=1.1, y=1.04, z=1.14, sq=1, taper=0), (-179.9, 179.9), (17, 20), m, off=.0, thick=.03, rnd=0)
+def extra_blush():
+    for sx in (-1, 1): ball((sx * .58, -.83, -.12), (.17, .07, .1), M('f07888', .6, main=True), (0, 0, sx * 30))
+def extra_bandana():
+    c = M('d8293a', .7, main=True); plate(dict(x=1.18, y=1.14, z=1.36, sq=.6, taper=.18), [(-95, -2), (95, -2), (70, -84), (-70, -84)], c, off=.0, thick=.05, rnd=.12)
+
+
+PARTS = [f for n, f in list(globals().items()) if n.split('_')[0] in ('head', 'eyes', 'mouth', 'hat', 'extra') and '_' in n]
+
+
 STYLES = {'cartoon': [knight, soldier, ninja, zombie, racer, robot, alien, block, pirate, wizard, santa, cat, pumpkin, toast], 'realistic': [crusader, trooper, helmet, survivor]}
 
 
@@ -377,7 +515,8 @@ def export(f):
     for o, _, _ in ITEMS: bpy.data.objects.remove(o)
     bpy.ops.object.select_all(action='DESELECT')
     for o in made: o.select_set(True)
-    path = os.path.join(OUT, f.__name__ + '.glb')
+    folder = os.path.join(os.path.dirname(OUT), 'parts') if f in PARTS else OUT; os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, f.__name__ + '.glb')
     bpy.ops.export_scene.gltf(filepath=path, export_format='GLB', use_selection=True, export_extras=True, export_yup=True, export_texcoords=False, export_animations=False, export_skins=False, export_morph=False)
     print('BUILT %-10s %6d triangles %5d KB' % (f.__name__, sum(sum(len(p.vertices) - 2 for p in o.data.polygons) for o in made), os.path.getsize(path) // 1024))
     for o in made: bpy.data.objects.remove(o)
@@ -385,6 +524,6 @@ def export(f):
 
 for o in list(bpy.data.objects): bpy.data.objects.remove(o)
 os.makedirs(OUT, exist_ok=True)
-for fs in STYLES.values():
+for fs in [*STYLES.values(), PARTS]:
     for f in fs:
         if not ONLY or f.__name__ in ONLY: bpy.context.view_layer.update(); export(f)

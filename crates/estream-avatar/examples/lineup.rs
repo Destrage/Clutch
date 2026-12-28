@@ -2,7 +2,9 @@
 //! Draws every character in several poses into one picture:
 //! `cargo run -p estream-avatar --example lineup -- out.png [id or model file ...]`
 
-use estream_avatar::{Avatar, BUILT_IN, Character, CharacterData, Look, Placement, import};
+use estream_avatar::{
+    Avatar, BUILT_IN, Character, CharacterData, Look, Placement, Recipe, Slot, import,
+};
 use estream_face::{Expression, FacePose, HeadPose};
 use estream_gpu::{
     Compositor, GpuContext, GpuOptions, MODEL_OUTPUT_FORMAT, ModelRenderer, readback,
@@ -26,6 +28,18 @@ fn main() {
         .iter()
         .filter(|c| args.len() < 2 || args[1..].iter().any(|a| a == c.id));
     let mut chosen: Vec<CharacterData> = ids.map(|c| c.load().unwrap()).collect();
+    // `parts`: a few characters put together from parts.
+    if args.iter().any(|a| a == "parts") {
+        let mut picks: Vec<Vec<_>> = Slot::ALL.map(|s| s.choices().collect()).into();
+        picks.iter_mut().for_each(|p| p.reverse());
+        for i in 0..9 {
+            let mut recipe = Recipe::default();
+            for (slot, picks) in Slot::ALL.into_iter().zip(&picks) {
+                recipe.pick_mut(slot).part = picks[i % picks.len()].id.into();
+            }
+            chosen.push(recipe.build().unwrap());
+        }
+    }
     for file in args.iter().skip(1).filter(|a| a.contains('.')) {
         let start = std::time::Instant::now();
         match import(&std::fs::read(file).unwrap(), &Placement::default()) {

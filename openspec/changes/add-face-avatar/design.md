@@ -110,8 +110,14 @@ surfaces (helmets, robots, masks) for now: convincing skin, hair and creatures n
 licensed models.
 
 ### Create your own
-A saved character is a small JSON recipe (part ids, colors, sizes) in Clutch's data folder. Parts are
-built-in models with fixed attachment points, so every combination fits and keeps a closed head.
+A saved character is a small JSON recipe (part ids and colors) in the folder `characters` of Clutch's data
+folder. Imported models are copied there too. The 35 parts are built-in models around one shared head
+position, so every combination fits, and every head hides a face by itself (tested).
+- "My characters" is one window, opened from the camera's settings: a list, a page to create and a page to
+  import, with a preview that moves by itself and never opens a camera.
+- Ids of own characters are made by Clutch and checked before they become a file name.
+- A camera whose character was deleted, or is on another PC, shows the Knight instead. Its list says so.
+- A part from a newer version that this one doesn't have becomes the first part of that kind.
 
 ### Import
 - `.vrm` (0.x and 1.0) and `.glb`. Files are copied into Clutch's data folder and parsed off the video

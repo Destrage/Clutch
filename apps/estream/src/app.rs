@@ -34,6 +34,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+mod characters_ui;
 mod details_thumbnail;
 mod mask_ui;
 mod mcp_library;
@@ -330,6 +331,8 @@ pub struct App {
     pending_start: Option<PendingStart>,
     /// Turning an avatar off on air, waiting for the answer.
     pending_uncover: Option<crate::avatar::Pending>,
+    /// The "My characters" window while it is open.
+    characters: Option<characters_ui::Characters>,
     /// Sources known to show an avatar's camera without one (each is announced once).
     bare_twins: Vec<(String, String)>,
     /// The Alerts inspector's "Open Settings → Stream" was pressed.
@@ -871,6 +874,8 @@ enum PickerTarget {
     /// Canvas settings: the solid background, or one color of its gradient.
     CanvasBg,
     CanvasStop(i32),
+    /// A part's color in "My characters".
+    Character(String),
     /// The selected item's fill: its solid color, or one color of its gradient.
     Fill(ItemId),
     FillStop(ItemId, i32),
@@ -1568,6 +1573,7 @@ impl App {
             details_key_wait: None,
             pending_start: None,
             pending_uncover: None,
+            characters: None,
             bare_twins: Vec::new(),
             open_accounts: false,
             yt_watch: None,
@@ -4885,6 +4891,7 @@ impl App {
         self.tick_clips();
         self.tick_clips_view();
         self.tick_overlays();
+        self.tick_characters();
         crate::export_pace::set_live(self.stream.is_some() || self.recording.is_some());
         self.tick_montages();
         self.tick_shorts();
@@ -16129,6 +16136,9 @@ impl App {
                 .ok()
                 .map(|u| PickerTarget::Variable(estream_core::VariableId(u)));
         }
+        if let Some(slot) = target.strip_prefix("avatar:") {
+            return Some(PickerTarget::Character(slot.into()));
+        }
         if let Some(which) = target.strip_prefix("mask:") {
             return Some(PickerTarget::Mask(self.selection?, which.into()));
         }
@@ -16170,12 +16180,16 @@ impl App {
                 | PickerTarget::CanvasStop(_)
                 | PickerTarget::Variable(_)
                 | PickerTarget::ShortOverlay(_)
+                | PickerTarget::Character(_)
         ) && let Some(engine) = &self.engine
         {
             engine.hold_history();
         }
         let g = w.global::<ColorPicking>();
-        g.set_alpha(target != PickerTarget::CanvasBg);
+        g.set_alpha(!matches!(
+            target,
+            PickerTarget::CanvasBg | PickerTarget::Character(_)
+        ));
         g.set_color(color);
         g.set_x(x);
         g.set_y(y);
@@ -16228,6 +16242,7 @@ impl App {
             PickerTarget::FillStop(_, i) => self.fill_gradient_color(i, color),
             PickerTarget::Mask(_, which) => self.mask_color(&which, color),
             PickerTarget::Variable(id) => self.var_color(id, color),
+            PickerTarget::Character(slot) => self.characters_color(&slot, color),
             PickerTarget::ShortOverlay(key) => {
                 self.short_text(&format!("overlay-text:{key}"), &hex(from_color(color)));
             }
@@ -16430,6 +16445,10 @@ impl App {
     pub fn prop_browse(&mut self, key: &str) {
         let filters = match self.prop(key).map(|p| p.kind) {
             Some(PropKind::Path { filters }) => filters,
+            Some(PropKind::Button { .. }) if key == estream_capture::AVATAR_LIBRARY_BUTTON => {
+                self.characters_open();
+                return;
+            }
             Some(PropKind::Button { .. }) => {
                 let presses = self
                     .current_setting(key)
@@ -19336,6 +19355,12 @@ pub fn install(app: &Shared, w: &AppWindow) -> Vec<slint::Timer> {
     on!(on_golive_signin, |a| a.golive_signin());
     on!(on_prelive_answer, |a, go| a.prelive_answer(go));
     on!(on_uncover_answer, |a, show| a.uncover_answer(show));
+    on!(on_characters_act, |a, what, id, index| a
+        .characters_act(&what, &id, index));
+    on!(on_characters_name, |a, name| a.characters_name(&name));
+    on!(on_characters_number, |a, key, value| a
+        .characters_number(&key, value));
+    on!(on_characters_dismiss, |a| a.characters_close());
     on!(on_prelive_optimize_clicked, |a| a.prelive_optimize());
     on!(on_golive_more, |a| a.golive_more());
     on!(on_go_live_clicked, |a| a.go_live_clicked());
