@@ -1,0 +1,23 @@
+[package]
+name = "estream-avatar"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Clutch avatars: 3D characters that copy a tracked face"
+
+[dependencies]
+estream-face.workspace = true
+estream-gpu.workspace = true
+glam.workspace = true
+gltf.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+wgpu.workspace = true
+
+[dev-dependencies]
+estream-core.workspace = true
+image.workspace = true
+
+[lints]
+workspace = true

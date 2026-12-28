@@ -18,11 +18,11 @@
       or link it as in `estream-face/build.rs` and install the runtime DLLs next to `clutch.exe`
 
 ## 3. Characters
-- [ ] 3.1 Depth-tested 3D renderer in `estream-gpu`, with golden-image tests
+- [x] 3.1 Depth-tested 3D renderer in `estream-gpu`, with golden-image tests
 - [ ] 3.2 Cartoon characters with blink and mouth shapes (10); user approves the look
 - [ ] 3.4 Realistic characters (4, then more genres), reacting to talking and blinking; user approves
-- [ ] 3.5 Physically based shading with built-in reflections, checked against the Blender drafts
-- [ ] 3.3 Main color and size
+- [x] 3.5 Physically based shading with built-in reflections, checked against the Blender drafts
+- [x] 3.3 Main color and size (never smaller than the face; tested with a real face at 30 turns)
 
 ## 4. Camera source
 - [ ] 4.1 Shared cover stage used by the Windows and Linux cameras
