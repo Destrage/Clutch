@@ -47,7 +47,7 @@ component PickTile inherits Rectangle {
     border-color: Theme.accent;
     accessible-role: checkbox;
     accessible-checked: entry.picked;
-    accessible-label: entry.title;
+    accessible-label: entry.used ? entry.title + ", in montage" : entry.title;
     accessible-action-default => { root.toggled(false); }
     ta := TouchArea {
         property <bool> shift;
@@ -75,9 +75,16 @@ component PickTile inherits Rectangle {
             }
         }
         VerticalLayout {
+            horizontal-stretch: 1;
             alignment: center;
             Text { text: entry.title; color: Theme.text; font-size: Theme.font-s; font-weight: 600; overflow: elide; }
             Text { text: entry.detail; color: Theme.text-faint; font-size: Theme.font-xs; overflow: elide; }
+        }
+        if entry.used: VerticalLayout {
+            horizontal-stretch: 0;
+            alignment: center;
+            padding-right: 8px;
+            Text { text: "In montage"; color: Theme.text-muted; font-size: Theme.font-xs; }
         }
     }
 }
@@ -276,7 +283,7 @@ component WizardPage inherits VerticalLayout {
     HorizontalLayout {
         spacing: 8px;
         Text {
-            text: root.form.step == 0 ? "1. Pick what goes in" : "2. Music and style";
+            text: root.form.adding ? "Pick what to add" : root.form.step == 0 ? "1. Pick what goes in" : "2. Music and style";
             color: Theme.text;
             font-size: Theme.font-l;
             font-weight: 600;
@@ -407,10 +414,23 @@ component WizardPage inherits VerticalLayout {
 
     HorizontalLayout {
         spacing: 8px;
-        Button { text: root.form.step == 0 ? "Cancel" : "Back"; kind: "ghost"; clicked => { root.action(root.form.step == 0 ? "home" : "step", 0, 0); } }
+        Button { text: root.form.step == 0 && !root.form.adding ? "Cancel" : "Back"; kind: "ghost"; clicked => { root.action(root.form.step == 0 ? "home" : "step", 0, 0); } }
         if root.form.busy != "": Text { text: root.form.busy; color: Theme.text-muted; font-size: Theme.font-s; vertical-alignment: center; }
         Rectangle { horizontal-stretch: 1; }
-        if root.form.step == 0: Button { text: "Next"; kind: "primary"; enabled: root.form.picked-count > 0; clicked => { root.action("step", 1, 0); } }
+        if root.form.adding && root.form.add-after != "": Select {
+            width: 260px;
+            label: "Where they go";
+            options: ["After “" + root.form.add-after + "”", "At the end"];
+            current-index: root.form.add-at-end ? 1 : 0;
+            selected(i) => { root.action("add-where", i, 0); }
+        }
+        if root.form.adding: Button {
+            text: root.form.picked-count == 0 ? "Add" : root.form.picked-count == 1 ? "Add 1 clip" : "Add " + root.form.picked-count + " clips";
+            kind: "primary";
+            enabled: root.form.picked-count > 0 && root.form.busy == "";
+            clicked => { root.action("add", 0, 0); }
+        }
+        if root.form.step == 0 && !root.form.adding: Button { text: "Next"; kind: "primary"; enabled: root.form.picked-count > 0; clicked => { root.action("step", 1, 0); } }
         if root.form.step == 1: Button { text: "Create montage"; kind: "primary"; has-icon: true; icon: Icons.sparkles; enabled: root.form.busy == ""; clicked => { root.action("create", 0, 0); } }
     }
 }
@@ -426,6 +446,13 @@ component Timeline inherits Rectangle {
     property <length> drag-dx: 0px;
     property <int> trimming: -1;
     property <bool> trim-out: false;
+
+    // Opened away from the start (clips were just added there): show the playhead.
+    init => {
+        if (root.form.playhead-x > root.width - 60px) {
+            scroller.content-x = max(root.width - scroller.content-width, root.width / 3 - root.form.playhead-x);
+        }
+    }
 
     height: ruler + video-h + title-h + music-h + 16px;
     background: Theme.surface-2;
@@ -800,6 +827,7 @@ component EditorPage inherits VerticalLayout {
                 IconButton { icon: Icons.skip-back; tooltip: "To the start (Home)"; clicked => { root.action("seek", 0, 0); } }
                 IconButton { icon: root.form.playing ? Icons.pause : Icons.play; tooltip: root.form.playing ? "Pause (Space)" : "Play (Space)"; size: 36px; icon-size: 20px; clicked => { root.action("play", 0, 0); } }
                 Text { text: root.form.time-text; color: Theme.text-muted; font-size: Theme.font-s; vertical-alignment: center; width: 110px; horizontal-alignment: center; }
+                Button { text: "Add clips…"; kind: "ghost"; has-icon: true; icon: Icons.plus; tooltip: "Add clips or highlights to this montage (A)"; clicked => { root.action("add-clips", 0, 0); } }
                 IconButton { icon: Icons.undo; tooltip: "Undo (Ctrl+Z)"; enabled: root.form.can-undo; clicked => { root.action("undo", 0, 0); } }
                 IconButton { icon: Icons.redo; tooltip: "Redo (Ctrl+Y)"; enabled: root.form.can-redo; clicked => { root.action("redo", 0, 0); } }
                 IconButton { icon: Icons.zoom-out; tooltip: "Zoom out (-)"; clicked => { root.action("zoom", 0, -1); } }
@@ -824,7 +852,7 @@ component EditorPage inherits VerticalLayout {
     }
     HorizontalLayout {
         spacing: 8px;
-        Text { text: "Space play · J K L shuttle · S split · Del delete · ← → step a frame · Ctrl+Z undo"; color: Theme.text-faint; font-size: Theme.font-xs; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+        Text { text: "Space play · J K L shuttle · S split · A add clips · Del delete · ← → step a frame · Ctrl+Z undo"; color: Theme.text-faint; font-size: Theme.font-xs; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
         if root.form.export-progress >= 0: Text { text: "Exporting… " + round(root.form.export-progress * 100) + "%"; color: Theme.text-muted; font-size: Theme.font-s; vertical-alignment: center; }
         if root.form.export-progress >= 0: Button { text: "Cancel"; kind: "ghost"; clicked => { root.action("export-cancel", 0, 0); } }
         if root.form.export-progress < 0: Select { width: 290px; label: "Export preset"; options: ["Same as the montage (" + root.form.format-label + ")", "YouTube (1080p60)", "Shorts / TikTok (1080×1920)"]; current-index: root.form.export-preset; selected(i) => { root.action("export-preset", i, 0); } }
@@ -851,6 +879,9 @@ export component MontageDialog inherits Modal {
         return false;
     }
     property <int> finds;
+    // Back in the editor from another page: its keys work at once.
+    property <string> page: root.form.page;
+    changed page => { if (root.page == "editor") { keys.focus(); } }
 
     card-width: 1240px;
     card-top: 20px;
@@ -861,7 +892,7 @@ export component MontageDialog inherits Modal {
         init => { self.focus(); }
         key-pressed(e) => {
             if (e.text == Key.Escape) {
-                root.dismiss();
+                if (root.form.adding) { root.action("home", 0, 0); } else { root.dismiss(); }
                 return EventResult.accept;
             }
             if (root.form.page == "editor") {
@@ -877,7 +908,7 @@ export component MontageDialog inherits Modal {
         spacing: 10px;
         if root.form.page == "editor": IconButton { icon: Icons.chevron-up; tooltip: "All montages"; clicked => { root.action("home", 0, 0); } }
         Text {
-            text: root.form.page == "editor" ? root.form.name : root.form.page == "wizard" ? "New montage" : "Montages";
+            text: root.form.page == "editor" ? root.form.name : root.form.adding ? "Add clips to " + root.form.name : root.form.page == "wizard" ? "New montage" : "Montages";
             color: Theme.text;
             font-family: Theme.font-display;
             font-size: root.as-page ? 28px : Theme.font-xl;
@@ -891,7 +922,7 @@ export component MontageDialog inherits Modal {
     VerticalLayout {
         padding: 18px;
         padding-top: 8px;
-        height: root.as-page ? max(600px, root.height - 70px) : 720px;
+        height: root.as-page ? max(500px, root.height - 70px) : 720px;
         if root.form.page == "home": HomePage {
             form: root.form;
             action(f, i, v) => { root.action(f, i, v); }
