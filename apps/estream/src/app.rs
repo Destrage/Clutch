@@ -400,7 +400,7 @@ pub struct App {
     speed_test: Option<crate::encoder_probe::Measurement>,
     speed_for: Option<SpeedFor>,
     perf_revert: Option<crate::performance::Covered>,
-    /// Low-end PC's optional changes the user ticked, by position in the list.
+    /// Basic's optional changes the user ticked, by position in the list.
     perf_ticked: Vec<bool>,
     /// The graphics card setting Clutch started with (a change applies after a restart).
     gpu_card_started: Option<crate::settings::GraphicsCard>,
@@ -1008,6 +1008,32 @@ fn scale_items(snapshot: &Project, canvas: CanvasId, ratio: Vec2) -> Vec<Command
             })
         })
         .collect()
+}
+
+/// Removes template pages that no scene shows. Deleting a template's scenes used to leave them
+/// behind (up to 0.27), running unseen.
+fn drop_leftover_pages(project: &mut Project) {
+    let leftover: Vec<SourceId> = project
+        .sources
+        .iter()
+        .filter(|s| s.kind == "browser" && !s.audio.global)
+        .filter(|s| {
+            let file = s.settings.get("file").and_then(serde_json::Value::as_str);
+            file.is_some_and(|f| {
+                f.trim()
+                    .starts_with(estream_core::template_files::TEMPLATE_PREFIX)
+            })
+        })
+        .filter(|s| project.items_using(s.id).is_empty())
+        .map(|s| s.id)
+        .collect();
+    if !leftover.is_empty() {
+        tracing::info!(
+            count = leftover.len(),
+            "removed template pages no scene shows"
+        );
+        project.sources.retain(|s| !leftover.contains(&s.id));
+    }
 }
 
 /// Deletes an item from a scene. Removing the last use of a source removes the source too
@@ -4480,7 +4506,8 @@ impl App {
         None
     }
 
-    fn start(&mut self, project: Project) {
+    fn start(&mut self, mut project: Project) {
+        drop_leftover_pages(&mut project);
         let project = self.with_shared_reactions(project);
         let project = self.with_shared_macros(project);
         let project = self.with_shared_variables(project);
@@ -4651,7 +4678,7 @@ impl App {
             Visibility::Focused => (Duration::ZERO, Duration::from_millis(33)),
             _ => (Duration::from_millis(33), Duration::from_millis(66)),
         };
-        // A lighter preview while live or recording (the Low-end PC profile); outputs keep
+        // A lighter preview while live or recording (the Basic profile); outputs keep
         // the canvas rate.
         let cap = self.settings.preview_live_fps;
         let picture_every = if cap > 0 && (self.stream.is_some() || self.recording.is_some()) {
@@ -6339,9 +6366,7 @@ impl App {
                 .scene(SceneId(uuid))
                 .map(|s| s.name.clone())
                 .unwrap_or_default();
-            if self.exec(Command::RemoveScene {
-                scene: SceneId(uuid),
-            }) {
+            if self.exec(Command::delete_scene(&snapshot, SceneId(uuid))) {
                 self.toast(format!("Deleted “{name}” — Ctrl+Z to undo"), false);
             }
         }
@@ -7470,7 +7495,7 @@ impl App {
         if self.studio {
             engine.set_preview_scene(cid, None);
         }
-        if self.exec(Command::RemoveCanvas { canvas: cid }) {
+        if self.exec(Command::delete_canvas(&snapshot, cid)) {
             if self.current_canvas == Some(cid) {
                 self.current_canvas = None;
                 self.selection = None;
@@ -11739,7 +11764,7 @@ impl App {
         }
         format!(
             "Your upload is tight: {}. Streaming at 720p or half the frame rate would look \
-             sharper (the destination's Size and frame rate, or the Low-end PC profile).",
+             sharper (the destination's Size and frame rate, or the Basic profile).",
             short.join("; ")
         )
     }
@@ -12001,11 +12026,11 @@ impl App {
         }
     }
 
-    /// Heavier features in this setup that the pending Low-end PC profile offers to
+    /// Heavier features in this setup that the pending Basic profile offers to
     /// lighten (empty for the other profiles).
     fn perf_suggestions(&self) -> Vec<crate::performance::Suggestion> {
         match (&self.engine, self.perf_pending) {
-            (Some(engine), Some(crate::performance::Profile::LowEnd)) => {
+            (Some(engine), Some(crate::performance::Profile::Basic)) => {
                 crate::performance::suggestions(&engine.snapshot().sources)
             }
             _ => Vec::new(),
@@ -12023,14 +12048,14 @@ impl App {
                 .zip(ticked.iter().chain(std::iter::repeat(&false)))
                 .filter(|(_, on)| **on)
                 .flat_map(|(s, _)| {
-                    tracing::info!(change = %s.text(), "low-end suggestion applied");
+                    tracing::info!(change = %s.text(), "Basic suggestion applied");
                     s.commands(&snapshot.sources)
                 })
                 .collect();
         if !commands.is_empty()
             && let Err(e) = engine.execute(estream_engine::Command::Batch { commands })
         {
-            tracing::warn!(error = %e, "couldn't apply the low-end suggestions");
+            tracing::warn!(error = %e, "couldn't apply the Basic suggestions");
         }
     }
 
@@ -12384,7 +12409,7 @@ impl App {
                 }
             }
             "perf-apply" => {
-                if self.perf_pending == Some(Profile::LowEnd) {
+                if self.perf_pending == Some(Profile::Basic) {
                     self.apply_perf_suggestions();
                 }
                 if let Some(p) = self.perf_pending.take() {
@@ -19268,6 +19293,22 @@ fn template_card(t: &crate::templates::Template) -> TemplateCard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn leftover_template_pages_go_when_a_setup_opens() {
+        let mut p = Project::new_default(1920, 1080, estream_core::Rational::fps(60));
+        let page =
+            |file: &str| SourceDef::new(file, "browser", serde_json::json!({ "file": file }));
+        let shown = page("template:frost/live/index.html");
+        let leftover = page("template:frost/brb/index.html");
+        let own = page("D:/pages/brb.html");
+        p.scenes[0].items.push(SceneItem::source(shown.id));
+        let keep = [shown.id, own.id];
+        p.sources = vec![shown, leftover, own];
+        drop_leftover_pages(&mut p);
+        let left: Vec<SourceId> = p.sources.iter().map(|s| s.id).collect();
+        assert_eq!(left, keep, "only the unseen template page goes");
+    }
 
     #[test]
     fn go_live_check_lists_what_viewers_would_miss() {

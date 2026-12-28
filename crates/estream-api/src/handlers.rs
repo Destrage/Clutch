@@ -856,7 +856,7 @@ pub fn handle(
             let engine = engine(studio)?;
             let p = engine.snapshot();
             let s = scene(&p, &a)?;
-            exec(engine, Command::RemoveScene { scene: s.id })
+            exec(engine, Command::delete_scene(&p, s.id))
         }
         "SetSceneName" => {
             let engine = engine(studio)?;

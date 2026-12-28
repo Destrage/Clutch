@@ -464,7 +464,7 @@ pub struct Settings {
     /// `false` in settings.json to force CPU frames when troubleshooting.
     pub gpu_encode: bool,
     /// The preview's frame rate while live or recording (0 = the canvas rate). Outputs are
-    /// unaffected. Set by the Low-end PC profile.
+    /// unaffected. Set by the Basic profile.
     pub preview_live_fps: u32,
     /// The graphics card Clutch composites on (`None` = Automatic). Applies after a restart.
     pub graphics_card: Option<GraphicsCard>,

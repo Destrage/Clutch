@@ -398,10 +398,30 @@ wrap_client! {
     }
 }
 
+wrap_browser_process_handler! {
+    struct HelperProcessHandler;
+
+    impl BrowserProcessHandler {
+        // Another helper started on the same cache folder (a second copy of Clutch): without
+        // this, the engine opens a browser window of its own on the user's desktop.
+        fn on_already_running_app_relaunch(
+            &self,
+            _command_line: Option<&mut CommandLine>,
+            _current_directory: Option<&CefString>,
+        ) -> ::std::os::raw::c_int {
+            1
+        }
+    }
+}
+
 wrap_app! {
     struct HelperApp;
 
     impl App {
+        fn browser_process_handler(&self) -> Option<BrowserProcessHandler> {
+            Some(HelperProcessHandler::new())
+        }
+
         fn on_before_command_line_processing(
             &self,
             _process_type: Option<&CefString>,
@@ -412,9 +432,11 @@ wrap_app! {
             let name: CefString = "autoplay-policy".into();
             let value: CefString = "no-user-gesture-required".into();
             cmd.append_switch_with_value(Some(&name), Some(&value));
-            // Don't fight Clutch for the system's media keys.
+            // Don't fight Clutch for the system's media keys. No looking for TVs to cast to
+            // either (MediaRouter): it reads the Wi-Fi network's name, for which Windows 11
+            // asks the user to share their location.
             let name: CefString = "disable-features".into();
-            let value: CefString = "HardwareMediaKeyHandling,MediaSessionService".into();
+            let value: CefString = "HardwareMediaKeyHandling,MediaSessionService,MediaRouter".into();
             cmd.append_switch_with_value(Some(&name), Some(&value));
             // Pages render offscreen only: on Linux don't connect to the display at all, so
             // the helper also runs without one (and never talks to X11 or Wayland).
@@ -595,7 +617,15 @@ fn main() {
     let local = std::env::var_os("LOCALAPPDATA")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
-    let cache = local.join("Clutch").join("browser-cache");
+    // The engine allows one helper per cache folder: a Clutch with a home of its own and
+    // development builds keep theirs apart from the installed Clutch's.
+    let cache = match std::env::var_os("CLUTCH_HOME") {
+        Some(home) => std::path::absolute(&home)
+            .unwrap_or_else(|_| home.into())
+            .join("browser-cache"),
+        None if cfg!(debug_assertions) => local.join("Clutch").join("browser-cache-dev"),
+        None => local.join("Clutch").join("browser-cache"),
+    };
     // Clutch was called eStream up to 0.2: keep its cache (page logins) on the first start.
     let legacy = local.join("eStream").join("browser-cache");
     if !cache.exists() && legacy.is_dir() {
