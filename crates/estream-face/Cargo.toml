@@ -1,0 +1,29 @@
+[package]
+name = "estream-face"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Clutch face tracking for camera avatars: MediaPipe face models on ONNX Runtime, on the CPU"
+
+[dependencies]
+estream-core.workspace = true
+glam.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+# Pinned exactly: a release candidate, whose API changes between versions.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "api-24"] }
+
+# Microsoft's own onnxruntime.dll, loaded on first use (see build.rs): it needs the Visual C++ runtime,
+# which a release has nowhere else. A PC where it can't load only misses avatars.
+[target.'cfg(windows)'.dependencies]
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["load-dynamic"] }
+
+[target.'cfg(not(windows))'.dependencies]
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["download-binaries", "tls-rustls"] }
+
+[dev-dependencies]
+image.workspace = true
+
+[lints]
+workspace = true

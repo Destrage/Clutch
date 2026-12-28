@@ -103,6 +103,18 @@ impl History {
         }
     }
 
+    /// What `project` would be after the next undo (or `redo`), without doing it.
+    pub fn peek(&self, project: &Project, redo: bool) -> Option<Project> {
+        let command = if redo {
+            self.redo.last()?.clone()
+        } else {
+            self.undo.last()?.undo.clone()
+        };
+        let mut next = project.clone();
+        command.apply(&mut next).ok()?;
+        Some(next)
+    }
+
     pub fn redo(&mut self, project: &mut Project) -> Result<Option<Applied>, CommandError> {
         let Some(command) = self.redo.pop() else {
             return Ok(None);
@@ -198,6 +210,31 @@ mod tests {
             .transform
             .position
             .x
+    }
+
+    #[test]
+    fn peeking_shows_the_next_undo_and_redo_without_doing_them() {
+        let mut project = Project::new_default(320, 180, Rational::fps(30));
+        let source = SourceDef::new("Cam", "camera", serde_json::json!({}));
+        let id = source.id;
+        project.sources.push(source);
+        let plain = project.clone();
+        let mut history = History::default();
+        assert!(history.peek(&project, false).is_none());
+        let settings = serde_json::json!({ "avatar": "mask" });
+        let command = Command::SetSourceSettings {
+            source: id,
+            settings,
+        };
+        let applied = command.apply(&mut project).unwrap();
+        history.record(None, applied.inverse, Instant::now());
+        let masked = project.clone();
+        assert_eq!(history.peek(&project, false), Some(plain.clone()));
+        assert!(history.peek(&project, true).is_none());
+        assert_eq!(project, masked);
+        history.undo(&mut project).unwrap();
+        assert_eq!(project, plain);
+        assert_eq!(history.peek(&project, true), Some(masked));
     }
 
     #[test]

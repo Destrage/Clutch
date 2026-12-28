@@ -1,0 +1,12 @@
+[package]
+name = "face-spike"
+version = "0.0.0"
+edition = "2021"
+[workspace]
+[dependencies]
+anyhow = "1"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
+tract-core = "=0.23.9"
+tract-hir = "=0.23.9"
+tract-linalg = { version = "=0.23.9", features = ["multithread-mm"] }
+tract-onnx = "=0.23.9"

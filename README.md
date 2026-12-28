@@ -9,6 +9,7 @@ Stream, record and clip your best moments, then cut them into beat-synced montag
 - streaming to several platforms at once;
 - studio mode with transitions, including stingers and custom shaders;
 - video filters;
+- avatars: a 3D character that follows your face, on it like a mask or instead of the camera picture. Pick a built-in one, put your own together, or import a VRM or GLB model. The camera picture is processed on your PC;
 - multiple canvases (for example horizontal and vertical at the same time);
 - a virtual camera for Zoom, Teams, Discord, Meet and other apps (Windows 10/11, or Linux with v4l2loopback);
 - automation: macros started by global hotkeys, a window coming to the front, timers, scenes or outputs;
@@ -28,7 +29,7 @@ These are for building on Windows; for Linux see [Build from source on Linux](#b
 
 | Tool | Why | Install |
 |---|---|---|
-| Rust (stable, 1.90+) | the compiler; `rust-toolchain.toml` selects it | <https://rustup.rs> |
+| Rust (stable, 1.92+) | the compiler; `rust-toolchain.toml` selects it | <https://rustup.rs> |
 | Visual Studio 2022 Build Tools, "Desktop development with C++" | MSVC linker and Windows SDK | `winget install Microsoft.VisualStudio.2022.BuildTools` |
 | LLVM / Clang | bindgen (FFmpeg and CEF bindings) | `winget install LLVM.LLVM` |
 | CMake and Ninja | build CEF's C++ wrapper | `winget install Kitware.CMake Ninja-build.Ninja` |

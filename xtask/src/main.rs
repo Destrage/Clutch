@@ -141,11 +141,13 @@ fn package_msi() -> Result<()> {
             &stage.join("locales").join(entry.file_name()),
         )?;
     }
+    copy_vc_runtime(&stage)?;
     for required in [
         "clutch.exe",
         "clutch-browser.exe",
         "estream_vcam.dll",
         "libcef.dll",
+        "onnxruntime.dll",
     ] {
         if !stage.join(required).exists() {
             return Err(format!("{required} is missing from {}", release.display()));
@@ -169,6 +171,7 @@ fn package_msi() -> Result<()> {
             &notices.join(format!("DeepFilterNet-{license}.txt")),
         )?;
     }
+    face_tracking_notices(&root, &notices)?;
     copy(
         &release.join("CREDITS.html"),
         &notices.join("Chromium-CEF-credits.html"),
@@ -216,6 +219,53 @@ fn package_msi() -> Result<()> {
         .arg(&obj))?;
     let size = std::fs::metadata(&msi).map(|m| m.len()).unwrap_or(0);
     println!("\nbuilt {} ({:.0} MB)", msi.display(), size as f64 / 1e6);
+    Ok(())
+}
+
+/// What `onnxruntime.dll` (avatars) needs and Windows doesn't come with. Next to the program they
+/// are found first; everything of ours has its C runtime linked in.
+const VC_RUNTIME: [&str; 4] = [
+    "msvcp140.dll",
+    "msvcp140_1.dll",
+    "vcruntime140.dll",
+    "vcruntime140_1.dll",
+];
+
+/// Copies them from the redistributable files of the installed Visual Studio (or Build Tools).
+fn copy_vc_runtime(stage: &Path) -> Result<()> {
+    let programs = std::env::var_os("ProgramFiles(x86)").ok_or("no Program Files (x86)")?;
+    let vswhere = PathBuf::from(programs).join("Microsoft Visual Studio/Installer/vswhere.exe");
+    let out = Command::new(&vswhere)
+        .args(["-latest", "-products", "*", "-find"])
+        .arg(r"VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT\msvcp140.dll")
+        .output()
+        .map_err(|e| format!("{}: {e}", vswhere.display()))?;
+    let found = String::from_utf8_lossy(&out.stdout);
+    let dir = found
+        .lines()
+        .last()
+        .and_then(|l| Path::new(l.trim()).parent())
+        .ok_or("Visual Studio's C++ redistributable files aren't installed")?;
+    for name in VC_RUNTIME {
+        copy(&dir.join(name), &stage.join(name))?;
+    }
+    Ok(())
+}
+
+/// License texts of the avatars' face tracking: ONNX Runtime and Google's face models.
+fn face_tracking_notices(root: &Path, to: &Path) -> Result<()> {
+    let from = root.join("crates/estream-face");
+    for (file, name) in [
+        ("licenses/onnxruntime-LICENSE.txt", "ONNX-Runtime-MIT.txt"),
+        (
+            "licenses/onnxruntime-ThirdPartyNotices.txt",
+            "ONNX-Runtime-third-party.txt",
+        ),
+        ("models/NOTICE.md", "MediaPipe-face-models.md"),
+        ("models/LICENSE-APACHE", "MediaPipe-face-models-APACHE.txt"),
+    ] {
+        copy(&from.join(file), &to.join(name))?;
+    }
     Ok(())
 }
 
@@ -455,6 +505,7 @@ fn license_rtf() -> String {
         r"\b Third-party components\b0",
         "FFmpeg (libavcodec, libavformat and related libraries) is licensed under the GNU Lesser General Public License, version 2.1 or later, and is included as unmodified shared libraries. Its license text is in the licenses folder of the installation.",
         "Chromium Embedded Framework (CEF) and Chromium are licensed under BSD-style licenses; their credits are in the licenses folder of the installation.",
+        "Avatars use ONNX Runtime (MIT License) and face models from Google's MediaPipe (Apache License, Version 2.0); their license texts are in the licenses folder of the installation.",
     ];
     let body: String = paragraphs
         .iter()

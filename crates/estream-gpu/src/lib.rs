@@ -10,6 +10,7 @@ pub mod convert;
 pub mod filter;
 pub mod gradient;
 pub mod hdr;
+pub mod model;
 pub mod pool;
 pub mod readback;
 pub mod transition;
@@ -20,7 +21,7 @@ pub use adapters::{AdapterPick, AutoReason, GpuInfo};
 pub use bridge::PreviewBridge;
 pub use compositor::{
     CANVAS_FORMAT, CanvasRenderer, Compositor, DrawItem, Morph, MorphBorder, MorphEnd,
-    upload_texture,
+    SourceBindings, upload_texture,
 };
 pub use context::{DeviceKey, GpuContext, GpuError, GpuOptions, Selection};
 pub use convert::{
@@ -34,6 +35,10 @@ pub use filter::{
 pub use glam;
 pub use gradient::{GradientRenderer, MAX_GRADIENT_SIDE, PAINT_FORMAT, PaintTexture, paint_size};
 pub use hdr::{HDR_MAPPED_FORMAT, HdrParams, HdrToSdr};
+pub use model::{
+    Alpha, MODEL_OUTPUT_FORMAT, Material, MeshData, Model, ModelPicture, ModelRenderer, ModelScene,
+    ModelVertex, ModelView, PartState, Toon,
+};
 pub use pool::TexturePool;
 pub use transition::{
     BuiltinKind, EXAMPLE_CUSTOM_TRANSITION, TransitionParams, TransitionRenderer, TransitionShader,

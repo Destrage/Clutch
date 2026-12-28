@@ -4,6 +4,9 @@
 //! `platform::*` behind `cfg`; image and text sources are cross-platform.
 
 pub mod camera;
+#[cfg(any(windows, target_os = "linux"))]
+mod cover;
+pub use cover::LIBRARY_BUTTON as AVATAR_LIBRARY_BUTTON;
 pub mod devices;
 #[cfg(target_os = "linux")]
 pub mod linux;

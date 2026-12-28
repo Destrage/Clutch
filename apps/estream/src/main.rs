@@ -5,6 +5,7 @@
 mod account;
 mod actions;
 mod app;
+mod avatar;
 mod backups;
 mod channel;
 mod chat;
@@ -195,6 +196,7 @@ fn main() -> anyhow::Result<()> {
     let legacy = Paths::legacy_root();
     let adopted = legacy.as_deref().map(|l| paths.adopt(l));
     std::fs::create_dir_all(paths.scenes())?;
+    estream_avatar::set_folder(paths.root.join("characters"));
     let _log = estream_engine::diagnostics::init_logging(&paths.logs())?;
     let Some(_lock) = acquire_instance_lock(&paths)? else {
         tracing::error!("Clutch is already running");

@@ -1,3 +1,8 @@
 * text=auto eol=lf
 *.png binary
 
+*.onnx binary
+*.jpg binary
+*.glb binary
+crates/estream-face/licenses/* -text
+*.tflite binary

@@ -2,10 +2,11 @@
 //!
 //! A worker thread reads memory-mapped buffers. YUYV and NV12 are repacked to tight NV12 for
 //! the GPU's YUV → RGB conversion (with the stream's matrix and range); MJPEG is decoded to
-//! RGBA on the worker.
+//! RGBA on the worker, or to NV12 when an avatar needs to find the face in it.
 
 use super::frames::{Frame, FrameSlot, Layout};
 use crate::camera::{CameraFormat, best_format};
+use crate::cover::{Cover, CoverSettings, Picture};
 use crate::media::upload::CpuTexture;
 use estream_core::{Size, Timestamp};
 use estream_engine::source::parse;
@@ -184,6 +185,41 @@ pub fn nv12_tight(src: &[u8], width: u32, height: u32, stride: usize, out: &mut 
     true
 }
 
+/// How [`rgb_to_nv12`] writes colors (JPEG's own way).
+const RGB_AS_NV12: Layout = Layout::Nv12 {
+    matrix: YuvMatrix::Bt601,
+    full_range: true,
+};
+
+/// Converts tight RGB to tight NV12, averaging chroma over 2 × 2 pixels. Odd widths and heights
+/// drop their last column or row.
+fn rgb_to_nv12(src: &[u8], width: u32, height: u32, out: &mut Vec<u8>) {
+    let (w, h) = ((width & !1) as usize, (height & !1) as usize);
+    out.resize(w * h * 3 / 2, 0);
+    let (y, uv) = out.split_at_mut(w * h);
+    let pairs = src.chunks_exact(width as usize * 3 * 2);
+    let targets = y.chunks_exact_mut(w * 2).zip(uv.chunks_exact_mut(w));
+    for (rows, (y, uv)) in pairs.zip(targets) {
+        let (top, bottom) = rows.split_at(width as usize * 3);
+        let (y_top, y_bottom) = y.split_at_mut(w);
+        for x in (0..w).step_by(2) {
+            let mut sum = [0i32; 3];
+            for (row, y) in [(top, &mut *y_top), (bottom, &mut *y_bottom)] {
+                for x in [x, x + 1] {
+                    let [r, g, b] = [0, 1, 2].map(|c| i32::from(row[x * 3 + c]));
+                    y[x] = ((19595 * r + 38470 * g + 7471 * b + 32768) >> 16) as u8;
+                    sum = [sum[0] + r, sum[1] + g, sum[2] + b];
+                }
+            }
+            // The sums are of four pixels: two more bits to shift out.
+            let [r, g, b] = sum;
+            let chroma = |v: i32| ((v + (128 << 18) + (1 << 17)) >> 18).clamp(0, 255) as u8;
+            uv[x] = chroma(-11059 * r - 21709 * g + 32768 * b);
+            uv[x + 1] = chroma(32768 * r - 27439 * g - 5329 * b);
+        }
+    }
+}
+
 /// The YUV matrix and range a V4L2 format declares (V4L2's defaults when it doesn't say).
 fn yuv_params(format: &v4l::Format) -> (YuvMatrix, bool) {
     let matrix = match format.colorspace {
@@ -205,6 +241,8 @@ fn yuv_params(format: &v4l::Format) -> (YuvMatrix, bool) {
 
 struct Worker {
     frames: Arc<FrameSlot>,
+    /// Decode JPEG pictures to NV12, which face tracking reads.
+    nv12: Arc<AtomicBool>,
     status: Arc<Mutex<Option<SourceStatus>>>,
     stop: Arc<AtomicBool>,
 }
@@ -220,18 +258,20 @@ impl Worker {
     fn spawn(device: String, format: String) -> Self {
         let worker = Self {
             frames: Arc::default(),
+            nv12: Arc::default(),
             status: Arc::new(Mutex::new(None)),
             stop: Arc::new(AtomicBool::new(false)),
         };
-        let (frames, status, stop) = (
+        let (frames, nv12, status, stop) = (
             worker.frames.clone(),
+            worker.nv12.clone(),
             worker.status.clone(),
             worker.stop.clone(),
         );
         let spawned = std::thread::Builder::new()
             .name("estream-camera".into())
             .spawn(move || {
-                let reason = match read(&device, &format, &frames, &stop) {
+                let reason = match read(&device, &format, &frames, &nv12, &stop) {
                     Ok(()) => return,
                     Err(e) => e,
                 };
@@ -255,7 +295,13 @@ impl Worker {
 const EBUSY: i32 = 16;
 const IN_USE: &str = "The camera is in use by another app";
 
-fn read(device: &str, key: &str, frames: &FrameSlot, stop: &AtomicBool) -> Result<(), String> {
+fn read(
+    device: &str,
+    key: &str,
+    frames: &FrameSlot,
+    as_nv12: &AtomicBool,
+    stop: &AtomicBool,
+) -> Result<(), String> {
     let dev = Device::with_path(device).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => "Camera disconnected".to_owned(),
         std::io::ErrorKind::PermissionDenied => {
@@ -316,6 +362,14 @@ fn read(device: &str, key: &str, frames: &FrameSlot, stop: &AtomicBool) -> Resul
                 super::mjpeg::with_huffman_tables(data, &mut jpeg),
                 image::ImageFormat::Jpeg,
             ) {
+                Ok(img) if as_nv12.load(Ordering::Acquire) => {
+                    let img = img.to_rgb8();
+                    (frame.width, frame.height) = (img.width() & !1, img.height() & !1);
+                    rgb_to_nv12(img.as_raw(), img.width(), img.height(), &mut frame.data);
+                    frame.layout = RGB_AS_NV12;
+                    frames.publish(&mut frame);
+                    continue;
+                }
                 Ok(img) => {
                     frame.data = img.to_rgba8().into_raw();
                     frame.width = img.width();
@@ -346,6 +400,8 @@ struct CameraSettings {
     device: String,
     /// Format key (see [`CameraFormat::key`]); empty = automatic.
     format: String,
+    #[serde(flatten)]
+    cover: CoverSettings,
 }
 
 /// The texture the latest frame went to.
@@ -361,6 +417,8 @@ pub struct CameraSource {
     converter: Arc<YuvConverter>,
     output: Output,
     frame: Frame,
+    /// With an avatar on. Camera pictures then only go in here, never into `output`.
+    cover: Option<Cover>,
     last: u64,
     status: SourceStatus,
     next_attempt: Instant,
@@ -374,25 +432,15 @@ impl CameraSource {
             converter: YuvConverter::new(ctx.gpu),
             output: Output::None,
             frame: Frame::default(),
+            cover: None,
             last: 0,
             status: SourceStatus::Unavailable("Starting camera…".into()),
             next_attempt: Instant::now(),
         }
     }
-}
 
-impl VideoSource for CameraSource {
-    fn update(&mut self, _: &SourceContext<'_>, settings: &Value) -> Result<(), SourceError> {
-        let new: CameraSettings = parse(settings)?;
-        if new != self.settings {
-            self.worker = None;
-            self.next_attempt = Instant::now();
-            self.settings = new;
-        }
-        Ok(())
-    }
-
-    fn tick(&mut self, ctx: &SourceContext<'_>, encoder: &mut wgpu::CommandEncoder, _: Timestamp) {
+    /// Takes the newest picture from the camera, if there is one.
+    fn read(&mut self, ctx: &SourceContext<'_>, encoder: &mut wgpu::CommandEncoder) {
         if self.settings.device.is_empty() {
             self.status = SourceStatus::Unavailable("Choose a camera".into());
             return;
@@ -404,6 +452,7 @@ impl VideoSource for CameraSource {
             ));
         }
         let Some(worker) = &self.worker else { return };
+        worker.nv12.store(self.cover.is_some(), Ordering::Release);
         if let Some(status) = worker.stopped() {
             self.worker = None;
             self.output = Output::None;
@@ -415,6 +464,24 @@ impl VideoSource for CameraSource {
             return;
         }
         let f = &self.frame;
+        if let Some(cover) = &mut self.cover {
+            // A picture decoded before the avatar was turned on can still be RGB: skip it.
+            if let Layout::Nv12 { matrix, full_range } = f.layout {
+                cover.submit(
+                    Picture {
+                        data: &f.data,
+                        width: f.width,
+                        height: f.height,
+                        stride: f.width,
+                        matrix,
+                        full_range,
+                    },
+                    Instant::now(),
+                );
+                self.status = SourceStatus::Active;
+            }
+            return;
+        }
         match f.layout {
             Layout::Nv12 { matrix, full_range } => {
                 let reuse = matches!(&self.output, Output::Nv12(n) if n.0.width == f.width && n.0.height == f.height);
@@ -443,8 +510,35 @@ impl VideoSource for CameraSource {
         }
         self.status = SourceStatus::Active;
     }
+}
+
+impl VideoSource for CameraSource {
+    fn update(&mut self, ctx: &SourceContext<'_>, settings: &Value) -> Result<(), SourceError> {
+        let new: CameraSettings = parse(settings)?;
+        if (&new.device, &new.format) != (&self.settings.device, &self.settings.format) {
+            self.worker = None;
+            self.next_attempt = Instant::now();
+        }
+        if new.cover.mode().is_some() {
+            // The uncovered picture goes at once, not when the covered one is ready.
+            self.output = Output::None;
+        }
+        Cover::apply(&mut self.cover, ctx, &self.settings.cover, &new.cover);
+        self.settings = new;
+        Ok(())
+    }
+
+    fn tick(&mut self, ctx: &SourceContext<'_>, encoder: &mut wgpu::CommandEncoder, _: Timestamp) {
+        self.read(ctx, encoder);
+        if let Some(cover) = &mut self.cover {
+            cover.tick(ctx, encoder, Instant::now());
+        }
+    }
 
     fn frame(&self) -> Option<SourceFrame<'_>> {
+        if let Some(cover) = &self.cover {
+            return cover.frame();
+        }
         match &self.output {
             Output::None => None,
             Output::Nv12(n) => Some(SourceFrame {
@@ -456,6 +550,9 @@ impl VideoSource for CameraSource {
     }
 
     fn status(&self) -> SourceStatus {
+        if let Some(cover) = &self.cover {
+            return cover.status(&self.status);
+        }
         self.status.clone()
     }
 }
@@ -495,10 +592,16 @@ pub fn source_type() -> SourceType {
                         .map(|f| SelectOption::new(f.key(), f.label())),
                 );
             }
-            PropertySchema::new(vec![
+            let mut list = vec![
                 Property::select("device", "Device", device_options, device),
                 Property::select("format", "Resolution / frame rate", format_options, ""),
-            ])
+            ];
+            list.extend(
+                parse::<CoverSettings>(settings)
+                    .unwrap_or_default()
+                    .properties(false),
+            );
+            PropertySchema::new(list)
         },
         |ctx, settings| {
             let mut s = CameraSource::new(ctx);
@@ -507,10 +610,12 @@ pub fn source_type() -> SourceType {
         },
     )
     .with_validation(|_| {
-        PropertySchema::new(vec![
+        let mut list = vec![
             Property::select("device", "Device", vec![], ""),
             Property::select("format", "Resolution / frame rate", vec![], ""),
-        ])
+        ];
+        list.extend(CoverSettings::default().properties(true));
+        PropertySchema::new(list)
     })
 }
 
@@ -526,6 +631,17 @@ mod tests {
         assert!(yuyv_to_nv12(&src, 2, 2, 6, &mut out));
         assert_eq!(out, [10, 20, 30, 40, 105, 205]);
         assert!(!yuyv_to_nv12(&src[..9], 2, 2, 6, &mut out), "too short");
+    }
+
+    #[test]
+    fn rgb_becomes_nv12() {
+        let mut out = Vec::new();
+        // 3 × 2 pixels: the third column is dropped.
+        let row = [255, 0, 0, 255, 0, 0, 9, 9, 9];
+        rgb_to_nv12(&[row, row].concat(), 3, 2, &mut out);
+        assert_eq!(out, [76, 76, 76, 76, 85, 255]);
+        rgb_to_nv12(&[200; 12], 2, 2, &mut out);
+        assert_eq!(out, [200, 200, 200, 200, 128, 128]);
     }
 
     #[test]

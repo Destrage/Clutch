@@ -34,6 +34,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+mod characters_ui;
 mod details_thumbnail;
 mod mask_ui;
 mod mcp_library;
@@ -328,6 +329,12 @@ pub struct App {
     details_key_wait: Option<(usize, usize)>,
     /// "Go live anyway?" is open: the start it holds back.
     pending_start: Option<PendingStart>,
+    /// Turning an avatar off on air, waiting for the answer.
+    pending_uncover: Option<crate::avatar::Pending>,
+    /// The "My characters" window while it is open.
+    characters: Option<characters_ui::Characters>,
+    /// Sources known to show an avatar's camera without one (each is announced once).
+    bare_twins: Vec<(String, String)>,
     /// The Alerts inspector's "Open Settings → Stream" was pressed.
     open_accounts: bool,
     /// What YouTube does with the stream, while streaming to YouTube with it connected.
@@ -867,6 +874,8 @@ enum PickerTarget {
     /// Canvas settings: the solid background, or one color of its gradient.
     CanvasBg,
     CanvasStop(i32),
+    /// A part's color in "My characters".
+    Character(String),
     /// The selected item's fill: its solid color, or one color of its gradient.
     Fill(ItemId),
     FillStop(ItemId, i32),
@@ -1563,6 +1572,9 @@ impl App {
             golive_signin: None,
             details_key_wait: None,
             pending_start: None,
+            pending_uncover: None,
+            characters: None,
+            bare_twins: Vec::new(),
             open_accounts: false,
             yt_watch: None,
             yt_created: None,
@@ -4879,6 +4891,7 @@ impl App {
         self.tick_clips();
         self.tick_clips_view();
         self.tick_overlays();
+        self.tick_characters();
         crate::export_pace::set_live(self.stream.is_some() || self.recording.is_some());
         self.tick_montages();
         self.tick_shorts();
@@ -5448,6 +5461,8 @@ impl App {
         }
         let Some(engine) = &self.engine else { return };
         let snapshot = engine.snapshot();
+        self.check_bare_twins(&snapshot);
+        let Some(engine) = &self.engine else { return };
         let Some(canvas) = self.canvas_of(&snapshot) else {
             return;
         };
@@ -8074,6 +8089,7 @@ impl App {
             let overload = self.encode_context().warning(&self.settings);
             w.set_prelive_optimize(overload.is_some());
             problems.extend(overload);
+            problems.extend(self.bare_twins.iter().map(crate::avatar::twin_warning));
             if !problems.is_empty() {
                 w.set_prelive_problems(ModelRc::new(VecModel::from(
                     problems
@@ -16120,6 +16136,9 @@ impl App {
                 .ok()
                 .map(|u| PickerTarget::Variable(estream_core::VariableId(u)));
         }
+        if let Some(slot) = target.strip_prefix("avatar:") {
+            return Some(PickerTarget::Character(slot.into()));
+        }
         if let Some(which) = target.strip_prefix("mask:") {
             return Some(PickerTarget::Mask(self.selection?, which.into()));
         }
@@ -16161,12 +16180,16 @@ impl App {
                 | PickerTarget::CanvasStop(_)
                 | PickerTarget::Variable(_)
                 | PickerTarget::ShortOverlay(_)
+                | PickerTarget::Character(_)
         ) && let Some(engine) = &self.engine
         {
             engine.hold_history();
         }
         let g = w.global::<ColorPicking>();
-        g.set_alpha(target != PickerTarget::CanvasBg);
+        g.set_alpha(!matches!(
+            target,
+            PickerTarget::CanvasBg | PickerTarget::Character(_)
+        ));
         g.set_color(color);
         g.set_x(x);
         g.set_y(y);
@@ -16219,6 +16242,7 @@ impl App {
             PickerTarget::FillStop(_, i) => self.fill_gradient_color(i, color),
             PickerTarget::Mask(_, which) => self.mask_color(&which, color),
             PickerTarget::Variable(id) => self.var_color(id, color),
+            PickerTarget::Character(slot) => self.characters_color(&slot, color),
             PickerTarget::ShortOverlay(key) => {
                 self.short_text(&format!("overlay-text:{key}"), &hex(from_color(color)));
             }
@@ -16421,6 +16445,10 @@ impl App {
     pub fn prop_browse(&mut self, key: &str) {
         let filters = match self.prop(key).map(|p| p.kind) {
             Some(PropKind::Path { filters }) => filters,
+            Some(PropKind::Button { .. }) if key == estream_capture::AVATAR_LIBRARY_BUTTON => {
+                self.characters_open();
+                return;
+            }
             Some(PropKind::Button { .. }) => {
                 let presses = self
                     .current_setting(key)
@@ -16706,7 +16734,90 @@ impl App {
             return;
         }
         settings[key] = value;
+        let has_avatar = estream_capture::camera::has_avatar;
+        if def.kind == "camera" && has_avatar(&def.settings) && !has_avatar(&settings) {
+            let pending = crate::avatar::Pending::Settings(source, settings.clone());
+            if self.asks_to_uncover(&def.name, pending) {
+                return;
+            }
+        }
         self.exec(Command::SetSourceSettings { source, settings });
+    }
+
+    /// While viewers, a recording or a call would see it, asks before the camera `name`
+    /// loses its avatar. `true`: asked, so don't do it yet.
+    fn asks_to_uncover(&mut self, name: &str, pending: crate::avatar::Pending) -> bool {
+        let on_air = self.stream.is_some() || self.recording.is_some() || self.vcam.is_some();
+        if !on_air {
+            return false;
+        }
+        let Some(w) = self.window() else { return false };
+        w.set_uncover_name(name.into());
+        w.set_uncover_open(true);
+        self.pending_uncover = Some(pending);
+        true
+    }
+
+    /// "Show your real face?": `show` does what was held back, otherwise it's dropped.
+    pub fn uncover_answer(&mut self, show: bool) {
+        if let Some(w) = self.window() {
+            w.set_uncover_open(false);
+        }
+        match self.pending_uncover.take().filter(|_| show) {
+            Some(crate::avatar::Pending::Settings(source, settings)) => {
+                self.exec(Command::SetSourceSettings { source, settings });
+            }
+            Some(crate::avatar::Pending::Undo) => self.step_history(false),
+            Some(crate::avatar::Pending::Redo) => self.step_history(true),
+            None => {}
+        }
+    }
+
+    /// Undo or redo from inside the app. Asks first if that would turn an avatar off on air.
+    fn undo_or_redo(&mut self, redo: bool) {
+        let uncovered = self.engine.as_ref().and_then(|e| {
+            let next = e.peek_history(redo).ok()??;
+            crate::avatar::uncovered(&e.snapshot(), &next)
+        });
+        if let Some(name) = uncovered {
+            let pending = if redo {
+                crate::avatar::Pending::Redo
+            } else {
+                crate::avatar::Pending::Undo
+            };
+            if self.asks_to_uncover(&name, pending) {
+                return;
+            }
+        }
+        self.step_history(redo);
+    }
+
+    fn step_history(&mut self, redo: bool) {
+        let Some(engine) = &self.engine else { return };
+        let (done, nothing) = if redo {
+            (engine.redo(), "Nothing to redo")
+        } else {
+            (engine.undo(), "Nothing to undo")
+        };
+        match done {
+            Ok(true) => self.refresh(),
+            Ok(false) => self.toast(nothing.into(), false),
+            Err(e) => self.toast(e.to_string(), true),
+        }
+    }
+
+    /// Says it when a source starts to show an avatar's camera without one.
+    fn check_bare_twins(&mut self, project: &estream_project::Project) {
+        let twins = crate::avatar::bare_twins(project);
+        if twins == self.bare_twins {
+            return;
+        }
+        let new = twins.iter().find(|t| !self.bare_twins.contains(t));
+        let warning = new.map(crate::avatar::twin_warning);
+        self.bare_twins = twins;
+        if let Some(warning) = warning {
+            self.toast(warning, true);
+        }
     }
 
     pub fn inspect_color(&mut self, color: slint::Color) {
@@ -17183,24 +17294,8 @@ impl App {
                 self.palette_filter("");
                 w.set_palette_open(true);
             }
-            Action::Undo => {
-                if let Some(engine) = &self.engine {
-                    match engine.undo() {
-                        Ok(true) => self.refresh(),
-                        Ok(false) => self.toast("Nothing to undo".into(), false),
-                        Err(e) => self.toast(e.to_string(), true),
-                    }
-                }
-            }
-            Action::Redo => {
-                if let Some(engine) = &self.engine {
-                    match engine.redo() {
-                        Ok(true) => self.refresh(),
-                        Ok(false) => self.toast("Nothing to redo".into(), false),
-                        Err(e) => self.toast(e.to_string(), true),
-                    }
-                }
-            }
+            Action::Undo => self.undo_or_redo(false),
+            Action::Redo => self.undo_or_redo(true),
             Action::Save => {
                 if let Some(engine) = &self.engine {
                     match engine.save() {
@@ -19259,6 +19354,13 @@ pub fn install(app: &Shared, w: &AppWindow) -> Vec<slint::Timer> {
     on!(on_golive_go, |a| a.golive_go());
     on!(on_golive_signin, |a| a.golive_signin());
     on!(on_prelive_answer, |a, go| a.prelive_answer(go));
+    on!(on_uncover_answer, |a, show| a.uncover_answer(show));
+    on!(on_characters_act, |a, what, id, index| a
+        .characters_act(&what, &id, index));
+    on!(on_characters_name, |a, name| a.characters_name(&name));
+    on!(on_characters_number, |a, key, value| a
+        .characters_number(&key, value));
+    on!(on_characters_dismiss, |a| a.characters_close());
     on!(on_prelive_optimize_clicked, |a| a.prelive_optimize());
     on!(on_golive_more, |a| a.golive_more());
     on!(on_go_live_clicked, |a| a.go_live_clicked());

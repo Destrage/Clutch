@@ -240,6 +240,10 @@ enum Request {
         command: Box<Command>,
         reply: Option<Reply<u64>>,
     },
+    Peek {
+        redo: bool,
+        reply: Reply<Option<Box<Project>>>,
+    },
     Undo(Reply<bool>),
     Redo(Reply<bool>),
     Seal,
@@ -492,6 +496,12 @@ impl Engine {
 
     pub fn redo(&self) -> Result<bool, EngineError> {
         self.request(Request::Redo)
+    }
+
+    /// The project as the next undo (or `redo`) would leave it, to ask before one that matters.
+    /// `None` when there is nothing to undo.
+    pub fn peek_history(&self, redo: bool) -> Result<Option<Box<Project>>, EngineError> {
+        self.request(|reply| Request::Peek { redo, reply })
     }
 
     /// Ends the current undo coalescing run (call when a drag gesture ends).
@@ -810,6 +820,10 @@ impl Control {
                             }
                         }
                     }
+                }
+                Request::Peek { redo, reply } => {
+                    let next = self.history.peek(&self.project, redo);
+                    let _ = reply.send(Ok(next.map(Box::new)));
                 }
                 Request::Undo(reply) => {
                     let result = self.history.undo(&mut self.project);
