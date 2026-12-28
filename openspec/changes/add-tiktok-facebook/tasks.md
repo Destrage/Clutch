@@ -18,5 +18,5 @@
 
 ## 5. Check
 - [x] 5.1 `openspec validate add-tiktok-facebook --strict`, clippy and the tests
-- [ ] 5.2 Settings and the Go Live box at two window sizes, and a stream to a local server
+- [x] 5.2 Settings and the Go Live box at two window sizes, and a stream to a local server
 - [x] 5.3 Website: TikTok and Facebook setup pages
