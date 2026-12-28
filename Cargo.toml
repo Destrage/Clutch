@@ -9,12 +9,13 @@ version = "0.28.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/Destrage/Clutch"
-rust-version = "1.90"
+rust-version = "1.92"
 
 [workspace.dependencies]
 estream-audio = { path = "crates/estream-audio" }
 estream-core = { path = "crates/estream-core" }
 estream-denoise = { path = "crates/estream-denoise" }
+estream-face = { path = "crates/estream-face" }
 estream-shm = { path = "crates/estream-shm" }
 estream-gpu = { path = "crates/estream-gpu" }
 estream-project = { path = "crates/estream-project" }
@@ -80,6 +81,10 @@ opt-level = 2
 
 # DeepFilterNet3 on a debug build cannot keep up with real time.
 [profile.dev.package.estream-denoise]
+opt-level = 2
+
+# Cuts model inputs out of every camera frame.
+[profile.dev.package.estream-face]
 opt-level = 2
 
 # femtovg 0.27's wgpu renderer drops every pipeline a flush didn't use. Slint flushes more than

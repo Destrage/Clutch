@@ -28,7 +28,7 @@ These are for building on Windows; for Linux see [Build from source on Linux](#b
 
 | Tool | Why | Install |
 |---|---|---|
-| Rust (stable, 1.90+) | the compiler; `rust-toolchain.toml` selects it | <https://rustup.rs> |
+| Rust (stable, 1.92+) | the compiler; `rust-toolchain.toml` selects it | <https://rustup.rs> |
 | Visual Studio 2022 Build Tools, "Desktop development with C++" | MSVC linker and Windows SDK | `winget install Microsoft.VisualStudio.2022.BuildTools` |
 | LLVM / Clang | bindgen (FFmpeg and CEF bindings) | `winget install LLVM.LLVM` |
 | CMake and Ninja | build CEF's C++ wrapper | `winget install Kitware.CMake Ninja-build.Ninja` |
