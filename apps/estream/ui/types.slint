@@ -545,8 +545,15 @@ export struct SettingsForm {
     /// The connected account's name ("" when not connected).
     account-name: string,
     account-connecting: bool,
-    /// A custom destination that uses a Rumble server (offered as a Rumble destination).
-    dest-rumble-offer: bool,
+    /// The platform whose server a custom destination uses (offered as a destination of that
+    /// platform), or "".
+    dest-offer: string,
+    /// A platform with steps of its own to set up: "facebook", "tiktok" or "".
+    dest-steps: string,
+    /// A platform that shows streams upright gets a landscape canvas, and whether the setup has
+    /// an upright one.
+    dest-landscape: bool,
+    dest-has-portrait: bool,
     /// A code to enter on the platform while connecting ("" for none).
     account-code: string,
     /// YouTube API units this copy of Clutch used today, or when a used-up quota starts again.

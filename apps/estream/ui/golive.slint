@@ -61,6 +61,21 @@ export struct DetailsSection {
     thumbnail: image,
 }
 
+/// A platform whose server and key may be too old to use again (TikTok).
+export struct DetailsKey {
+    platform: string,
+    /// The destination's name.
+    name: string,
+    server: string,
+    key: string,
+    /// A key is saved already.
+    saved: bool,
+    /// What is wrong with what was typed ("" nothing).
+    problem: string,
+    /// The platform shows streams upright, and this one is landscape.
+    landscape: bool,
+}
+
 // A field with its name above it.
 component DetailField inherits VerticalLayout {
     in property <string> label;
@@ -76,6 +91,10 @@ export component StreamDetailsDialog inherits Modal {
     in property <[DetailsSection]> sections;
     /// Destinations streamed with their key only (no connected account).
     in property <string> keys-only;
+    /// Platforms to check the server and key of.
+    in property <[DetailsKey]> keys;
+    callback key-text(int, string, string);
+    callback key-page(int);
     /// Editing while live: Save instead of Go live, and no broadcast choice.
     in property <bool> live;
     /// Saving the open setup's details without going live: Save only, no broadcast choice.
@@ -586,6 +605,69 @@ export component StreamDetailsDialog inherits Modal {
                     }
                 }
             }
+            for k[i] in root.keys: Rectangle {
+                border-radius: Theme.radius-m;
+                border-width: 1px;
+                border-color: k.problem != "" ? Theme.live : Theme.border-strong;
+                background: Theme.surface;
+                height: key-body.preferred-height;
+                key-body := VerticalLayout {
+                    padding: 14px;
+                    spacing: 10px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text { text: k.platform; color: Theme.text; font-size: Theme.font-m; font-weight: 700; vertical-alignment: center; }
+                        Text {
+                            text: k.name == k.platform ? "" : k.name;
+                            color: Theme.text-faint;
+                            font-size: Theme.font-s;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+                        Button {
+                            text: "Get a new key";
+                            kind: "ghost";
+                            tooltip: "Opens the page with your server and stream key";
+                            clicked => { root.key-page(i); }
+                        }
+                    }
+                    Text {
+                        text: k.platform + " may give a new server and key for each stream. Paste them here if they changed.";
+                        color: Theme.text-muted;
+                        font-size: Theme.font-s;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        DetailField {
+                            label: "Server";
+                            TextField {
+                                label: k.platform + " server";
+                                placeholder: "rtmp://…";
+                                text: k.server;
+                                edited(t) => { root.key-text(i, "server", t); }
+                            }
+                        }
+                        DetailField {
+                            label: "Stream key";
+                            TextField {
+                                label: k.platform + " stream key";
+                                input-type: InputType.password;
+                                placeholder: k.saved ? "Saved — paste a new one to replace it" : "Paste your stream key";
+                                text: k.key;
+                                edited(t) => { root.key-text(i, "key", t); }
+                            }
+                        }
+                    }
+                    if k.problem != "": Text { text: k.problem; color: Theme.live; font-size: Theme.font-s; wrap: word-wrap; }
+                    if k.landscape: Text {
+                        text: k.platform + " adds black bars to this landscape canvas. " + (root.canvases.length > 1 ? "Pick a vertical canvas above to fill the screen." : "Add a vertical canvas in Settings → Stream to fill the screen.");
+                        color: Theme.text-muted;
+                        font-size: Theme.font-s;
+                        wrap: word-wrap;
+                    }
+                }
+            }
             if root.keys-only != "": Text {
                 text: "Also streams with its key: " + root.keys-only;
                 color: Theme.text-faint;
@@ -626,10 +708,44 @@ export component StreamDetailsDialog inherits Modal {
     }
 }
 
+// A platform to pick in the Go Live box.
+component PlatformTile inherits Rectangle {
+    in property <string> name;
+    in property <bool> on;
+    callback pick();
+    height: 44px * Theme.grow;
+    horizontal-stretch: 1;
+    min-width: 0px;
+    preferred-width: 0px;
+    border-radius: Theme.radius-m;
+    border-width: on ? 2px : 1px;
+    border-color: on ? Theme.accent : Theme.border;
+    background: on ? Theme.accent-soft : tile-ta.has-hover ? Theme.hover : Theme.surface-2;
+    accessible-role: radio-button;
+    accessible-label: name;
+    accessible-checked: on;
+    accessible-action-default => { root.pick(); }
+    tile-ta := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.pick(); }
+    }
+    Text {
+        text: root.name;
+        color: root.on ? Theme.text : Theme.text-muted;
+        font-size: Theme.font-m;
+        font-weight: root.on ? 700 : 500;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
 export component GoLiveDialog inherits Modal {
     in property <[string]> platforms;
     in property <int> platform: -1;
     in-out property <string> key;
+    /// The platform gives a server with each key: it is pasted too.
+    in property <bool> needs-server;
+    in-out property <string> server;
     /// Feedback under the key ("Looks like a Twitch key", or a problem).
     in property <string> message;
     in property <bool> message-error;
@@ -683,39 +799,23 @@ export component GoLiveDialog inherits Modal {
         Text { text: "1. Where do you stream?"; color: Theme.text; font-size: Theme.font-m; font-weight: 700; }
         ModalBody {
             spacing: 16px;
-            HorizontalLayout {
+            // Two rows of three.
+            VerticalLayout {
                 spacing: 8px;
-                for name[i] in root.platforms: Rectangle {
-                    property <bool> on: i == root.platform;
-                    height: 44px * Theme.grow;
-                    horizontal-stretch: 1;
-                    min-width: 0px;
-                    preferred-width: 0px;
-                    border-radius: Theme.radius-m;
-                    border-width: on ? 2px : 1px;
-                    border-color: on ? Theme.accent : Theme.border;
-                    background: on ? Theme.accent-soft : tile-ta.has-hover ? Theme.hover : Theme.surface-2;
-                    accessible-role: radio-button;
-                    accessible-label: name;
-                    accessible-checked: on;
-                    tile-ta := TouchArea {
-                        mouse-cursor: MouseCursor.pointer;
-                        clicked => { root.pick(i); }
-                    }
-                    Text {
-                        text: name;
-                        color: on ? Theme.text : Theme.text-muted;
-                        font-size: Theme.font-m;
-                        font-weight: on ? 700 : 500;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
+                for r in 2: HorizontalLayout {
+                    spacing: 8px;
+                    for c in 3: PlatformTile {
+                        property <int> i: r * 3 + c;
+                        name: root.platforms[i];
+                        on: i == root.platform;
+                        pick => { root.pick(i); }
                     }
                 }
             }
 
             HorizontalLayout {
                 Text {
-                    text: root.platform >= 0 && root.signin-label != "" ? "2. Sign in, or paste your stream key" : "2. Paste your stream key";
+                    text: root.platform >= 0 && root.signin-label != "" ? "2. Sign in, or paste your stream key" : root.needs-server ? "2. Paste your server and stream key" : "2. Paste your stream key";
                     color: Theme.text;
                     font-size: Theme.font-m;
                     font-weight: 700;
@@ -744,6 +844,11 @@ export component GoLiveDialog inherits Modal {
             }
             if root.platform >= 0 && root.signin-label != "" && root.platforms[root.platform] == "YouTube": YouTubeApiNote {
                 open(url) => { root.open-link(url); }
+            }
+            if root.needs-server: TextField {
+                label: "Server";
+                placeholder: "Paste the server address here (rtmp://…)";
+                text <=> root.server;
             }
             HorizontalLayout {
                 spacing: 6px;
@@ -780,7 +885,14 @@ export component GoLiveDialog inherits Modal {
                 alignment: center;
                 Icon { source: Icons.sliders-horizontal; size: 14px; tint: Theme.text-faint; }
             }
-            Text { text: root.auto-settings; color: Theme.text-faint; font-size: Theme.font-xs; wrap: word-wrap; horizontal-stretch: 1; }
+            Text {
+                // Its real width: without it the card counts one line, and the key field pays for the rest.
+                width: root.inner-width - 74px;
+                text: root.auto-settings;
+                color: Theme.text-faint;
+                font-size: Theme.font-xs;
+                wrap: word-wrap;
+            }
         }
 
         HorizontalLayout {

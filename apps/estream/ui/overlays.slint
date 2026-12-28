@@ -1020,6 +1020,55 @@ component RumbleRows inherits VerticalLayout {
     }
 }
 
+// Setting up Facebook: the stream key that stays, and what an account needs.
+component FacebookRows inherits SettingRow {
+    callback open(string);
+    label: "Go live from Clutch";
+    hint: "In Facebook's Live Producer, choose Streaming software and turn on the persistent stream key. Paste that key above, once, and it works for every stream. Facebook only lets an account go live once it is 60 days old, and a Page or professional profile needs 100 followers.";
+    HorizontalLayout {
+        alignment: start;
+        Button {
+            text: "Open Live Producer";
+            kind: "ghost";
+            clicked => { root.open("https://www.facebook.com/live/producer"); }
+        }
+    }
+}
+
+// Setting up TikTok: where its server and key come from, and an upright canvas.
+component TikTokRows inherits VerticalLayout {
+    /// The destination streams a landscape canvas, and the setup has an upright one.
+    in property <bool> landscape;
+    in property <bool> has-portrait;
+    callback open(string);
+    callback portrait();
+    spacing: 12px;
+
+    SettingRow {
+        label: "Go live from Clutch";
+        hint: "TikTok gives a server and stream key only to accounts it lets stream from a computer. Paste both above. They can change from one LIVE to the next, so the Go live window shows them each time. TikTok's chat and viewers aren't available in Clutch.";
+        HorizontalLayout {
+            alignment: start;
+            Button {
+                text: "Open TikTok's LIVE Producer";
+                kind: "ghost";
+                clicked => { root.open("https://livecenter.tiktok.com/producer"); }
+            }
+        }
+    }
+    if root.landscape: SettingRow {
+        label: "Vertical picture";
+        hint: "TikTok shows streams upright and adds black bars to a landscape picture. A vertical canvas fills the screen, with scenes of its own.";
+        HorizontalLayout {
+            alignment: start;
+            Button {
+                text: root.has-portrait ? "Use my vertical canvas" : "Add a vertical canvas";
+                clicked => { root.portrait(); }
+            }
+        }
+    }
+}
+
 // Editor for the selected streaming destination.
 component DestinationEditor inherits VerticalLayout {
     in property <SettingsForm> form;
@@ -1082,7 +1131,7 @@ component DestinationEditor inherits VerticalLayout {
     }
     SettingRow {
         label: "Server";
-        hint: root.form.stream-protocol != "" ? "Detected: " + root.form.stream-protocol + ". Filled in for Twitch, YouTube, Kick and Rumble; for other services, paste the address they give you." : "Filled in for Twitch, YouTube, Kick and Rumble. For other services, paste the address they give you (rtmp://, rtmps://, srt://, rist:// or https:// for WHIP).";
+        hint: root.form.stream-protocol != "" ? "Detected: " + root.form.stream-protocol + ". Filled in for Twitch, YouTube, Kick, Rumble and Facebook; for TikTok and other services, paste the address they give you." : "Filled in for Twitch, YouTube, Kick, Rumble and Facebook. For TikTok and other services, paste the address they give you (rtmp://, rtmps://, srt://, rist:// or https:// for WHIP).";
         server-field := TextField {
             text: root.form.stream-server;
             label: "Stream server";
@@ -1102,7 +1151,7 @@ component DestinationEditor inherits VerticalLayout {
     }
     SettingRow {
         label: "Channel";
-        hint: "For chat: your channel name on Kick or Twitch (YouTube uses your connected account, or paste your live link). For Rumble, your channel's link, used when you share your stream.";
+        hint: "For chat: your channel name on Kick or Twitch (YouTube uses your connected account, or paste your live link). For Rumble, Facebook and TikTok, your name or link there, used when you share your stream.";
         channel-field := TextField {
             text: root.form.dest-channel;
             label: "Channel for chat";
@@ -1110,16 +1159,25 @@ component DestinationEditor inherits VerticalLayout {
             edited(t) => { root.set-text("dest-channel", t); }
         }
     }
-    if root.form.dest-rumble-offer: SettingRow {
-        label: "Rumble server";
-        hint: "This server is Rumble's. As a Rumble destination it can also show chat, viewers and alerts. The server and key stay.";
+    if root.form.dest-offer != "": SettingRow {
+        label: root.form.dest-offer + " server";
+        hint: "This server is " + root.form.dest-offer + "'s. As a " + root.form.dest-offer + " destination it gets " + (root.form.dest-offer == "Rumble" ? "chat, viewers and alerts too" : "the setup steps and bitrates that suit it") + ". The server and key stay.";
         HorizontalLayout {
             alignment: start;
             Button {
-                text: "Make it a Rumble destination";
-                clicked => { root.set("dest-make-rumble", 0); }
+                text: "Make it a " + root.form.dest-offer + " destination";
+                clicked => { root.set("dest-make-platform", 0); }
             }
         }
+    }
+    if root.form.dest-steps == "facebook": FacebookRows {
+        open(url) => { root.set-text("open-link", url); }
+    }
+    if root.form.dest-steps == "tiktok": TikTokRows {
+        landscape: root.form.dest-landscape;
+        has-portrait: root.form.dest-has-portrait;
+        open(url) => { root.set-text("open-link", url); }
+        portrait => { root.set("dest-portrait", 0); }
     }
     if root.form.account-kind == "rumble": RumbleRows {
         name: root.form.account-name;
@@ -2816,7 +2874,7 @@ export component LivePanel inherits Rectangle {
                 }
             }
             if root.rows.length == 0: Text {
-                text: "No destinations yet. Click Add platform to stream to Twitch, YouTube, Kick or Facebook.";
+                text: "No destinations yet. Click Add platform to stream to Twitch, YouTube, Kick, Rumble, Facebook or TikTok.";
                 color: Theme.text-faint;
                 font-size: Theme.font-s;
                 wrap: word-wrap;

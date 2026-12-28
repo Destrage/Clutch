@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 pub const DEFAULT_TEMPLATE: &str = "Live now: {title}\n{links}";
 
 /// The placeholders a template can use, for the settings hint.
-pub const PLACEHOLDERS: &str = "{title} {category} {links} {twitch} {youtube} {kick} {rumble}";
+pub const PLACEHOLDERS: &str =
+    "{title} {category} {links} {twitch} {youtube} {kick} {rumble} {facebook} {tiktok}";
 
 /// No automatic announcement to a webhook within this long of the last one.
 pub const ANNOUNCE_GAP: Duration = Duration::from_secs(10 * 60);
@@ -32,12 +33,13 @@ pub fn platform_name(service: Service) -> &'static str {
         Service::Kick => "Kick",
         Service::Rumble => "Rumble",
         Service::Facebook => "Facebook",
+        Service::TikTok => "TikTok",
         Service::Custom => "Custom",
     }
 }
 
-/// The watch link of a destination: `Ok(None)` for platforms without one (custom servers,
-/// Facebook), `Err` with where to add what's missing. `youtube` is the broadcast's watch link
+/// The watch link of a destination: `Ok(None)` for platforms without one (custom servers),
+/// `Err` with where to add what's missing. `youtube` is the broadcast's watch link
 /// from the Go live window, if any; else a live link in `channel` is used.
 pub fn watch_link(
     service: Service,
@@ -61,7 +63,13 @@ pub fn watch_link(
         Service::Rumble => crate::chat::rumble_link(channel)
             .map(Some)
             .ok_or("Add your Rumble channel's link in Settings → Stream to share a link"),
-        Service::Facebook | Service::Custom => Ok(None),
+        Service::Facebook => crate::chat::facebook_link(channel)
+            .map(Some)
+            .ok_or("Add your Facebook page's name or link in Settings → Stream to share a link"),
+        Service::TikTok => crate::chat::tiktok_link(channel)
+            .map(Some)
+            .ok_or("Add your TikTok name in Settings → Stream to share a link"),
+        Service::Custom => Ok(None),
     }
 }
 
@@ -112,7 +120,7 @@ pub fn fill(template: &str, details: &Details) -> String {
             .map_or(String::new(), |l| l.url.clone())
     };
     let links = links_text(details.links);
-    let values: [(&str, String); 7] = [
+    let values: [(&str, String); 9] = [
         ("{title}", details.title.trim().to_owned()),
         ("{category}", details.category.trim().to_owned()),
         ("{links}", links),
@@ -120,6 +128,8 @@ pub fn fill(template: &str, details: &Details) -> String {
         ("{youtube}", first(Service::YouTube)),
         ("{kick}", first(Service::Kick)),
         ("{rumble}", first(Service::Rumble)),
+        ("{facebook}", first(Service::Facebook)),
+        ("{tiktok}", first(Service::TikTok)),
     ];
     let mut out = Vec::new();
     for line in template.lines() {

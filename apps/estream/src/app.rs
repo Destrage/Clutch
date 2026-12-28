@@ -349,6 +349,7 @@ pub struct App {
     /// The Go live window's sections, updated in place: a new model on every search result
     /// would rebuild the category field under the cursor and take its focus.
     details_model: Rc<VecModel<crate::ui::DetailsSection>>,
+    details_keys: Rc<VecModel<crate::ui::DetailsKey>>,
     /// Sharing: the YouTube watch link per destination (from the Go live window), the links the
     /// Share window shows, the go-live announcer, and Discord post results from worker threads.
     share_youtube: HashMap<usize, String>,
@@ -456,6 +457,8 @@ enum ToastAction {
     UseYouTubeKey(usize, crate::youtube::StreamSetup),
     /// Open a page (the YouTube broadcast Clutch set up, Rumble's live streams).
     OpenUrl(String),
+    /// Go live on a destination (by settings index) again, asking for its key.
+    NewKey(usize),
 }
 
 /// Import from OBS: what was found, what is chosen, and the report after importing.
@@ -612,24 +615,23 @@ fn protocol_label(s: &estream_media::StreamSettings, long: bool) -> String {
     }
 }
 
-/// A common mistake in a pasted stream key, in words the user can act on.
-fn golive_key_problem(key: &str) -> Option<&'static str> {
-    let lower = key.to_ascii_lowercase();
-    if ["rtmp://", "rtmps://", "srt://", "http://", "https://"]
+/// What a refused stream most likely means on TikTok and Facebook, whose accounts and keys have
+/// rules of their own (`None`: `error` says enough).
+fn refused_reason(service: Service, error: &str) -> Option<&'static str> {
+    use estream_media::failure::Failure;
+    let closed = [Failure::Refused, Failure::ClosedEarly]
         .iter()
-        .any(|p| lower.starts_with(p))
-    {
-        return Some(
-            "That's the server address, not the stream key. Clutch fills in the server \
-             for you, so paste the stream key instead.",
-        );
+        .any(|f| error.contains(f.message()));
+    match service {
+        _ if !closed => None,
+        Service::TikTok => Some(
+            "TikTok refused the stream. The key may be from an earlier LIVE: copy a new server and key",
+        ),
+        Service::Facebook => Some(
+            "Facebook refused the stream. Copy the key again, and check that the account may go live",
+        ),
+        _ => None,
     }
-    if key.chars().any(char::is_whitespace) {
-        return Some(
-            "Stream keys have no spaces. Copy the key again with the Copy button on the platform's page.",
-        );
-    }
-    None
 }
 
 /// Filters added by a voice preset have ids starting with this.
@@ -810,7 +812,17 @@ fn stream_form(
             .iter()
             .position(|v| *v == s.service)
             .unwrap_or(0) as i32,
-        dest_rumble_offer: s.service == Service::Custom && crate::rumble::is_ingest(&s.server),
+        dest_offer: (s.service == Service::Custom)
+            .then(|| Service::from_server(&s.server))
+            .flatten()
+            .map_or("", crate::share::platform_name)
+            .into(),
+        dest_steps: match s.service {
+            Service::Facebook => "facebook",
+            Service::TikTok => "tiktok",
+            _ => "",
+        }
+        .into(),
         stream_server: s.server.clone().into(),
         stream_key_set: !s.key.is_empty(),
         stream_protocol: protocol.into(),
@@ -1534,6 +1546,7 @@ impl App {
             thumbnail_picture: None,
             details_set_name: String::new(),
             details_model: Rc::new(VecModel::default()),
+            details_keys: Rc::new(VecModel::default()),
             share_youtube: HashMap::new(),
             share_links: Vec::new(),
             share_title: String::new(),
@@ -1591,6 +1604,7 @@ impl App {
         window.set_props(ModelRc::from(app.props_model.clone()));
         window.set_video_filters(ModelRc::from(app.video_filters_model.clone()));
         window.set_details_sections(ModelRc::from(app.details_model.clone()));
+        window.set_details_keys(ModelRc::from(app.details_keys.clone()));
         window.set_mixer_strips(ModelRc::from(app.mixer_model.clone()));
         window.set_live_rows(ModelRc::from(app.live_model.clone()));
         window.set_live_active_rows(ModelRc::from(app.live_active_model.clone()));
@@ -1814,6 +1828,17 @@ impl App {
             })
             .collect();
         self.livechat.set_targets(targets);
+        let services: Vec<(Service, &str)> = enabled
+            .iter()
+            .map(|d| (d.stream.service, d.channel.as_str()))
+            .collect();
+        let (names, url) = crate::chat::unreadable(&services).unwrap_or_default();
+        if let Some(w) = self.window()
+            && (w.get_chat_none() != names || w.get_chat_none_url() != url)
+        {
+            w.set_chat_none(names.into());
+            w.set_chat_none_url(url.into());
+        }
 
         let sources: Vec<(String, estream_media::Service, String)> = enabled
             .iter()
@@ -4927,6 +4952,13 @@ impl App {
                     tracing::warn!(error = %e, %url, "couldn't open the page");
                 }
             }
+            Some(ToastAction::NewKey(config)) => {
+                if self.details.is_some() {
+                    self.show_details();
+                } else {
+                    self.live_start(vec![config], true);
+                }
+            }
             None => return,
         }
         if let Some(w) = self.window() {
@@ -6553,6 +6585,8 @@ impl App {
         w.set_golive_signin_label(SharedString::new());
         self.golive_signin = None;
         w.set_golive_key(SharedString::new());
+        w.set_golive_server(SharedString::new());
+        w.set_golive_needs_server(false);
         w.set_golive_message(SharedString::new());
         w.set_golive_message_error(false);
         w.set_golive_auto(SharedString::new());
@@ -6596,6 +6630,33 @@ impl App {
             .map_or(table, |fit| fit.kbps)
     }
 
+    /// The canvas of the open setup that is taller than it is wide, if it has one.
+    fn portrait_canvas(&self) -> Option<CanvasId> {
+        let snapshot = self.engine.as_ref()?.snapshot();
+        snapshot
+            .canvases
+            .iter()
+            .find(|c| c.height > c.width)
+            .map(|c| c.id)
+    }
+
+    /// The canvas a new destination on `service` streams (`None`: the first one), and its size
+    /// and frame rate.
+    fn service_canvas(&self, service: Service) -> (Option<CanvasId>, u32, u32, f64) {
+        let id = service
+            .is_portrait()
+            .then(|| self.portrait_canvas())
+            .flatten();
+        self.engine
+            .as_ref()
+            .and_then(|e| {
+                let s = e.snapshot();
+                let c = Self::resolve_canvas(&s, id).and_then(|c| s.canvas(c))?;
+                Some((id, c.width, c.height, c.fps.as_f64()))
+            })
+            .unwrap_or((None, 1920, 1080, 60.0))
+    }
+
     fn golive_service(w: &AppWindow) -> Option<Service> {
         Service::PLATFORMS
             .get(usize::try_from(w.get_golive_platform()).ok()?)
@@ -6604,14 +6665,7 @@ impl App {
 
     /// What Clutch picks for a platform, shown under the key.
     fn golive_auto_line(&self, service: Service) -> String {
-        let (width, height, fps) = self
-            .engine
-            .as_ref()
-            .and_then(|e| {
-                let s = e.snapshot();
-                s.canvases.first().map(|c| (c.width, c.height, c.fps))
-            })
-            .map_or((1920, 1080, 60.0), |(w, h, f)| (w, h, f.as_f64()));
+        let (_, width, height, fps) = self.service_canvas(service);
         let encoder = match self.gpu.info.vendor {
             0x10de => "NVIDIA NVENC",
             0x1002 | 0x1022 => "AMD AMF",
@@ -6626,10 +6680,22 @@ impl App {
                 format!(" The bitrate fits your {:.1} Mb/s upload.", t.kbps / 1000.0)
             })
         };
+        let server = if service.default_server().is_empty() {
+            String::new()
+        } else {
+            format!("{} server, ", service.label())
+        };
+        let bars = if service.is_portrait() && width >= height {
+            format!(
+                " {} adds black bars to a landscape picture: add a vertical canvas to fill the screen.",
+                service.label()
+            )
+        } else {
+            String::new()
+        };
         format!(
-            "Clutch sets up the rest: {} server, {encoder}, {kbps} kbps for {width} × {height} at {} fps.{upload} \
+            "Clutch sets up the rest: {server}{encoder}, {kbps} kbps for {width} × {height} at {} fps.{upload}{bars} \
              Change any of it in More options.",
-            service.label(),
             fps.round()
         )
     }
@@ -6641,6 +6707,18 @@ impl App {
             w.set_golive_auto(self.golive_auto_line(service).into());
             let name = self.account_name(service);
             w.set_golive_signin_label(golive_signin_label(service, name.as_deref()).into());
+            let asks = service.default_server().is_empty();
+            if asks && w.get_golive_server().is_empty() {
+                // The one used last, if there is one.
+                let last = self
+                    .settings
+                    .destinations
+                    .iter()
+                    .find(|d| d.stream.service == service)
+                    .map_or("", |d| d.stream.server.as_str());
+                w.set_golive_server(last.into());
+            }
+            w.set_golive_needs_server(asks);
         }
         if !w.get_golive_message_error() {
             w.set_golive_message(SharedString::new());
@@ -6651,7 +6729,7 @@ impl App {
     pub fn golive_key_edited(&mut self, key: &str) {
         let Some(w) = self.window() else { return };
         let key = key.trim();
-        if let Some(problem) = golive_key_problem(key) {
+        if let Some(problem) = crate::golive::key_problem(Self::golive_service(&w), key) {
             w.set_golive_message(problem.into());
             w.set_golive_message_error(true);
             return;
@@ -6692,7 +6770,7 @@ impl App {
             w.set_golive_message(text.into());
             w.set_golive_message_error(true);
         };
-        if let Some(problem) = golive_key_problem(&key) {
+        if let Some(problem) = crate::golive::key_problem(Self::golive_service(&w), &key) {
             return fail(problem);
         }
         let service = Self::golive_service(&w)
@@ -6700,6 +6778,11 @@ impl App {
         let Some(service) = service else {
             return fail("Pick where you stream first.");
         };
+        let server = w.get_golive_server().trim().to_owned();
+        let asks_server = service.default_server().is_empty();
+        if asks_server && let Some(problem) = crate::golive::server_problem(&server) {
+            return fail(problem);
+        }
         if key.is_empty() {
             return fail("Paste your stream key to go live.");
         }
@@ -6707,6 +6790,9 @@ impl App {
         let dest = &mut self.settings.destinations[index];
         dest.enabled = true;
         dest.set_key(&key);
+        if asks_server {
+            dest.stream.server = server;
+        }
         self.settings.save(&self.paths.settings());
         self.golive_signin = None;
         w.set_golive_open(false);
@@ -6733,16 +6819,7 @@ impl App {
         {
             return i;
         }
-        let (width, height, fps) = self
-            .engine
-            .as_ref()
-            .and_then(|e| {
-                e.snapshot()
-                    .canvases
-                    .first()
-                    .map(|c| (c.width, c.height, c.fps))
-            })
-            .map_or((1920, 1080, 60.0), |(w, h, f)| (w, h, f.as_f64()));
+        let (canvas, width, height, fps) = self.service_canvas(service);
         self.settings
             .destinations
             .push(crate::settings::DestinationConfig {
@@ -6751,6 +6828,7 @@ impl App {
                 stream: estream_media::StreamSettings {
                     service,
                     server: service.default_server().into(),
+                    canvas,
                     bitrate_kbps: self.golive_kbps(service, width, height, fps),
                     ..Default::default()
                 },
@@ -8532,6 +8610,7 @@ impl App {
             _ => emotes.picture(url),
         });
         sync_model(&self.details_model, rows);
+        sync_model(&self.details_keys, d.key_rows());
         w.set_details_keys_only(d.keys_only.join(", ").into());
         w.set_details_live(d.live);
         w.set_details_saving(d.saving);
@@ -8807,20 +8886,74 @@ impl App {
         if d.busy().is_some() {
             return;
         }
-        if !d.apply() {
-            self.toast("Still loading your stream details…".into(), false);
+        if d.check_keys(true) {
+            let keys = d.keys.clone();
+            if d.apply() {
+                self.keep_keys(&keys);
+            } else {
+                self.toast("Still loading your stream details…".into(), false);
+            }
         }
         self.show_details();
+    }
+
+    /// Text typed in the Go live window's key entry `i` (a platform whose key changes).
+    pub fn details_key_text(&mut self, i: i32, field: &str, value: &str) {
+        if let (Some(d), Ok(i)) = (&mut self.details, usize::try_from(i)) {
+            d.key_text(i, field, value);
+        }
+    }
+
+    /// Opens the page with the server and key of key entry `i`.
+    pub fn details_key_page(&mut self, i: i32) {
+        let url = self
+            .details
+            .as_ref()
+            .zip(usize::try_from(i).ok())
+            .and_then(|(d, i)| d.keys.get(i)?.service.key_page());
+        if let Some(Err(e)) = url.map(crate::shell::open_url) {
+            self.toast(format!("Couldn't open your browser: {e}"), true);
+        }
+    }
+
+    /// Saves the servers and keys typed in the Go live window (an empty one keeps what was
+    /// saved).
+    fn keep_keys(&mut self, keys: &[crate::golive::KeyEntry]) {
+        for k in keys {
+            let Some(d) = self.settings.destinations.get_mut(k.config) else {
+                continue;
+            };
+            if !k.server.is_empty() {
+                d.stream.server = k.server.clone();
+            }
+            if !k.key.is_empty() {
+                d.set_key(&k.key);
+            }
+        }
+        if !keys.is_empty() {
+            self.settings.save(&self.paths.settings());
+        }
     }
 
     /// Save in the window before going live: keeps the details in the open setup and closes,
     /// without sending anything to the platforms.
     pub fn details_save(&mut self) {
-        let Some(d) = &self.details else { return };
+        let Some(d) = &mut self.details else { return };
         if d.busy().is_some() || d.live {
             return;
         }
+        if !d.check_keys(false) {
+            self.show_details();
+            return;
+        }
         let saved = d.to_save();
+        let (keys, only_keys) = (d.keys.clone(), d.sections.is_empty());
+        self.keep_keys(&keys);
+        if only_keys {
+            self.details_closed();
+            self.toast("Server and stream key saved".into(), false);
+            return;
+        }
         if saved.is_empty() {
             self.toast("Still loading your stream details…".into(), false);
             return;
@@ -10877,12 +11010,31 @@ impl App {
                     && !d.error_shown
                 {
                     d.error_shown = true;
-                    failures.push(format!("{}: {error}", live.name()));
+                    failures.push((d.config, live.name().to_string(), error));
                 }
             }
         }
-        for f in failures {
-            self.toast(f, true);
+        for (config, name, error) in failures {
+            let service = self
+                .settings
+                .destinations
+                .get(config)
+                .map_or(Service::Custom, |d| d.stream.service);
+            match (refused_reason(service, &error), service.key_page()) {
+                (Some(reason), _) if service.key_changes() => self.toast_with_action(
+                    reason.into(),
+                    true,
+                    "Paste new key",
+                    ToastAction::NewKey(config),
+                ),
+                (Some(reason), Some(page)) => self.toast_with_action(
+                    reason.into(),
+                    true,
+                    "Open Live Producer",
+                    ToastAction::OpenUrl(page.into()),
+                ),
+                _ => self.toast(format!("{name}: {error}"), true),
+            }
         }
         self.check_live_sounds();
         // Everything ended (stopped or failed): the stream is over.
@@ -10970,7 +11122,14 @@ impl App {
                         )
                     }
                     StreamState::Stopped => match live.error() {
-                        Some(error) => (4, 3, error),
+                        Some(error) => {
+                            let reason = self
+                                .settings
+                                .destinations
+                                .get(tracked.config)
+                                .and_then(|d| refused_reason(d.stream.service, &error));
+                            (4, 3, reason.map_or(error, str::to_owned))
+                        }
                         None => (0, 0, "Off".into()),
                     },
                 };
@@ -11282,6 +11441,13 @@ impl App {
             vcam_canvas: index_of(self.vcam_canvas()),
             vcam_status: self.vcam_status().1.into(),
             vcam_installed: self.vcam_status().0,
+            dest_landscape: self
+                .dest_selected
+                .and_then(|i| self.settings.destinations.get(i))
+                .is_some_and(|d| {
+                    d.stream.service.is_portrait() && self.portrait_dests(&[(0, d)]).is_empty()
+                }),
+            dest_has_portrait: self.portrait_canvas().is_some(),
             account_kind: account.0.into(),
             account_name: account.1.into(),
             account_connecting: account.2,
@@ -12425,15 +12591,45 @@ impl App {
         if let Some(action) = field.strip_prefix("account-") {
             return self.account_action(action);
         }
-        if field == "dest-make-rumble" {
+        if field == "dest-make-platform" {
             if let Some(d) = self
                 .dest_selected
                 .and_then(|i| self.settings.destinations.get_mut(i))
+                && let Some(service) = Service::from_server(&d.stream.server)
             {
-                d.stream.service = Service::Rumble;
+                d.stream.service = service;
                 self.settings.save(&self.paths.settings());
             }
             return self.refresh_settings_form();
+        }
+        // The selected destination streams the setup's vertical canvas, made when it has none.
+        if field == "dest-portrait" {
+            if self.portrait_canvas().is_none()
+                && let Some(i) = PRESETS.iter().position(|p| p.height > p.width)
+            {
+                self.canvas_add(i as i32);
+            }
+            if let Some(canvas) = self.portrait_canvas()
+                && let Some(d) = self
+                    .dest_selected
+                    .and_then(|i| self.settings.destinations.get_mut(i))
+            {
+                d.stream.canvas = Some(canvas);
+                self.settings.save(&self.paths.settings());
+            }
+            return self.refresh_settings_form();
+        }
+        // A platform that shows streams upright gets the vertical canvas, if there is one and
+        // no canvas was chosen.
+        if field == "stream-service"
+            && let Some(service) = Service::ALL.get(value.round().max(0.0) as usize)
+            && service.is_portrait()
+            && let Some(canvas) = self.portrait_canvas()
+            && let Some(d) = self
+                .dest_selected
+                .and_then(|i| self.settings.destinations.get_mut(i))
+        {
+            d.stream.canvas.get_or_insert(canvas);
         }
         if field == "youtube-own" {
             let on = value > 0.5;
@@ -19035,6 +19231,9 @@ pub fn install(app: &Shared, w: &AppWindow) -> Vec<slint::Timer> {
     on!(on_go_live_clicked, |a| a.go_live_clicked());
     on!(on_details_text, |a, i, field, value| a
         .details_text(i, &field, &value));
+    on!(on_details_key_text, |a, i, field, value| a
+        .details_key_text(i, &field, &value));
+    on!(on_details_key_page, |a, i| a.details_key_page(i));
     on!(on_details_flag, |a, i, field, value| a
         .details_flag(i, &field, value));
     on!(on_details_thumbnail, |a, i, what| a
@@ -19639,13 +19838,32 @@ mod tests {
 
     #[test]
     fn pasted_server_addresses_are_caught() {
+        use crate::golive::key_problem;
         assert!(
-            golive_key_problem("rtmps://fa723fc1b171.global-contribute.live-video.net/app/")
-                .is_some()
+            key_problem(
+                None,
+                "rtmps://fa723fc1b171.global-contribute.live-video.net/app/"
+            )
+            .is_some()
         );
-        assert!(golive_key_problem("live_123 456").is_some());
-        assert_eq!(golive_key_problem("live_123456_abcdef"), None);
-        assert_eq!(golive_key_problem(""), None);
+        assert!(key_problem(None, "live_123 456").is_some());
+        assert_eq!(key_problem(None, "live_123456_abcdef"), None);
+        assert_eq!(key_problem(None, ""), None);
+    }
+
+    #[test]
+    fn a_refused_stream_names_the_likely_cause() {
+        use estream_media::failure::Failure;
+        let refused = Failure::Refused.message();
+        let tiktok = refused_reason(Service::TikTok, refused).unwrap();
+        assert!(tiktok.contains("earlier LIVE"));
+        assert!(refused_reason(Service::Facebook, Failure::ClosedEarly.message()).is_some());
+        // Other causes, and other platforms, keep their own words.
+        assert_eq!(
+            refused_reason(Service::TikTok, Failure::NotFound.message()),
+            None
+        );
+        assert_eq!(refused_reason(Service::Twitch, refused), None);
     }
 
     #[test]

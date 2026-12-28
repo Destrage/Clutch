@@ -323,17 +323,19 @@ pub enum Service {
     Facebook,
     Kick,
     Rumble,
+    TikTok,
     #[default]
     Custom,
 }
 
 impl Service {
-    pub const ALL: [Service; 6] = [
+    pub const ALL: [Service; 7] = [
         Service::Twitch,
         Service::YouTube,
         Service::Facebook,
         Service::Kick,
         Service::Rumble,
+        Service::TikTok,
         Service::Custom,
     ];
 
@@ -344,11 +346,13 @@ impl Service {
             Service::Facebook => "Facebook Live",
             Service::Kick => "Kick",
             Service::Rumble => "Rumble",
+            Service::TikTok => "TikTok",
             Service::Custom => "Custom (RTMP, SRT, RIST, WHIP)",
         }
     }
 
-    /// Server prefilled when the service is picked (empty for custom).
+    /// Server prefilled when the service is picked (empty for custom, and for TikTok, whose key
+    /// page gives a server with each key).
     pub fn default_server(self) -> &'static str {
         match self {
             Service::Twitch => "rtmp://live.twitch.tv/app",
@@ -358,8 +362,19 @@ impl Service {
             Service::Kick => "rtmps://fa723fc1b171.global-contribute.live-video.net/app/",
             // The static key's page shows the server too, in case Rumble gives another one.
             Service::Rumble => "rtmp://rtmp.rumble.com/live",
-            Service::Custom => "",
+            Service::TikTok | Service::Custom => "",
         }
+    }
+
+    /// Whether the platform's page gives a new server and key for a stream, so the saved ones may
+    /// be too old to use again.
+    pub fn key_changes(self) -> bool {
+        self == Service::TikTok
+    }
+
+    /// Whether the platform shows streams upright, with bars around a landscape picture.
+    pub fn is_portrait(self) -> bool {
+        self == Service::TikTok
     }
 
     /// Highest video bitrate the service accepts for H.264, if it publishes one.
@@ -372,12 +387,13 @@ impl Service {
     }
 
     /// The platforms offered in the quick Go Live box (Custom stays in Settings).
-    pub const PLATFORMS: [Service; 5] = [
+    pub const PLATFORMS: [Service; 6] = [
         Service::Twitch,
         Service::YouTube,
         Service::Kick,
         Service::Facebook,
         Service::Rumble,
+        Service::TikTok,
     ];
 
     /// The platform's recommended H.264 video bitrate for a canvas (its published guidance,
@@ -418,6 +434,8 @@ impl Service {
                     4_000
                 }
             }
+            // TikTok publishes nothing that could be read; streaming guides say about 2,500.
+            Service::TikTok => 2_500,
             Service::Custom => {
                 if lines >= 1080 {
                     6_000
@@ -448,13 +466,13 @@ impl Service {
                 (l, _) if l >= 720 => 8_000,
                 _ => 4_000,
             },
-            Service::Facebook => {
-                if lines >= 1080 {
-                    9_000
-                } else {
-                    6_000
-                }
-            }
+            // The top of Facebook's published ranges.
+            Service::Facebook => match (lines >= 1080, high_fps) {
+                (true, true) => 9_000,
+                (true, false) | (false, true) => 6_000,
+                (false, false) => 4_000,
+            },
+            Service::TikTok => 2_500,
             Service::Custom => return None,
         })
     }
@@ -476,6 +494,9 @@ impl Service {
                 _ => 1_000,
             };
         }
+        if self == Service::TikTok {
+            return 1_500;
+        }
         match (lines, high_fps) {
             (l, true) if l >= 1080 => 4_500,
             (l, false) if l >= 1080 => 3_500,
@@ -493,7 +514,28 @@ impl Service {
             Service::Kick => Some("https://kick.com/dashboard/settings/stream"),
             Service::Rumble => Some("https://rumble.com/account/static-stream-key"),
             Service::Facebook => Some("https://www.facebook.com/live/producer"),
+            Service::TikTok => Some("https://livecenter.tiktok.com/producer"),
             Service::Custom => None,
+        }
+    }
+
+    /// Recognises a platform that people add as a custom server from the server's address.
+    pub fn from_server(server: &str) -> Option<Service> {
+        let rest = server.split_once("://").map_or(server, |(_, r)| r);
+        let host = rest.split(['/', ':']).next().unwrap_or_default();
+        let host = host.trim().to_ascii_lowercase();
+        let on = |domain: &str| {
+            host.strip_suffix(domain)
+                .is_some_and(|sub| sub.is_empty() || sub.ends_with('.'))
+        };
+        if on("rumble.com") {
+            Some(Service::Rumble)
+        } else if on("tiktok.com") {
+            Some(Service::TikTok)
+        } else if on("facebook.com") {
+            Some(Service::Facebook)
+        } else {
+            None
         }
     }
 
@@ -841,6 +883,16 @@ mod tests {
         assert_eq!(Service::Facebook.recommended_kbps(1280, 720, 30.0), 4_000);
         assert_eq!(Service::Rumble.recommended_kbps(1920, 1080, 60.0), 6_000);
         assert_eq!(Service::Rumble.recommended_kbps(1280, 720, 30.0), 3_000);
+        assert_eq!(Service::TikTok.recommended_kbps(1080, 1920, 60.0), 2_500);
+        assert_eq!(
+            Service::Facebook.ceiling_kbps(1920, 1080, 60.0),
+            Some(9_000)
+        );
+        assert_eq!(
+            Service::Facebook.ceiling_kbps(1920, 1080, 30.0),
+            Some(6_000)
+        );
+        assert_eq!(Service::Facebook.ceiling_kbps(1280, 720, 30.0), Some(4_000));
         for s in Service::PLATFORMS {
             assert!(s.key_page().is_some_and(|u| u.starts_with("https://")));
             // Every platform's range holds its table value.
@@ -871,6 +923,30 @@ mod tests {
         );
         assert_eq!(Service::from_key("ab12-cd34-ef56"), None);
         assert_eq!(Service::from_key("rtmp://x/app"), None);
+    }
+
+    #[test]
+    fn platforms_are_recognised_from_their_servers() {
+        let from = Service::from_server;
+        assert_eq!(
+            from("rtmp://studio-rtmp.rumble.com/live"),
+            Some(Service::Rumble)
+        );
+        assert_eq!(
+            from("rtmp://rtmp.rumble.com:1935/live/"),
+            Some(Service::Rumble)
+        );
+        assert_eq!(
+            from("rtmp://push.live.tiktok.com/live"),
+            Some(Service::TikTok)
+        );
+        assert_eq!(
+            from("rtmps://live-api-s.facebook.com:443/rtmp/"),
+            Some(Service::Facebook)
+        );
+        assert_eq!(from("rtmp://notrumble.com/live"), None);
+        assert_eq!(from("rtmp://live.twitch.tv/tiktok.com"), None);
+        assert_eq!(from(""), None);
     }
 
     #[test]

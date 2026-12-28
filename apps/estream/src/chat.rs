@@ -45,6 +45,69 @@ pub fn rumble_link(channel: &str) -> Option<String> {
     (!bare.is_empty() && bare.chars().all(plain)).then(|| format!("https://rumble.com/c/{bare}"))
 }
 
+/// A Facebook page's or profile's address, from its link or its name.
+pub fn facebook_link(channel: &str) -> Option<String> {
+    let channel = channel.trim().trim_end_matches('/');
+    let bare = channel.strip_prefix("https://").unwrap_or(channel);
+    let bare = ["www.", "m.", "web."]
+        .iter()
+        .find_map(|p| bare.strip_prefix(p))
+        .unwrap_or(bare);
+    let name = match bare.strip_prefix("facebook.com/") {
+        Some(path) => path,
+        // A name of its own, not a link to another site.
+        None if bare.contains('/') => return None,
+        None => bare,
+    };
+    // A page without a name of its own is a number: profile.php?id=…
+    if let Some(id) = name.strip_prefix("profile.php?id=") {
+        let id = id.split('&').next().unwrap_or_default();
+        return (!id.is_empty() && id.chars().all(|c| c.is_ascii_digit()))
+            .then(|| format!("https://www.facebook.com/profile.php?id={id}"));
+    }
+    let name = name.split(['?', '#']).next()?.trim_start_matches('@');
+    let plain = |c: char| c.is_ascii_alphanumeric() || "/-_.".contains(c);
+    (!name.is_empty() && name.chars().all(plain))
+        .then(|| format!("https://www.facebook.com/{name}"))
+}
+
+/// Where a TikTok name's LIVE is watched, from the name or a link to it.
+pub fn tiktok_link(channel: &str) -> Option<String> {
+    let channel = channel.trim().trim_end_matches('/');
+    let name = match channel.find("tiktok.com/") {
+        Some(i) => channel[i + "tiktok.com/".len()..]
+            .split(['/', '?', '#'])
+            .next()?,
+        None => channel,
+    };
+    let name = name.trim_start_matches('@');
+    let plain = |c: char| c.is_ascii_alphanumeric() || "_.".contains(c);
+    (!name.is_empty() && name.chars().all(plain))
+        .then(|| format!("https://www.tiktok.com/@{name}/live"))
+}
+
+/// The streamed platforms whose chat Clutch can't read, as the empty chat panel says it, and the
+/// page to open instead. `dests`: each enabled destination's service and channel.
+pub fn unreadable(dests: &[(Service, &str)]) -> Option<(String, String)> {
+    let without: Vec<&(Service, &str)> = dests
+        .iter()
+        .filter(|(s, _)| matches!(s, Service::Facebook | Service::TikTok))
+        .collect();
+    let (service, channel) = without.first()?;
+    let mut names: Vec<&str> = Vec::new();
+    for (s, _) in &without {
+        let name = crate::share::platform_name(*s);
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    let url = crate::share::watch_link(*service, channel, None)
+        .ok()
+        .flatten()
+        .or_else(|| service.key_page().map(str::to_owned))?;
+    Some((names.join(" and "), url))
+}
+
 /// A Kick channel's slug from its name or link. Kick makes the slug from the user name with
 /// underscores turned into hyphens ("Nukeem_Gaming" is kick.com/nukeem-gaming), and the account
 /// connection and most people give the user name.
@@ -128,7 +191,7 @@ impl ChatUi {
             if url.is_err()
                 && matches!(
                     service,
-                    Service::Custom | Service::Facebook | Service::Rumble
+                    Service::Custom | Service::Facebook | Service::Rumble | Service::TikTok
                 )
             {
                 continue;
@@ -436,7 +499,53 @@ mod tests {
         ] {
             assert_eq!(rumble_link(bad), None, "{bad}");
         }
+        for (typed, link) in [
+            ("My.Page", "https://www.facebook.com/My.Page"),
+            (
+                "https://m.facebook.com/mypage/?ref=x",
+                "https://www.facebook.com/mypage/",
+            ),
+            (
+                "https://www.facebook.com/profile.php?id=100&sk=about",
+                "https://www.facebook.com/profile.php?id=100",
+            ),
+        ] {
+            assert_eq!(facebook_link(typed).as_deref(), Some(link));
+        }
+        for bad in ["", "two words", "https://evil.example/x"] {
+            assert_eq!(facebook_link(bad), None, "{bad}");
+        }
+        for typed in [
+            "some.one_1",
+            "@some.one_1",
+            "https://www.tiktok.com/@some.one_1/live?lang=en",
+        ] {
+            assert_eq!(
+                tiktok_link(typed).as_deref(),
+                Some("https://www.tiktok.com/@some.one_1/live")
+            );
+        }
+        for bad in ["", "two words", "https://evil.example/x"] {
+            assert_eq!(tiktok_link(bad), None, "{bad}");
+        }
         assert!(chat_url(Service::Kick, "bad name!").is_err());
+    }
+
+    #[test]
+    fn platforms_without_chat_are_named_with_a_page_to_open() {
+        assert_eq!(unreadable(&[(Service::Twitch, "me")]), None);
+        assert_eq!(
+            unreadable(&[(Service::Kick, "me"), (Service::TikTok, "me")]),
+            Some(("TikTok".into(), "https://www.tiktok.com/@me/live".into()))
+        );
+        // Without a name, the page where the stream is set up.
+        assert_eq!(
+            unreadable(&[(Service::Facebook, ""), (Service::TikTok, "me")]),
+            Some((
+                "Facebook and TikTok".into(),
+                "https://www.facebook.com/live/producer".into()
+            ))
+        );
     }
 
     #[test]
