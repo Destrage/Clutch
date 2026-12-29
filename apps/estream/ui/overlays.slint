@@ -2075,9 +2075,21 @@ export component SettingsDialog inherits Modal {
                         hint: "{setup} and {canvas} for their names, date codes like %Y-%m-%d %H-%M-%S";
                         TextField { text: root.form.filename; label: "File name pattern"; accepted(t) => { root.set-text("filename", t); } }
                     }
+                    SettingRow {
+                        label: "Record button";
+                        hint: root.form.rec-sources-only == 1
+                            ? "Records the sources with “Record with every recording” on, and no canvas. Right-click a source in the studio to turn that on"
+                            : "Records the canvas, and each source with “Record with every recording” on to a file of its own";
+                        Select {
+                            label: "What the Record button records";
+                            options: ["The canvas", "Only sources in their own files"];
+                            current-index: root.form.rec-sources-only;
+                            selected(i) => { root.set("rec-sources-only", i); }
+                        }
+                    }
                     if root.form.canvas-names.length > 1: SettingRow {
                         label: "Canvas";
-                        hint: "Also used by the replay buffer";
+                        hint: root.form.rec-sources-only == 1 ? "For the replay buffer, and the full mix in the files of sources" : "Also used by the replay buffer";
                         Select {
                             label: "Canvas to record";
                             options: root.form.rec-canvas-names;

@@ -135,7 +135,7 @@ fn a_stalled_destination_never_holds_up_the_recording() {
     }
     wait_frames(&rec, 10);
     std::thread::sleep(Duration::from_secs(3));
-    let frames = rec.stats().frames.load(Relaxed);
+    let frames = rec.stats().unwrap().frames.load(Relaxed);
     let path = rec.stop(&engine).unwrap();
     if let Ok(stream) = stream {
         stream.stop(&engine).unwrap();

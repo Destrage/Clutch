@@ -234,6 +234,8 @@ pub struct RecordingSettings {
     pub canvas: Option<CanvasId>,
     /// Record every canvas at once (one file each).
     pub all_canvases: bool,
+    /// Record only the sources taken along, each to its own file, and no canvas.
+    pub sources_only: bool,
     /// Recording size and frame rate (half = every other canvas frame).
     pub size: OutputSize,
     pub half_fps: bool,
@@ -270,6 +272,7 @@ impl Default for RecordingSettings {
             auto_remux: false,
             canvas: None,
             all_canvases: false,
+            sources_only: false,
             size: OutputSize::Canvas,
             half_fps: false,
             replay_size: OutputSize::Canvas,

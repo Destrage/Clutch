@@ -176,7 +176,7 @@ fn recording_with_nvenc_uses_gpu_frames() {
     };
     let rec = estream_media::Recording::start(&engine, &settings).unwrap();
     std::thread::sleep(Duration::from_secs(2));
-    let stats = rec.stats().clone();
+    let stats = rec.stats().unwrap().clone();
     let path = rec.stop(&engine).unwrap();
     assert!(
         stats.gpu_frames.load(std::sync::atomic::Ordering::Relaxed),

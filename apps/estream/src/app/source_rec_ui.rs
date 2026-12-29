@@ -22,6 +22,8 @@ pub(super) struct SourceRecs {
 struct Finishing {
     name: String,
     path: PathBuf,
+    /// When the recording started that ended with this source.
+    last_of: Option<Instant>,
     done: std::sync::mpsc::Receiver<Result<PathBuf, estream_media::MediaError>>,
 }
 
@@ -100,6 +102,23 @@ impl App {
             }
         }
         (along, out)
+    }
+
+    /// Why the Record button has nothing to record while it records only sources.
+    pub(super) fn no_source_to_record(&self) -> String {
+        let snapshot = self.engine.as_ref().map(|e| e.snapshot());
+        let marked = snapshot.is_some_and(|s| {
+            let mut marked = s.sources.iter().filter(|s| s.record);
+            marked.any(|s| self.records_source(s.id))
+        });
+        if marked {
+            "The sources to record are being recorded already".into()
+        } else {
+            "Nothing to record: Record takes only sources, and none has “Record with every \
+             recording” on. Right-click a source to turn it on, or pick the canvas in Settings → \
+             Recording"
+                .into()
+        }
     }
 
     /// The source of a row in the source list (`id` of its item), or of the selected item.
@@ -250,12 +269,20 @@ impl App {
             return;
         };
         let (name, path) = (rec.name.clone(), rec.path.clone());
+        // Without a canvas, the recording ends with its last source.
+        let mut last_of = None;
+        if self.recording.as_ref().is_some_and(|r| r.file_count() == 0) {
+            self.recording = None;
+            self.record_arm.clear();
+            last_of = self.markers.take().map(|(_, started, _)| started);
+        }
         if self.source_recs.armed == Some(source) {
             self.source_recs.armed = None;
         }
         self.source_recs.finishing.push(Finishing {
             name: name.clone(),
             path,
+            last_of,
             done: rec.stop_in_background(engine),
         });
         if let Some(why) = why {
@@ -289,12 +316,20 @@ impl App {
                 Err(std::sync::mpsc::TryRecvError::Empty) => return true,
                 Err(_) => Err("it ended unexpectedly".into()),
             };
-            done.push((f.name.clone(), result));
+            done.push((f.name.clone(), f.last_of, result));
             false
         });
-        for (name, result) in done {
+        for (name, last_of, result) in done {
             match result {
                 Ok(path) => {
+                    if let Some(started) = last_of {
+                        self.last_recording = Some(path.clone());
+                        self.finished_recordings
+                            .push((path.clone(), started, Instant::now()));
+                        if self.finished_recordings.len() > 8 {
+                            self.finished_recordings.remove(0);
+                        }
+                    }
                     self.toast(format!("Saved {}", path.display()), false);
                     self.last_output = Some(path);
                     self.refresh_recordings();
@@ -348,6 +383,7 @@ impl App {
                 self.source_recs.finishing.push(Finishing {
                     name: rec.name.clone(),
                     path: rec.path.clone(),
+                    last_of: None,
                     done: rec.stop_in_background(engine),
                 });
             }
@@ -405,7 +441,7 @@ fn clock_time(t: Duration) -> String {
 }
 
 /// The reason without the "engine error" in front of it.
-fn plain(e: &estream_media::MediaError) -> String {
+pub(super) fn plain(e: &estream_media::MediaError) -> String {
     match e {
         estream_media::MediaError::Engine(why) => why.clone(),
         e => e.to_string(),

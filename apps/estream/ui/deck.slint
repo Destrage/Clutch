@@ -191,6 +191,8 @@ export component LiveDeck inherits Rectangle {
     callback commit();
     callback toggle-mute(string);
     callback clip-now();
+    /// The Record button records sources and no canvas.
+    in property <bool> record-sources-only;
     callback toggle-record();
     callback end-stream();
     callback edit-layout();
@@ -730,7 +732,7 @@ export component LiveDeck inherits Rectangle {
                             alignment: end;
                             spacing: 8px;
                             Button {
-                                text: !root.recording ? "Record" : root.record-armed ? "Click again to stop" : "Recording  " + root.record-time;
+                                text: !root.recording ? (root.record-sources-only ? "Record sources" : "Record") : root.record-armed ? "Click again to stop" : "Recording  " + root.record-time;
                                 kind: root.recording ? "live" : "default";
                                 has-icon: true;
                                 icon: Icons.circle;

@@ -523,6 +523,8 @@ export struct SettingsForm {
     replay-seconds: float,
     /// Sources recorded on their own: size (0 their own, 1 1080p, 2 720p), frame rate (0 canvas,
     /// 1 half), behind see-through parts (0 black, 1 green, 2 blue, 3 white).
+    /// 0 the canvas, 1 only sources.
+    rec-sources-only: int,
     source-size: int,
     source-rate: int,
     source-background: int,

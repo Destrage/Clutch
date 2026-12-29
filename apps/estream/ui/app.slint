@@ -204,6 +204,8 @@ export component AppWindow inherits Window {
     in-out property <int> wizard-current;
     in property <bool> recording;
     in property <string> record-time;
+    /// The Record button records sources and no canvas.
+    in property <bool> record-sources-only;
     in property <bool> replay-active;
     in property <int> vcam-state;
     in property <string> vcam-tooltip;
@@ -703,6 +705,7 @@ export component AppWindow inherits Window {
                 redo => { root.action("redo"); }
                 toggle-theme => { root.toggle-theme(); }
                 recording: root.recording;
+                record-sources-only: root.record-sources-only;
                 record-time: root.record-time;
                 replay-active: root.replay-active;
                 vcam-state: root.vcam-state;
@@ -1119,6 +1122,7 @@ export component AppWindow inherits Window {
             open-stats => { root.action("stats"); }
             open-destinations => { root.live-panel-open = true; }
             recording: root.recording;
+            record-sources-only: root.record-sources-only;
             record-time: root.record-time;
             replay-active: root.replay-active;
             clip-hotkey: root.clip-hotkey;

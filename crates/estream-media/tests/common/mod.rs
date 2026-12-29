@@ -27,7 +27,7 @@ pub fn shared_runner() -> bool {
 /// first frame reaches the encoder, which takes longer on CI runners that render on the CPU, so
 /// a fixed sleep isn't enough there. A failed output panics with its own error.
 pub fn wait_frames(rec: &Recording, frames: u64) {
-    let stats = rec.stats();
+    let stats = rec.stats().unwrap();
     let start = Instant::now();
     while stats.frames.load(Ordering::Relaxed) < frames {
         if let Some(e) = stats.error.lock().unwrap().clone() {

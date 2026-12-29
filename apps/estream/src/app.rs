@@ -6966,7 +6966,7 @@ impl App {
         if dests.iter().any(|d| d.enabled && on(d.stream.canvas)) {
             tags.push("Stream");
         }
-        if rec.all_canvases || on(rec.canvas) {
+        if !rec.sources_only && (rec.all_canvases || on(rec.canvas)) {
             tags.push("Record");
         }
         if self.replay.is_some() && on(rec.canvas) {
@@ -9403,6 +9403,12 @@ impl App {
             self.settings.recording.setup = self.collection_name();
             let (along, mut left_out) = self.sources_to_take_along();
             let settings = &self.settings.recording;
+            let only_sources = settings.sources_only;
+            if only_sources && along.is_empty() {
+                let why = self.no_source_to_record();
+                self.toast(why, true);
+                return;
+            }
             match estream_media::Recording::start_with(engine, settings, &along) {
                 Ok(mut rec) => {
                     left_out.append(&mut rec.left_out);
@@ -9417,17 +9423,25 @@ impl App {
                         .iter()
                         .map(|(name, why)| format!("not “{name}”: {why}"))
                         .collect();
-                    let with = match sources {
-                        0 => String::new(),
-                        1 => " with 1 source in its own file".into(),
-                        n => format!(" with {n} sources in their own files"),
+                    let started = match (only_sources, sources) {
+                        (true, 1) => "Recording 1 source, without the canvas".into(),
+                        (true, n) => format!("Recording {n} sources, without the canvas"),
+                        (false, 0) => "Recording started".into(),
+                        (false, 1) => "Recording started with 1 source in its own file".into(),
+                        (false, n) => {
+                            format!("Recording started with {n} sources in their own files")
+                        }
                     };
                     if missing.is_empty() {
-                        self.toast(format!("Recording started{with}"), false);
+                        self.toast(started, false);
                     } else {
                         let missing = missing.join(", ");
-                        self.toast(format!("Recording started{with}, but {missing}"), true);
+                        self.toast(format!("{started}, but {missing}"), true);
                     }
+                }
+                Err(e) if only_sources => {
+                    let why = source_rec_ui::plain(&e);
+                    self.toast(format!("Couldn't start recording: {why}"), true)
                 }
                 Err(e) => {
                     let hint = self.recording_canvas_hint(&e);
@@ -11022,7 +11036,8 @@ impl App {
         let failed = self
             .recording
             .as_ref()
-            .and_then(|r| r.stats().error.lock().ok().and_then(|e| e.clone()));
+            .and_then(|r| r.canvas_stats())
+            .and_then(|s| s.error.lock().ok().and_then(|e| e.clone()));
         if let Some(error) = failed {
             if let (Some(engine), Some(rec)) = (&self.engine, self.recording.take()) {
                 let _ = rec.stop(engine);
@@ -11032,6 +11047,7 @@ impl App {
         self.tick_source_recs(&w);
         self.update_stream();
         w.set_recording(self.recording.is_some());
+        w.set_record_sources_only(self.settings.recording.sources_only);
         w.set_replay_active(self.replay.is_some());
         // Clip mode buffers too, so "Clip that" works with either.
         w.set_clip_ready(self.replay.is_some() || self.clipper.buffering());
@@ -11062,7 +11078,8 @@ impl App {
         w.set_record_time(
             format!("{:02}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60).into(),
         );
-        let stats = rec.stats();
+        // The last source of a recording without a canvas just ended.
+        let Some(stats) = rec.stats() else { return };
         let bytes = stats.bytes.load(std::sync::atomic::Ordering::Relaxed);
         let dropped = stats.dropped.load(std::sync::atomic::Ordering::Relaxed);
         let mbps = if secs > 0 {
@@ -11408,6 +11425,7 @@ impl App {
             replay_seconds: r.replay_seconds as f32,
             source_size: r.source_size.index() as i32,
             source_rate: r.source_half_fps as i32,
+            rec_sources_only: r.sources_only as i32,
             source_background: SOURCE_BACKGROUNDS
                 .iter()
                 .position(|c| *c == r.source_background)
@@ -12874,6 +12892,7 @@ impl App {
             "replay-rate" => r.replay_half_fps = i == 1,
             "auto-remux" => r.auto_remux = value > 0.5,
             "source-tracks" => r.source_tracks = value > 0.5,
+            "rec-sources-only" => r.sources_only = i == 1,
             "source-size" => r.source_size = estream_media::SourceSize::from_index(i),
             "source-rate" => r.source_half_fps = i == 1,
             "source-background" => {
@@ -13692,8 +13711,8 @@ impl App {
         let hardware =
             |s: &estream_media::OutputStats| estream_media::encode::is_hardware(&encoder_name(s));
         let mut outputs = Vec::new();
-        if let Some(rec) = &self.recording {
-            let s = rec.stats();
+        // Sources have counters of their own below.
+        if let Some(s) = self.recording.as_ref().and_then(|r| r.canvas_stats()) {
             outputs.push(OutputCounters {
                 key: "record".into(),
                 name: "Recording".into(),
@@ -18125,18 +18144,15 @@ impl estream_api::Studio for App {
                         .sum(),
                 }
             }
-            Output::Record => match &self.recording {
-                Some(rec) => {
-                    let stats = rec.stats();
-                    OutputStatus {
-                        active: true,
-                        reconnecting: false,
-                        duration: rec.elapsed(),
-                        bytes: stats.bytes.load(Relaxed),
-                        skipped_frames: stats.dropped.load(Relaxed),
-                        total_frames: stats.frames.load(Relaxed),
-                    }
-                }
+            Output::Record => match self.recording.as_ref().and_then(|r| Some((r, r.stats()?))) {
+                Some((rec, stats)) => OutputStatus {
+                    active: true,
+                    reconnecting: false,
+                    duration: rec.elapsed(),
+                    bytes: stats.bytes.load(Relaxed),
+                    skipped_frames: stats.dropped.load(Relaxed),
+                    total_frames: stats.frames.load(Relaxed),
+                },
                 None => OutputStatus::default(),
             },
             Output::ReplayBuffer => OutputStatus {

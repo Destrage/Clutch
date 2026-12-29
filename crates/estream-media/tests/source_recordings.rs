@@ -319,6 +319,51 @@ fn record_takes_the_marked_sources_along_from_the_same_moment() {
 }
 
 #[test]
+fn only_sources_are_recorded_without_a_canvas() {
+    let shown = def("Shown", "ramp", json!({}));
+    let other = def("Other", "ramp", json!({ "width": 320, "height": 180 }));
+    let broken = def("Unplugged", "ramp", json!({ "ready": false }));
+    let (a, b, c) = (shown.id, other.id, broken.id);
+    let engine = engine(vec![shown, other, broken]);
+    until(|| {
+        engine
+            .source_infos()
+            .get(&b)
+            .is_some_and(|i| i.drawn.is_some())
+    });
+    let picture = |p: &Path| probe(p).video.map(|(_, w, h)| (w, h)).unwrap();
+    let dir = temp_dir("only-sources");
+    let only = RecordingSettings {
+        sources_only: true,
+        all_canvases: true,
+        ..settings(&dir)
+    };
+
+    // Nothing to record: no recording and no file.
+    assert!(Recording::start_with(&engine, &only, &[]).is_err());
+    let why = Recording::start_with(&engine, &only, &[c]).err().unwrap();
+    assert!(why.to_string().contains("Unplugged"), "{why}");
+    assert!(std::fs::read_dir(&dir).map_or(true, |mut d| d.next().is_none()));
+
+    let mut rec = Recording::start_with(&engine, &only, &[c, a, b]).unwrap();
+    assert_eq!((rec.file_count(), rec.left_out.len()), (2, 1));
+    assert!(rec.canvas_stats().is_none());
+    assert_eq!(rec.path, rec.sources[0].path);
+    for s in &rec.sources {
+        wait(s.stats(), 40);
+    }
+    // The first one ends by itself; the other stands for the recording from then on.
+    let first = rec.sources.remove(0);
+    let first = first.stop_in_background(&engine).recv().unwrap().unwrap();
+    wait(rec.stats().unwrap(), 60);
+    let paths = rec.stop_all(&engine).unwrap();
+    assert_eq!(paths.len(), 1);
+    assert_eq!(picture(&first), (640, 360));
+    assert_eq!(picture(&paths[0]), (320, 180));
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+}
+
+#[test]
 fn a_source_that_changes_size_or_goes_away_keeps_a_whole_file() {
     let shown = def("Shown", "ramp", json!({}));
     let window = def("Window", "ramp", json!({ "width": 640, "height": 360 }));
@@ -482,8 +527,8 @@ fn cost_next_to_a_canvas() {
             rec.file_count(),
             t.total.avg.as_secs_f64() * 1e3,
             t.total.p95.as_secs_f64() * 1e3,
-            rec.stats().dropped.load(Ordering::Relaxed),
-            rec.stats().encoder.lock().unwrap(),
+            rec.stats().unwrap().dropped.load(Ordering::Relaxed),
+            rec.stats().unwrap().encoder.lock().unwrap(),
         );
         rec.stop_all(&engine).unwrap();
         engine.shutdown();
