@@ -360,7 +360,8 @@ def survivor():
 # ------------------------------------------------ parts for "create your own"
 #
 # Every head is closed, hides a face by itself, and has its front at the same place, so all parts fit
-# all heads: eyes around (+-.36, -.92, .2), the mouth around (0, -.93, -.45), hats from z = .6 up.
+# all heads: eyes around (+-.36, -.92, .2), the mouth around (0, -.93, -.45), hats from z = .72 up, above the
+# eyebrows. A longer head stretches the hats that follow it closely (`FITTED` in recipe.rs).
 
 def head_round(): core(dict(x=1.02, y=1.0, z=1.1, sq=1, taper=.04), M('f0b98c', .5, main=True)); ears('f0b98c')
 def head_square(): box((0, 0, 0), (.96, .94, 1.02), M('f0b98c', .55, main=True), bev=.6, seg=10)
@@ -377,7 +378,7 @@ def ears(color):
     for sx in (-1, 1): ball((sx * 1.0, 0, .02), (.12, .17, .24), M(color, .5, main=True))
 
 
-def brow_pair(z=.52, a=8, w=.2): brows(-1.0, z, M('2a1c14', .7), a=a, w=w)
+def brow_pair(z=.52, a=8, w=.2): brows(-.95, z, M('2a1c14', .7), a=a, w=w)
 def eyes_big():
     look = M('3c78e8', .1, main=True)
     for sx, name in ((-1, 'eye_r'), (1, 'eye_l')):
@@ -406,7 +407,7 @@ def eyes_glow():
 def eyes_one():
     c = (0, -.9, .24); role('eye_l', c); ball(c, (.42, .2, .42), W); role('iris_l', c)
     ball((0, -1.06, .24), (.21, .07, .23), M('7ad03a', .1, main=True)); ball((0, -1.1, .24), (.11, .05, .13), K); ball((.08, -1.14, .35), .045, M('ffffff', .1, glow=.6))
-    role('brow_l', (0, -1.0, .76)); box((0, -1.0, .76), (.34, .07, .06), M('2a1c14', .7), bev=.05); role()
+    role('brow_l', (0, -.86, .7)); box((0, -.86, .7), (.34, .07, .06), M('2a1c14', .7), bev=.05); role()
 
 
 def mouth_simple(): mouth(-.93, -.45, .28, .18)
@@ -425,32 +426,56 @@ def mouth_beak():
     y = M('f5a020', .4); cyl((0, -1.05, -.28), .24, .42, y, (102, 0, 0), top=.04); role('jaw'); cyl((0, -.98, -.42), .18, .28, y, (92, 0, 0), top=.04); role()
 
 
+def dome(mats, front, back, top=1.42, x=1.1, y=1.1, n=72, h=12, cut=6):
+    """A cap that sits higher in front than behind, made of `cut` panels with seams between them."""
+    def at(a, t): rim = (front + back) / 2 + (front - back) / 2 * math.cos(a); c = max(0, math.cos(t)) ** .72; return Vector((x * c * math.sin(a), -y * c * math.cos(a), rim + (top - rim) * math.sin(t)))
+    for s in range(cut):
+        w = n // cut; vs = [at(R(360 / n * (s * w + i)), R(90 * j / h)) for j in range(h + 1) for i in range(w + 1)]
+        surface(vs, [(j * (w + 1) + i, j * (w + 1) + i + 1, (j + 1) * (w + 1) + i + 1, (j + 1) * (w + 1) + i) for j in range(h) for i in range(w)], mats[s % len(mats)], .03)
+    return at
+def tube(pts, r, m, closed=False, flat=None, n=10):
+    """A smooth band along `pts`; `flat` makes it that wide along y instead of round."""
+    vs, fs, k = [], [], len(pts)
+    for i, p in enumerate(pts):
+        a, b = (pts[i - 1], pts[(i + 1) % k]) if closed else (pts[max(0, i - 1)], pts[min(k - 1, i + 1)])
+        d = (b - a).normalized(); side = Vector((0, 1, 0)) if flat else d.cross(Vector((0, 0, 1)) if abs(d.z) < .9 else Vector((0, 1, 0))).normalized(); up = side.cross(d).normalized()
+        for j in range(n): q = 2 * math.pi * j / n; f = lambda v: math.copysign(abs(v) ** (.5 if flat else 1), v); vs.append(p + side * f(math.cos(q)) * (flat or r) + up * f(math.sin(q)) * r)
+    for i in range(k if closed else k - 1):
+        for j in range(n): a, b, c = i * n, ((i + 1) % k) * n, (j + 1) % n; fs.append((a + j, a + c, b + c, b + j))
+    if not closed: fs += [tuple(range(n))[::-1], tuple(range((k - 1) * n, k * n))]
+    o = surface(vs, fs, m); import bmesh
+    b = bmesh.new(); b.from_mesh(o.data); bmesh.ops.recalc_face_normals(b, faces=b.faces); b.to_mesh(o.data); b.free(); return o
+def rim(at, r, m): tube([at(R(5 * i), 0) for i in range(72)], r, m, True)
 def hat_cap():
-    c = M('d8293a', .7, main=True); ball((0, 0, .58), (1.1, 1.08, .66), c); plate(dict(x=1.1, y=1.08, z=1.2, sq=1, taper=0), [(-50, 38), (50, 38), (46, 30), (-46, 30)], c, off=.02, thick=.5, rnd=.4); ball((0, 0, 1.24), .08, c)
+    c, d = M('d8293a', .7, main=True), M('7a1420', .75); at = dome([c], .76, .34); rim(at, .03, c); ball((0, 0, 1.45), (.09, .09, .045), c)
+    for i in range(6): tube([at(R(60 * i), R(90 * j / 14)) * 1.028 for j in range(14)], .012, d)
+    for i in range(6): p = at(R(60 * i + 30), R(50)); ball(p * 1.03, .028, d)
+    # The visor: starts under the front panels, reaches forward and curves down at the sides.
+    def visor(m, lift, inset):
+        vs, nx, ny = [], 32, 10
+        for j in range(ny + 1):
+            for i in range(nx + 1): u = 2 * i / nx - 1; v = j / ny; p = at(R(62 * u), 0); e = max(0, 1 - abs(u) ** 2.6) ** .6; vs.append((p.x * (.98 + .03 * v * e), p.y * .98 - v * (.74 - inset) * e, p.z + lift * e - v * e * (.03 + .24 * abs(u) ** 1.5)))
+        surface(vs, [(j * (nx + 1) + i, (j + 1) * (nx + 1) + i, (j + 1) * (nx + 1) + i + 1, j * (nx + 1) + i + 1) for j in range(ny) for i in range(nx)], m, .045)
+    visor(c, 0, 0); visor(d, -.03, .03)
 def hat_propeller():
-    r, y, b = M('d8293a', .6, main=True), M('ffd23c', .6), M('3c78e8', .5)
-    for i in range(8):
-        # Eight wedges in two colors.
-        vs, fs = [], []
-        for j in range(9):
-            for n in range(7): a, t = R(i * 45 + n * 7.5), R(j * 11.25); vs.append((1.09 * math.cos(t) * math.sin(a), 1.07 * math.cos(t) * math.cos(a), .56 + .68 * math.sin(t)))
-        for j in range(8):
-            for n in range(6): q = j * 7 + n; fs.append((q, q + 7, q + 8, q + 1))
-        surface(vs, fs, r if i % 2 else y)
-    tor((0, 0, .56), 1.07, .06, r); cyl((0, 0, 1.36), .04, .3, b); ball((0, 0, 1.52), .08, y)
-    for sx in (-1, 1): ball((sx * .36, 0, 1.52), (.34, .12, .035), b, (sx * 18, 0, 0))
+    r, y, b = M('d8293a', .6, main=True), M('ffd23c', .6), M('3c78e8', .5); at = dome([r, y], .76, .44, cut=8); rim(at, .055, r); cyl((0, 0, 1.52), .04, .26, b); ball((0, 0, 1.68), .08, y)
+    for sx in (-1, 1): ball((sx * .36, 0, 1.68), (.34, .12, .035), b, (sx * 18, 0, 0))
 def hat_top():
-    c, b = M('1c1a24', .5, main=True), M('d8293a', .5); cyl((0, 0, .74), 1.42, .09, c); cyl((0, 0, 1.3), .92, 1.1, c, top=1.0); cyl((0, 0, .9), .945, .22, b)
+    c, b = M('1c1a24', .5, main=True), M('d8293a', .5); cyl((0, 0, .8), 1.4, .07, c); tube([Vector((1.4 * math.sin(R(5 * i)), -1.4 * math.cos(R(5 * i)), .8 + .04 * math.sin(R(5 * i)) ** 2)) for i in range(72)], .05, c, True); cyl((0, 0, 1.36), .92, 1.1, c, top=1.0); cyl((0, 0, .95), .945, .22, b)
 def hat_crown():
-    g = M('ffc53a', .22, .95, main=True); tor((0, 0, .72), .94, .09, g); cyl((0, 0, .84), .95, .24, g, top=.97)
-    for i in range(9): a = R(i * 40); p = (.96 * math.sin(a), -.96 * math.cos(a)); cyl((p[0], p[1], 1.12), .17, .42, g, top=.02); ball((p[0] * 1.01, p[1] * 1.01, 1.35), .07, M(('e0304a', '3c78e8', '38c070')[i % 3], .1, 0, 1)); ball((p[0] * 1.04, p[1] * 1.04, .84), .055, M('ffffff', .1, 0, 1))
+    g, v = M('ffc53a', .22, .95, main=True), M('a01c3a', .85); tor((0, 0, .83), .95, .07, g); cyl((0, 0, .95), .95, .26, g, top=.98); tor((0, 0, 1.08), .98, .035, g)
+    # Velvet inside, so that it sits on the head instead of around it.
+    ball((0, 0, .95), (.93, .93, .45), v)
+    for i in range(9): a = R(i * 40); p = (.98 * math.sin(a), -.98 * math.cos(a)); cyl((p[0], p[1], 1.25), .17, .4, g, top=.02); ball((p[0] * 1.01, p[1] * 1.01, 1.47), .07, M(('e0304a', '3c78e8', '38c070')[i % 3], .1, 0, 1)); ball((p[0] * 1.02, p[1] * 1.02, .95), .055, M('ffffff', .1, 0, 1))
 def hat_party():
     c = M('8a5cf0', .5, main=True); cyl((0, 0, 1.36), .66, 1.2, c, top=.03); ball((0, 0, 1.98), .15, M('ffd23c', .8))
     for i in range(14): t = i / 14; a = R(i * 137.5); r = .66 * (1 - t) + .03 * t; ball((r * math.sin(a), -r * math.cos(a), .82 + t * 1.08), .06, M(('ffd23c', '59d8ff', 'ff7ab0')[i % 3], .5))
 def hat_headphones():
-    c, d = M('30343e', .35, .2, 1, main=True), M('14161a', .7)
-    for i in range(61): a = R(-90 + i * 3); ball((1.2 * math.sin(a), 0, .12 + 1.2 * math.cos(a)), (.09, .13, .09), c)
-    for sx in (-1, 1): cyl((sx * 1.12, 0, .08), .34, .2, d, (0, 90, 0)); cyl((sx * 1.24, 0, .08), .29, .12, c, (0, 90, 0)); cyl((sx * 1.31, 0, .08), .12, .04, M('4af0ff', .3, glow=1.3), (0, 90, 0))
+    c, d = M('30343e', .35, .2, 1, main=True), M('14161a', .8); arc = lambda x, z, most, n=48: [Vector((x * math.sin(R(-most + 2 * most * i / n)), 0, .08 + z * math.cos(R(-most + 2 * most * i / n)))) for i in range(n + 1)]
+    # The padding rests on the head.
+    tube(arc(1.2, 1.17, 88), .035, c, flat=.15); tube(arc(1.13, 1.1, 48), .05, d, flat=.13)
+    for sx in (-1, 1):
+        box((sx * 1.21, 0, .3), (.045, .1, .22), M('b8bec8', .3, .8), bev=.03); ball((sx * 1.08, 0, .06), (.13, .34, .38), d); cyl((sx * 1.2, 0, .06), .31, .16, c, (0, 90, 0), bev=.06); cyl((sx * 1.29, 0, .06), .13, .04, M('4af0ff', .3, glow=1.3), (0, 90, 0))
 def hat_horns():
     m = M('f2e4c4', .4, main=True)
     for sx in (-1, 1):
@@ -463,8 +488,12 @@ def hat_ears():
     f = M('6e7690', .65, main=True)
     for sx in (-1, 1): cyl((sx * .62, .05, 1.02), .42, .75, f, (0, sx * 18, 0), top=.04); cyl((sx * .61, -.14, .97), .27, .5, M('f090a0', .5), (8, sx * 18, 0), top=.03)
 def hat_mohawk():
-    c = M('ff4a9a', .7, main=True)
-    for i in range(9): a = R(-52 + i * 18); cyl((0, .98 * math.sin(a), 1.02 * math.cos(a) + .12), .19, .62, c, (-math.degrees(a), 0, 0), top=.03, bev=0)
+    # Tufts of hair in one row, from the forehead to the neck, leaning back.
+    c, d = M('ff4a9a', .7, main=True), M('d8307c', .75)
+    for i in range(22):
+        a = R(-38 + i * 7.2); n = Vector((0, math.sin(a), math.cos(a))); p = Vector((0, .98 * n.y, 1.06 * n.z)); up = (n + Vector((0, .35, 0))).normalized(); l = .62 * (.72 + .28 * math.sin(math.pi * min(1, i / 16))) * (1 if i % 2 else .86)
+        o = cyl(p + up * l * .42, .2, l, d if i % 3 == 2 else c, [math.degrees(q) for q in up.to_track_quat('Z', 'X').to_euler()], top=.03, bev=0); o.scale = (1, .55, 1)
+    tube([Vector((0, .97 * math.sin(R(-44 + 6 * i)), 1.08 * math.cos(R(-44 + 6 * i)))) for i in range(27)], .11, c)
 
 
 def extra_glasses():

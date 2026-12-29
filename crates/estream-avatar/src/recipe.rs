@@ -106,6 +106,11 @@ const CHOICES: &[Choice] = choices![
     Extra "extra_bandana" "Bandana",
 ];
 
+/// Hats that lie close on the head, and how much taller the long head is above `BROW`.
+const FITTED: [&str; 2] = ["hat_headphones", "hat_mohawk"];
+const BROW: f32 = 0.6;
+const LONG: f32 = 1.44;
+
 /// One chosen part.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -197,6 +202,11 @@ impl Recipe {
                         part.material.glow = c.map(|c| c * 1.8);
                     }
                     part.material.color = c;
+                }
+                if FITTED.contains(&choice.id) && self.head.part == "head_long" {
+                    for v in &mut part.mesh.vertices {
+                        v.position[1] += (v.position[1] - BROW).max(0.0) * (LONG - 1.0);
+                    }
                 }
                 // The camera's own color setting changes the head.
                 part.main &= slot == Slot::Head;
