@@ -43,6 +43,7 @@ mod motion_ui;
 mod shared_macros;
 mod shared_variables;
 mod soundboard_ui;
+mod source_rec_ui;
 
 pub type Shared = Rc<RefCell<App>>;
 
@@ -331,6 +332,8 @@ pub struct App {
     pending_start: Option<PendingStart>,
     /// Turning an avatar off on air, waiting for the answer.
     pending_uncover: Option<crate::avatar::Pending>,
+    /// Sources recorded to files of their own.
+    source_recs: source_rec_ui::SourceRecs,
     /// The "My characters" window while it is open.
     characters: Option<characters_ui::Characters>,
     /// Sources known to show an avatar's camera without one (each is announced once).
@@ -1573,6 +1576,7 @@ impl App {
             details_key_wait: None,
             pending_start: None,
             pending_uncover: None,
+            source_recs: Default::default(),
             characters: None,
             bare_twins: Vec::new(),
             open_accounts: false,
@@ -3614,7 +3618,7 @@ impl App {
 
     /// Why setups can't be switched right now, if they can't.
     fn setup_busy(&self) -> Option<&'static str> {
-        if self.stream.is_some() || self.recording.is_some() {
+        if self.stream.is_some() || self.recording_any() {
             Some("Stop streaming and recording before you switch setups")
         } else if self.replay.is_some() {
             Some("Stop the replay buffer before you switch setups")
@@ -3810,7 +3814,7 @@ impl App {
 
     /// Opens Import from OBS with the collections and profiles found on this PC.
     pub fn open_obs_import(&mut self) {
-        if self.stream.is_some() || self.recording.is_some() || self.replay.is_some() {
+        if self.stream.is_some() || self.recording_any() || self.replay.is_some() {
             self.toast(
                 "Stop streaming, recording and the replay buffer before you import".into(),
                 true,
@@ -4630,6 +4634,7 @@ impl App {
                 let _ = stream.stop(engine);
             }
         }
+        self.shutdown_source_recs();
         if let Some(w) = self.window() {
             // Closed while a clip is in fullscreen: keep the size from before it.
             self.settings.window = Some(match self.clip_fullscreen {
@@ -4718,7 +4723,7 @@ impl App {
         // A lighter preview while live or recording (the Basic profile); outputs keep
         // the canvas rate.
         let cap = self.settings.preview_live_fps;
-        let picture_every = if cap > 0 && (self.stream.is_some() || self.recording.is_some()) {
+        let picture_every = if cap > 0 && (self.stream.is_some() || self.recording_any()) {
             picture_every.max(Duration::from_secs(1) / cap)
         } else {
             picture_every
@@ -4892,7 +4897,7 @@ impl App {
         self.tick_clips_view();
         self.tick_overlays();
         self.tick_characters();
-        crate::export_pace::set_live(self.stream.is_some() || self.recording.is_some());
+        crate::export_pace::set_live(self.stream.is_some() || self.recording_any());
         self.tick_montages();
         self.tick_shorts();
         self.tick_soundboard();
@@ -5060,7 +5065,7 @@ impl App {
 
     /// "Restart to update": installs now, unless something is being recorded or streamed.
     pub fn update_restart(&mut self) {
-        if self.recording.is_some() || !self.stream_dests.is_empty() {
+        if self.recording_any() || !self.stream_dests.is_empty() {
             self.toast(
                 "Finish recording or streaming first. The update also installs when you close Clutch."
                     .into(),
@@ -5520,6 +5525,7 @@ impl App {
                 &snapshot,
                 &infos,
                 self.selection,
+                &|s| self.source_marks(s),
             );
         }
         sync_model(&self.layers_model, layers);
@@ -5651,8 +5657,13 @@ impl App {
             .and_then(|e| e.registry().get(kind).map(|t| t.name.clone()))
             .unwrap_or_else(|| kind_label(kind).to_owned());
         let t = &item.transform;
+        let mark = source.map(|s| self.source_marks(s)).unwrap_or_default();
         let mut inspect = Inspect {
             has: true,
+            recordable: mark.recordable,
+            recording: mark.recording,
+            stop_armed: mark.armed,
+            record_always: source.is_some_and(|s| s.record),
             id: id_str(item.id),
             name: name.into(),
             kind: kind.into(),
@@ -9357,7 +9368,7 @@ impl App {
                     let message = match paths.as_slice() {
                         [one] => format!("Saved {}", one.display()),
                         many => format!(
-                            "Saved {} files (one per canvas) in {}",
+                            "Saved {} files in {}",
                             many.len(),
                             many.first()
                                 .and_then(|p| p.parent())
@@ -9390,15 +9401,33 @@ impl App {
         } else {
             // Recordings are named after the open setup.
             self.settings.recording.setup = self.collection_name();
-            match estream_media::Recording::start(engine, &self.settings.recording) {
-                Ok(rec) => {
+            let (along, mut left_out) = self.sources_to_take_along();
+            let settings = &self.settings.recording;
+            match estream_media::Recording::start_with(engine, settings, &along) {
+                Ok(mut rec) => {
+                    left_out.append(&mut rec.left_out);
                     self.markers = Some((
                         rec.path.clone(),
                         Instant::now(),
                         estream_clips::markers::Markers::default(),
                     ));
+                    let sources = rec.sources.len();
                     self.recording = Some(rec);
-                    self.toast("Recording started".into(), false);
+                    let missing: Vec<String> = left_out
+                        .iter()
+                        .map(|(name, why)| format!("not “{name}”: {why}"))
+                        .collect();
+                    let with = match sources {
+                        0 => String::new(),
+                        1 => " with 1 source in its own file".into(),
+                        n => format!(" with {n} sources in their own files"),
+                    };
+                    if missing.is_empty() {
+                        self.toast(format!("Recording started{with}"), false);
+                    } else {
+                        let missing = missing.join(", ");
+                        self.toast(format!("Recording started{with}, but {missing}"), true);
+                    }
                 }
                 Err(e) => {
                     let hint = self.recording_canvas_hint(&e);
@@ -9407,6 +9436,8 @@ impl App {
             }
         }
         self.update_outputs();
+        // The marks in the source list.
+        self.refresh();
     }
 
     fn toggle_replay(&mut self) {
@@ -9600,7 +9631,7 @@ impl App {
             &self.gpu,
             &self.settings,
             &self.clipper.library,
-            self.recording.as_ref(),
+            self.files_being_written(),
         );
         if wizard {
             self.montage_ui.new_with_clips(&ctx, Vec::new());
@@ -9621,7 +9652,7 @@ impl App {
             &self.gpu,
             &self.settings,
             &self.clipper.library,
-            self.recording.as_ref(),
+            self.files_being_written(),
         );
         w.set_montage_form(self.montage_ui.form(&ctx));
     }
@@ -9640,7 +9671,7 @@ impl App {
             &self.gpu,
             &self.settings,
             &self.clipper.library,
-            self.recording.as_ref(),
+            self.files_being_written(),
         );
         let (changed, effects) = self.montage_ui.tick(&ctx);
         self.montage_effects(effects);
@@ -9690,7 +9721,7 @@ impl App {
             &self.gpu,
             &self.settings,
             &self.clipper.library,
-            self.recording.as_ref(),
+            self.files_being_written(),
         );
         let effects = self.montage_ui.action(&ctx, field, index, value);
         self.montage_effects(effects);
@@ -9703,7 +9734,7 @@ impl App {
             &self.gpu,
             &self.settings,
             &self.clipper.library,
-            self.recording.as_ref(),
+            self.files_being_written(),
         );
         let effects = self.montage_ui.text(&ctx, field, text);
         self.montage_effects(effects);
@@ -9723,7 +9754,7 @@ impl App {
             &self.gpu,
             &self.settings,
             &self.clipper.library,
-            self.recording.as_ref(),
+            self.files_being_written(),
         );
         let effects = self.montage_ui.key(&ctx, text, ctrl, shift);
         self.montage_effects(effects);
@@ -9838,7 +9869,7 @@ impl App {
             &self.gpu,
             &self.settings,
             &self.clipper.library,
-            self.recording.as_ref(),
+            self.files_being_written(),
         );
         self.montage_ui.new_with_clips(&ctx, clips);
         self.refresh_montages();
@@ -9966,7 +9997,7 @@ impl App {
                         &self.gpu,
                         &self.settings,
                         &self.clipper.library,
-                        self.recording.as_ref(),
+                        self.files_being_written(),
                     );
                     self.montage_ui.edit_file(&ctx, path, *montage);
                     self.refresh_montages();
@@ -10072,6 +10103,14 @@ impl App {
         self.recording
             .as_ref()
             .is_some_and(|r| r.paths().any(|p| p == path))
+            || self.source_file_open(path)
+    }
+
+    /// The files being written now, for the pickers that leave them out.
+    fn files_being_written(&self) -> Vec<PathBuf> {
+        let canvases = self.recording.iter().flat_map(|r| r.paths());
+        let sources = self.recorded_sources().map(|r| r.path.as_path());
+        canvases.chain(sources).map(|p| p.to_path_buf()).collect()
     }
 
     /// What a clip or recording is called: its title, or a recording's file name.
@@ -10990,6 +11029,7 @@ impl App {
             }
             self.toast(format!("Recording stopped: {error}"), true);
         }
+        self.tick_source_recs(&w);
         self.update_stream();
         w.set_recording(self.recording.is_some());
         w.set_replay_active(self.replay.is_some());
@@ -11001,7 +11041,10 @@ impl App {
                 1 => " · 1 clip".into(),
                 n => format!(" · {n} clips"),
             };
-            let status = if self.clipper.buffering() {
+            let sources = self.source_recs_status();
+            let status = if !sources.is_empty() {
+                sources
+            } else if self.clipper.buffering() {
                 let game = self.clipper.current_game().unwrap_or("waiting");
                 format!("Clip mode · {game}{clips}")
             } else if self.replay.is_some() {
@@ -11363,6 +11406,12 @@ impl App {
             tracks: r.tracks as i32,
             source_tracks: r.source_tracks,
             replay_seconds: r.replay_seconds as f32,
+            source_size: r.source_size.index() as i32,
+            source_rate: r.source_half_fps as i32,
+            source_background: SOURCE_BACKGROUNDS
+                .iter()
+                .position(|c| *c == r.source_background)
+                .map_or(-1, |i| i as i32),
             rec_size: r.size.index() as i32,
             rec_rate: r.half_fps as i32,
             replay_size: r.replay_size.index() as i32,
@@ -12013,6 +12062,7 @@ impl App {
                 replay: self.replay.is_some() || self.settings.clips.mode,
                 recording: self.recording.is_some(),
             },
+            sources: self.source_loads(),
         }
     }
 
@@ -12048,7 +12098,7 @@ impl App {
     /// stutter, and measure too little.
     fn encoders_busy(&self) -> bool {
         self.stream.is_some()
-            || self.recording.is_some()
+            || self.recording_any()
             || self.replay.is_some()
             || self.clipper.current_game().is_some()
     }
@@ -12527,7 +12577,7 @@ impl App {
         self.perf_revert = Some(before);
         self.settings.save(&self.paths.settings());
         tracing::info!(profile = profile.label(), "performance profile applied");
-        let live = self.recording.is_some() || !self.stream_dests.is_empty();
+        let live = self.recording_any() || !self.stream_dests.is_empty();
         self.toast(
             if live {
                 format!(
@@ -12824,6 +12874,11 @@ impl App {
             "replay-rate" => r.replay_half_fps = i == 1,
             "auto-remux" => r.auto_remux = value > 0.5,
             "source-tracks" => r.source_tracks = value > 0.5,
+            "source-size" => r.source_size = estream_media::SourceSize::from_index(i),
+            "source-rate" => r.source_half_fps = i == 1,
+            "source-background" => {
+                r.source_background = SOURCE_BACKGROUNDS[i.min(SOURCE_BACKGROUNDS.len() - 1)]
+            }
             "rec-canvas" => {
                 let ids = &canvas_ids;
                 r.all_canvases = i >= ids.len();
@@ -13642,6 +13697,20 @@ impl App {
             outputs.push(OutputCounters {
                 key: "record".into(),
                 name: "Recording".into(),
+                encoder: encoder_name(s),
+                hardware: hardware(s),
+                frames: s.frames.load(Relaxed),
+                dropped: s.dropped.load(Relaxed),
+                bytes: s.bytes.load(Relaxed),
+                audio_gap_ms: s.audio_gap_ms.load(Relaxed),
+                recording: true,
+            });
+        }
+        for rec in self.recorded_sources() {
+            let s = rec.stats();
+            outputs.push(OutputCounters {
+                key: format!("source:{}", rec.source),
+                name: format!("Recording of “{}”", rec.name),
                 encoder: encoder_name(s),
                 hardware: hardware(s),
                 frames: s.frames.load(Relaxed),
@@ -16737,7 +16806,7 @@ impl App {
         let has_avatar = estream_capture::camera::has_avatar;
         if def.kind == "camera" && has_avatar(&def.settings) && !has_avatar(&settings) {
             let pending = crate::avatar::Pending::Settings(source, settings.clone());
-            if self.asks_to_uncover(&def.name, pending) {
+            if self.asks_to_uncover(source, &def.name, pending) {
                 return;
             }
         }
@@ -16746,8 +16815,16 @@ impl App {
 
     /// While viewers, a recording or a call would see it, asks before the camera `name`
     /// loses its avatar. `true`: asked, so don't do it yet.
-    fn asks_to_uncover(&mut self, name: &str, pending: crate::avatar::Pending) -> bool {
-        let on_air = self.stream.is_some() || self.recording.is_some() || self.vcam.is_some();
+    fn asks_to_uncover(
+        &mut self,
+        camera: SourceId,
+        name: &str,
+        pending: crate::avatar::Pending,
+    ) -> bool {
+        let on_air = self.stream.is_some()
+            || self.recording.is_some()
+            || self.vcam.is_some()
+            || self.records_source(camera);
         if !on_air {
             return false;
         }
@@ -16779,13 +16856,13 @@ impl App {
             let next = e.peek_history(redo).ok()??;
             crate::avatar::uncovered(&e.snapshot(), &next)
         });
-        if let Some(name) = uncovered {
+        if let Some((camera, name)) = uncovered {
             let pending = if redo {
                 crate::avatar::Pending::Redo
             } else {
                 crate::avatar::Pending::Undo
             };
-            if self.asks_to_uncover(&name, pending) {
+            if self.asks_to_uncover(camera, &name, pending) {
                 return;
             }
         }
@@ -18408,11 +18485,17 @@ fn push_layers(
     snapshot: &Project,
     infos: &HashMap<SourceId, SourceInfo>,
     selection: Option<ItemId>,
+    marks: &dyn Fn(&estream_project::SourceDef) -> source_rec_ui::SourceMarks,
 ) {
     // Topmost first, like a layer stack.
     for item in items.iter().rev() {
         let source = item.source_id().and_then(|id| snapshot.source(id));
+        let mark = source.map(marks).unwrap_or_default();
         out.push(LayerRow {
+            recordable: mark.recordable,
+            recording: mark.recording,
+            stop_armed: mark.armed,
+            record_always: source.is_some_and(|s| s.record),
             id: id_str(item.id),
             name: item
                 .name
@@ -18429,7 +18512,7 @@ fn push_layers(
             problem: status_problem(item.source_id().and_then(|id| infos.get(&id))).into(),
         });
         if let ItemContent::Group { items } = &item.content {
-            push_layers(out, items, depth + 1, snapshot, infos, selection);
+            push_layers(out, items, depth + 1, snapshot, infos, selection, marks);
         }
     }
 }
@@ -18551,15 +18634,13 @@ fn montage_ctx<'a>(
     gpu: &'a estream_gpu::GpuContext,
     settings: &Settings,
     library: &'a estream_clips::Library,
-    recording: Option<&estream_media::Recording>,
+    recording_now: Vec<PathBuf>,
 ) -> crate::montage::Ctx<'a> {
     crate::montage::Ctx {
         gpu,
         montages: settings.recording.folder.join("Montages"),
         recordings: settings.recording.folder.clone(),
-        recording_now: recording
-            .map(|r| r.paths().map(|p| p.to_path_buf()).collect())
-            .unwrap_or_default(),
+        recording_now,
         library,
         sort: settings.clips.library_sort,
         intro: settings.clips.montage_intro.clone(),
@@ -18698,9 +18779,10 @@ fn keep<T: Clone + PartialEq + 'static>(slot: &Rc<VecModel<T>>, rows: Vec<T>) ->
 }
 
 /// The inspector's panels, by the names their folds are saved under.
-const INSPECTOR_PANELS: [&str; 18] = [
+const INSPECTOR_PANELS: [&str; 19] = [
     "settings",
     "page",
+    "record",
     "playback",
     "place",
     "position",
@@ -18783,6 +18865,7 @@ fn inspector_fold<'a>(folds: &'a mut InspectorFolds, panel: &str) -> Option<&'a 
     Some(match panel {
         "settings" => &mut folds.settings,
         "page" => &mut folds.page,
+        "record" => &mut folds.record,
         "playback" => &mut folds.playback,
         "place" => &mut folds.place,
         "position" => &mut folds.position,
@@ -18825,6 +18908,14 @@ fn window_state(window: &slint::Window) -> WindowState {
         maximized: window.is_maximized(),
     }
 }
+
+/// What can be behind a recorded source's see-through parts: black, green, blue, white.
+const SOURCE_BACKGROUNDS: [estream_core::Rgba8; 4] = [
+    estream_core::Rgba8::new(0, 0, 0, 255),
+    estream_core::Rgba8::new(0, 255, 0, 255),
+    estream_core::Rgba8::new(0, 0, 255, 255),
+    estream_core::Rgba8::new(255, 255, 255, 255),
+];
 
 /// The names of the folded panels, to save.
 fn folded_panels(folds: &InspectorFolds) -> Vec<String> {
@@ -19355,6 +19446,10 @@ pub fn install(app: &Shared, w: &AppWindow) -> Vec<slint::Timer> {
     on!(on_golive_signin, |a| a.golive_signin());
     on!(on_prelive_answer, |a, go| a.prelive_answer(go));
     on!(on_uncover_answer, |a, show| a.uncover_answer(show));
+    on!(on_source_record, |a, id| a.source_record(&id));
+    on!(on_source_record_always, |a, id| a.source_record_always(&id));
+    on!(on_source_load_answer, |a, answer| a
+        .source_load_answer(answer));
     on!(on_characters_act, |a, what, id, index| a
         .characters_act(&what, &id, index));
     on!(on_characters_name, |a, name| a.characters_name(&name));

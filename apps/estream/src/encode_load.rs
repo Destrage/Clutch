@@ -2,9 +2,9 @@
 //! `estream_media::speed` measured, and what to change when it can't.
 
 use crate::settings::Settings;
-use estream_core::CanvasId;
+use estream_core::{CanvasId, SourceId};
 use estream_media::speed::{EncoderSpeed, HEIGHT, WIDTH};
-use estream_media::{OutputSize, Preset, RecordingSettings, Service, encode, halves};
+use estream_media::{OutputSize, Preset, RecordingSettings, Service, SourceSize, encode, halves};
 
 /// The share of an encoder's measured speed the encodes may use. Games slow the encoder down and
 /// frames don't arrive evenly, so the rest is kept free.
@@ -26,6 +26,30 @@ pub enum Output {
     Stream(usize),
     Replay,
     Recording,
+    /// A source recorded to its own file.
+    Source,
+}
+
+/// A source recorded to its own file, as far as encoding it goes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SourceLoad {
+    pub source: SourceId,
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    /// Of the recorded canvas.
+    pub fps: f64,
+    /// The source has no more than half those frames.
+    pub slow: bool,
+}
+
+/// What to say before one more source is recorded that may not fit.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SourceAdvice {
+    pub text: String,
+    /// What the button for `smaller` says ("" when nothing fits).
+    pub fix: String,
+    pub smaller: Option<(SourceSize, bool)>,
 }
 
 /// What encodes next to the streams.
@@ -47,6 +71,8 @@ pub struct Encode {
     pub width: u32,
     pub height: u32,
     pub fps: f64,
+    /// The source, for a source recorded on its own.
+    source: Option<String>,
 }
 
 impl Encode {
@@ -67,6 +93,7 @@ impl Encode {
                     .map_or("Stream", |d| d.name.as_str()),
                 Output::Replay => "Replay buffer",
                 Output::Recording => "Recording",
+                Output::Source => self.source.as_deref().unwrap_or("Source"),
             })
             .collect();
         format!(
@@ -86,6 +113,8 @@ pub struct Context {
     pub canvases: Vec<Canvas>,
     pub speeds: Vec<EncoderSpeed>,
     pub also: Also,
+    /// Sources recorded to files of their own.
+    pub sources: Vec<SourceLoad>,
 }
 
 impl Context {
@@ -115,7 +144,63 @@ impl Context {
                 self.add(&mut list, Output::Recording, &one);
             }
         }
+        for s in &self.sources {
+            let (width, height, half) = rec.source_file(s.width, s.height, s.fps, s.slow);
+            let encoder = self.resolve(rec);
+            list.push(Encode {
+                outputs: vec![Output::Source],
+                // Nothing else shows only this source.
+                canvas: CanvasId::new(),
+                settings: estream_media::video_settings(rec, &encoder),
+                width,
+                height,
+                fps: s.fps / if half { 2.0 } else { 1.0 },
+                source: Some(s.name.clone()),
+            });
+        }
         list
+    }
+
+    /// What to say before `source` is recorded as well, if the graphics card may not keep up.
+    pub fn with_source(&self, settings: &Settings, source: SourceLoad) -> Option<SourceAdvice> {
+        let mut all = self.clone();
+        all.sources.retain(|s| s.source != source.source);
+        all.sources.push(source.clone());
+        all.load(settings).filter(|l| *l > LIMIT)?;
+        let label = |s: &Settings| {
+            let encodes = all.encodes(s);
+            encodes.last().map(|e| e.label(s)).unwrap_or_default()
+        };
+        let rec = &settings.recording;
+        let smaller = [
+            (SourceSize::P720, rec.source_half_fps, "Use 720p"),
+            (rec.source_size, true, "Use half the frame rate"),
+            (SourceSize::P720, true, "Use 720p and half the frame rate"),
+        ]
+        .into_iter()
+        .filter(|(size, half, _)| (*size, *half) != (rec.source_size, rec.source_half_fps))
+        .find(|(size, half, _)| {
+            let mut s = settings.clone();
+            s.recording.source_size = *size;
+            s.recording.source_half_fps = *half;
+            all.fits(&s)
+        });
+        let mut text = format!(
+            "Your graphics card may not keep up with {} on top of what it encodes already. \
+             Your stream and recordings could lose frames.",
+            label(settings)
+        );
+        if smaller.is_some() {
+            text.push_str(
+                " A smaller file fits. That applies to every source you record; you can change \
+                 it in Settings, Recording.",
+            );
+        }
+        Some(SourceAdvice {
+            text,
+            fix: smaller.map_or(String::new(), |s| s.2.into()),
+            smaller: smaller.map(|s| (s.0, s.1)),
+        })
     }
 
     fn add(&self, list: &mut Vec<Encode>, output: Output, s: &RecordingSettings) {
@@ -134,6 +219,7 @@ impl Context {
             width,
             height,
             fps: canvas.fps / format.step.max(1) as f64,
+            source: None,
         };
         let same = |e: &&mut Encode| {
             e.canvas == encode.canvas
@@ -275,7 +361,9 @@ impl Context {
             for o in e.outputs {
                 match o {
                     Output::Stream(i) => settings.destinations[i].stream.preset = next,
-                    Output::Replay | Output::Recording => settings.recording.preset = next,
+                    Output::Replay | Output::Recording | Output::Source => {
+                        settings.recording.preset = next
+                    }
                 }
                 changed = true;
             }
@@ -288,6 +376,8 @@ impl Context {
     fn shrink_largest(&self, settings: &mut Settings) -> bool {
         let mut encodes = self.encodes(settings);
         encodes.retain(|e| self.speed(&e.settings.encoder, e.settings.preset).is_some());
+        // Sources keep their size: starting one asks.
+        encodes.retain(|e| e.source.is_none());
         encodes.sort_by(|a, b| b.cost().total_cmp(&a.cost()));
         for e in encodes {
             let smaller = e.width.min(e.height) > 720;
@@ -308,6 +398,7 @@ impl Context {
                         let r = &mut settings.recording;
                         (&mut r.size, &mut r.half_fps)
                     }
+                    Output::Source => continue,
                 };
                 if smaller {
                     *size = OutputSize::P720;
@@ -439,6 +530,7 @@ mod tests {
             canvases,
             speeds,
             also: Also::default(),
+            sources: Vec::new(),
         };
         (context, settings)
     }
@@ -585,5 +677,74 @@ mod tests {
         });
         s.destinations[2].stream.encoder = "h264_qsv".into();
         assert!(c.load(&s).unwrap() < all);
+    }
+
+    fn source(name: &str, width: u32, height: u32, slow: bool) -> SourceLoad {
+        SourceLoad {
+            source: SourceId::new(),
+            name: name.into(),
+            width,
+            height,
+            fps: 60.0,
+            slow,
+        }
+    }
+
+    #[test]
+    fn a_recorded_source_is_an_encode_of_its_own() {
+        let (mut c, s) = two_canvases(nvenc(1000, 2));
+        c.also.recording = true;
+        let before = c.encodes(&s).len();
+        c.sources = vec![
+            source("Game", 2560, 1440, false),
+            source("Webcam", 1280, 720, true),
+        ];
+        let all = c.encodes(&s);
+        assert_eq!(all.len(), before + 2, "never shared with a canvas");
+        assert_eq!(all[before].label(&s), "Game, 2560 × 1440 at 60 fps");
+        assert_eq!(all[before + 1].label(&s), "Webcam, 1280 × 720 at 30 fps");
+        assert_eq!(c.warning(&s), None);
+    }
+
+    #[test]
+    fn a_source_that_does_not_fit_comes_with_a_smaller_size() {
+        // One Twitch stream takes 60 of 220 frames a second; 154 may be used.
+        let (c, mut s) = two_canvases(nvenc(220, 1));
+        s.destinations.truncate(1);
+        let webcam = source("Webcam", 1280, 720, true);
+        assert_eq!(c.with_source(&s, webcam), None, "fits without a question");
+        // 107 more at its own size.
+        let game = source("Game", 2560, 1440, false);
+        let advice = c.with_source(&s, game.clone()).unwrap();
+        assert!(advice.text.contains("Game, 2560 × 1440 at 60 fps"));
+        assert_eq!(advice.smaller, Some((SourceSize::P720, false)));
+        assert_eq!(advice.fix, "Use 720p");
+        s.recording.source_size = SourceSize::P720;
+        assert_eq!(c.with_source(&s, game.clone()), None);
+        // Nothing helps when the stream alone is too much already.
+        let full = Context {
+            speeds: nvenc(100, 1),
+            ..c.clone()
+        };
+        let advice = full.with_source(&s, game).unwrap();
+        assert_eq!((advice.smaller, advice.fix.as_str()), (None, ""));
+        // An unknown card: no question.
+        let unknown = Context {
+            speeds: Vec::new(),
+            ..c
+        };
+        assert_eq!(
+            unknown.with_source(&s, source("Game", 3840, 2160, false)),
+            None
+        );
+    }
+
+    #[test]
+    fn optimize_leaves_recorded_sources_their_size() {
+        let (mut c, mut s) = two_canvases(nvenc(266, 1));
+        c.sources = vec![source("Game", 2560, 1440, false)];
+        c.fit(&mut s).unwrap();
+        assert_eq!(s.recording.source_size, SourceSize::Own);
+        assert!(!s.recording.source_half_fps);
     }
 }

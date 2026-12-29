@@ -141,6 +141,52 @@ impl OutputSize {
     }
 }
 
+/// The size of recordings of single sources (never enlarged).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceSize {
+    #[default]
+    Own,
+    #[serde(rename = "1080p")]
+    P1080,
+    #[serde(rename = "720p")]
+    P720,
+}
+
+impl SourceSize {
+    pub const ALL: [SourceSize; 3] = [SourceSize::Own, SourceSize::P1080, SourceSize::P720];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SourceSize::Own => "Same as the source",
+            SourceSize::P1080 => "1080p",
+            SourceSize::P720 => "720p",
+        }
+    }
+
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|s| *s == self).unwrap_or(0)
+    }
+
+    pub fn from_index(i: usize) -> Self {
+        Self::ALL.get(i).copied().unwrap_or_default()
+    }
+
+    /// The file's size for a `width` × `height` source: its shape kept, both sides even, and no
+    /// side past `most` (what the codec's hardware encoders take).
+    pub fn of(self, width: u32, height: u32, most: u32) -> (u32, u32) {
+        let (w, h) = (f64::from(width.max(1)), f64::from(height.max(1)));
+        let short = match self {
+            SourceSize::Own => f64::INFINITY,
+            SourceSize::P1080 => 1080.0,
+            SourceSize::P720 => 720.0,
+        };
+        let k = (short / w.min(h)).min(f64::from(most) / w.max(h)).min(1.0);
+        let even = |v: f64| (((v * k) / 2.0 + 1e-6).floor() as u32 * 2).max(2);
+        (even(w), even(h))
+    }
+}
+
 /// Whether "half the frame rate" halves a `canvas_fps` canvas: only from 48 fps up (60 → 30,
 /// 50 → 25), so a 30 fps canvas never drops to 15.
 pub fn halves(half_fps: bool, canvas_fps: f64) -> bool {
@@ -194,6 +240,11 @@ pub struct RecordingSettings {
     /// The replay buffer's size and frame rate.
     pub replay_size: OutputSize,
     pub replay_half_fps: bool,
+    /// Recordings of single sources: their size, half the frame rate, and what is behind
+    /// see-through parts.
+    pub source_size: SourceSize,
+    pub source_half_fps: bool,
+    pub source_background: estream_core::Rgba8,
 }
 
 impl Default for RecordingSettings {
@@ -223,6 +274,9 @@ impl Default for RecordingSettings {
             half_fps: false,
             replay_size: OutputSize::Canvas,
             replay_half_fps: false,
+            source_size: SourceSize::Own,
+            source_half_fps: false,
+            source_background: estream_core::Rgba8::new(0, 0, 0, 255),
         }
     }
 }
@@ -266,7 +320,7 @@ pub fn file_stem(
 }
 
 /// `name` with the characters Windows, macOS and Linux file names can't hold replaced.
-fn safe_name(name: &str) -> String {
+pub(crate) fn safe_name(name: &str) -> String {
     name.trim()
         .chars()
         .map(|c| match c {
@@ -285,6 +339,19 @@ fn dirs_video() -> PathBuf {
 }
 
 impl RecordingSettings {
+    /// A single source's file for a `width` × `height` picture next to a canvas at `fps`: its
+    /// size, and whether it gets half the frames (`slow`: the source has no more than that).
+    pub fn source_file(&self, width: u32, height: u32, fps: f64, slow: bool) -> (u32, u32, bool) {
+        // Hardware H.264 encoders end at 4096 pixels, the others at 8192.
+        let most = match self.codec {
+            VideoCodec::H264 => 4096,
+            _ => 8192,
+        };
+        let (width, height) = self.source_size.of(width, height, most);
+        let half = slow || halves(self.source_half_fps, fps);
+        (width, height, half)
+    }
+
     /// These settings with the replay buffer's size and frame rate in place of the
     /// recording's.
     pub fn for_replay(&self) -> Self {
@@ -1027,5 +1094,24 @@ mod tests {
         let s = stream("rtmp://h/app", "secret-key");
         let json = serde_json::to_string(&s).unwrap();
         assert!(!json.contains("secret-key"));
+    }
+
+    #[test]
+    fn a_source_keeps_its_size_or_shrinks() {
+        use SourceSize::*;
+        assert_eq!(Own.of(1920, 1080, 4096), (1920, 1080));
+        assert_eq!(Own.of(1281, 721, 4096), (1280, 720), "even sides");
+        assert_eq!(P720.of(1920, 1080, 4096), (1280, 720));
+        assert_eq!(P720.of(1080, 1920, 4096), (720, 1280), "a phone's picture");
+        assert_eq!(P1080.of(640, 480, 4096), (640, 480), "never enlarged");
+        assert_eq!(Own.of(5120, 1440, 4096), (4096, 1152), "too wide for H.264");
+        assert_eq!(Own.of(5120, 1440, 8192), (5120, 1440));
+    }
+
+    #[test]
+    fn older_settings_keep_the_source_recording_defaults() {
+        let old: RecordingSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(old, RecordingSettings::default());
+        assert_eq!(old.source_size, SourceSize::Own);
     }
 }

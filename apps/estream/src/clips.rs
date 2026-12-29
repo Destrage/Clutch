@@ -1571,7 +1571,8 @@ impl ClipsUi {
             self.audio_tracks = clip
                 .map(|(p, _)| estream_media::player::audio_stream_names(p))
                 .unwrap_or_default();
-            self.audio_choice = None;
+            // A recorded source starts with its own sound.
+            self.audio_choice = (self.mix_track() > 0).then(|| vec![0]);
             self.player_changed = true;
         }
         self.selected = clip.map(|(p, _)| p.to_path_buf());
@@ -1600,7 +1601,7 @@ impl ClipsUi {
             monitor_device,
             self.volume,
             self.muted,
-            self.audio_choice.clone(),
+            self.audio_streams(),
         );
         // A trimmed range plays from its start.
         if self.trim_in > 0.0 {
@@ -1743,9 +1744,12 @@ impl ClipsUi {
     /// Picks what to hear: `None` for the full mix, or toggles audio track `track` (1 = the
     /// stream after the full mix). Turning the last chosen track off goes back to the full mix.
     pub fn choose_audio_track(&mut self, track: Option<usize>) {
+        // The row leaves out the mix.
+        let mix = self.mix_track();
+        let track = track.map(|t| if t <= mix { t - 1 } else { t });
         self.audio_choice = match (track, self.audio_choice.take()) {
             (None, _) => None,
-            (Some(t), _) if t == 0 || t >= self.audio_tracks.len() => None,
+            (Some(t), _) if t == mix || t >= self.audio_tracks.len() => None,
             (Some(t), None) => Some(vec![t]),
             (Some(t), Some(mut chosen)) => {
                 match chosen.iter().position(|&c| c == t) {
@@ -1761,8 +1765,20 @@ impl ClipsUi {
             }
         };
         if let Some(p) = &self.playback {
-            p.clip.set_audio_streams(self.audio_choice.clone());
+            p.clip.set_audio_streams(self.audio_streams());
         }
+    }
+
+    /// Which track has the full mix: the first, or the one after a recorded source's own sound.
+    fn mix_track(&self) -> usize {
+        usize::from(self.audio_tracks.get(1).is_some_and(|t| t == "Full mix"))
+    }
+
+    /// The audio streams to play (`None`: the first, the full mix of most files).
+    fn audio_streams(&self) -> Option<Vec<usize>> {
+        let mix = self.mix_track();
+        let choice = self.audio_choice.clone();
+        choice.or_else(|| (mix > 0).then(|| vec![mix]))
     }
 
     /// What the player shows, for the Clips view.
@@ -1784,7 +1800,7 @@ impl ClipsUi {
                 self.audio_tracks
                     .iter()
                     .enumerate()
-                    .skip(1)
+                    .filter(|(i, _)| *i != self.mix_track())
                     .map(|(i, name)| crate::ui::ClipTrack {
                         name: name.as_str().into(),
                         on: self.audio_choice.as_ref().is_some_and(|c| c.contains(&i)),
@@ -2230,6 +2246,14 @@ mod tests {
         assert_eq!(ui.audio_choice, None, "nothing chosen plays the full mix");
         ui.choose_audio_track(Some(9));
         assert_eq!(ui.audio_choice, None, "no such track");
+        // A recorded source: its own sound is the first track, the mix the second.
+        ui.audio_tracks = vec!["Game".into(), "Full mix".into()];
+        assert_eq!(ui.audio_streams(), Some(vec![1]), "the mix");
+        ui.choose_audio_track(Some(1));
+        assert_eq!(ui.audio_streams(), Some(vec![0]), "only the game");
+        ui.choose_audio_track(None);
+        assert_eq!(ui.audio_streams(), Some(vec![1]));
+        ui.audio_tracks = vec!["Track 1".into(), "Game".into(), "Mic".into()];
         ui.choose_audio_track(Some(2));
         ui.choose_audio_track(None);
         assert_eq!(ui.audio_choice, None);

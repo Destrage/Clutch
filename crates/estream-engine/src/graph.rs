@@ -23,6 +23,59 @@ pub struct ViewState {
     pub sound: HashMap<CanvasId, SoundRun>,
     /// Show and hide animations started by visibility changes.
     pub item_animations: HashMap<estream_core::ItemId, ItemAnimationRun>,
+    /// Sources recorded on their own.
+    pub source_outputs: Vec<SourceOutput>,
+}
+
+/// One source alone, as an output of its own next to the canvases. It has no preview, scenes or
+/// place in the document.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SourceOutput {
+    /// What encoders attach to.
+    pub id: CanvasId,
+    pub item: estream_core::ItemId,
+    pub source: SourceId,
+    /// Fixed while the output runs; a source of another size is fitted into it.
+    pub width: u32,
+    pub height: u32,
+    pub fps: Rational,
+    /// Behind see-through parts and beside a source of another shape.
+    pub background: Rgba8,
+}
+
+impl SourceOutput {
+    fn canvas(&self) -> CanvasGraph {
+        CanvasGraph {
+            id: self.id,
+            width: self.width,
+            height: self.height,
+            fps: self.fps,
+            background: self.background,
+            background_paint: None,
+            items: vec![FlatItem {
+                item: self.item,
+                source: self.source,
+                parent: Affine2::IDENTITY,
+                transform: ItemTransform {
+                    bounds_mode: estream_core::BoundsMode::Fit,
+                    bounds: glam::Vec2::new(self.width as f32, self.height as f32),
+                    bounds_alignment: estream_core::Alignment::Center,
+                    ..Default::default()
+                },
+                crop: Crop::default(),
+                opacity: 1.0,
+                blend: BlendMode::Normal,
+                fill: Default::default(),
+                mask: None,
+                animations: ItemAnimations::default(),
+                run: None,
+            }],
+            transition: None,
+            preview: None,
+            standby: Vec::new(),
+            hidden: true,
+        }
+    }
 }
 
 /// A show or hide animation in progress.
@@ -122,6 +175,8 @@ pub struct CanvasGraph {
     /// Masked items of every scene on this canvas, hidden ones too, so their masks are baked
     /// before a switch or a show animation needs them. Never drawn from this list.
     pub standby: Vec<FlatItem>,
+    /// A [`SourceOutput`]: nothing shows it, only encoders read it.
+    pub hidden: bool,
 }
 
 /// What the video thread needs to draw a transition.
@@ -198,6 +253,8 @@ impl RenderGraph {
         };
         // Helper sources that exist only while a transition runs (stinger videos).
         let mut helpers = Vec::new();
+        let alone = view.source_outputs.iter();
+        let alone = alone.filter(|o| project.source(o.source).is_some());
         let canvases = project
             .canvases
             .iter()
@@ -245,8 +302,10 @@ impl RenderGraph {
                         .get(&canvas.id)
                         .map(|scene| scene_items(Some(*scene))),
                     standby,
+                    hidden: false,
                 }
             })
+            .chain(alone.map(SourceOutput::canvas))
             .collect();
         let mut audio = audio_graph(project, view, now);
         // A stinger is heard on its own canvas only.
@@ -502,6 +561,12 @@ fn audio_graph(project: &Project, view: &ViewState, now: Timestamp) -> AudioGrap
                 Some(i) => heard[i].1.push(canvas.id),
                 None => heard.push((*source, vec![canvas.id])),
             }
+        }
+    }
+    // A source recorded on its own is heard there also while no scene shows it.
+    for o in &view.source_outputs {
+        if !heard.iter().any(|(id, _)| *id == o.source) {
+            heard.push((o.source, vec![o.id]));
         }
     }
     let fades = |id: SourceId| -> Vec<Fade> {

@@ -18,7 +18,7 @@ use estream_gpu::{Nv12Frame, YuvConverter, YuvMatrix, wgpu};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use v4l::buffer::Type;
@@ -243,6 +243,8 @@ struct Worker {
     frames: Arc<FrameSlot>,
     /// Decode JPEG pictures to NV12, which face tracking reads.
     nv12: Arc<AtomicBool>,
+    /// Frames a second the camera was set to (`f32` bits; 0 before that).
+    rate: Arc<AtomicU32>,
     status: Arc<Mutex<Option<SourceStatus>>>,
     stop: Arc<AtomicBool>,
 }
@@ -259,19 +261,21 @@ impl Worker {
         let worker = Self {
             frames: Arc::default(),
             nv12: Arc::default(),
+            rate: Arc::default(),
             status: Arc::new(Mutex::new(None)),
             stop: Arc::new(AtomicBool::new(false)),
         };
-        let (frames, nv12, status, stop) = (
+        let (frames, nv12, rate, status, stop) = (
             worker.frames.clone(),
             worker.nv12.clone(),
+            worker.rate.clone(),
             worker.status.clone(),
             worker.stop.clone(),
         );
         let spawned = std::thread::Builder::new()
             .name("estream-camera".into())
             .spawn(move || {
-                let reason = match read(&device, &format, &frames, &nv12, &stop) {
+                let reason = match read(&device, &format, &frames, &nv12, &rate, &stop) {
                     Ok(()) => return,
                     Err(e) => e,
                 };
@@ -300,6 +304,7 @@ fn read(
     key: &str,
     frames: &FrameSlot,
     as_nv12: &AtomicBool,
+    rate: &AtomicU32,
     stop: &AtomicBool,
 ) -> Result<(), String> {
     let dev = Device::with_path(device).map_err(|e| match e.kind() {
@@ -316,6 +321,7 @@ fn read(
         .cloned()
         .or_else(|| best_format(&list))
         .ok_or("This camera has no format Clutch can read (NV12, YUYV or MJPEG)")?;
+    rate.store((chosen.fps() as f32).to_bits(), Ordering::Release);
     let code = fourcc(&chosen.subtype).ok_or("unsupported format")?;
     let mut format = dev.format().map_err(|e| e.to_string())?;
     (format.width, format.height, format.fourcc) = (chosen.width, chosen.height, code);
@@ -554,6 +560,11 @@ impl VideoSource for CameraSource {
             return cover.status(&self.status);
         }
         self.status.clone()
+    }
+
+    fn frame_rate(&self) -> Option<f64> {
+        let rate = self.worker.as_ref()?.rate.load(Ordering::Acquire);
+        Some(f64::from(f32::from_bits(rate))).filter(|r| *r > 0.0)
     }
 }
 

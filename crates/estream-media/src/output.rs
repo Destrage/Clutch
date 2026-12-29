@@ -2,12 +2,12 @@
 //! [`crate::hub`]): outputs with the same video settings on the same canvas encode once.
 
 use crate::MediaError;
-use crate::hub::{Kind, Subscription};
+use crate::hub::{Feed, Gate, Kind, Subscription};
 use crate::mux::remux_without;
-use crate::settings::{Container, RecordingSettings};
+use crate::settings::{Container, RecordingSettings, safe_name};
 use crossbeam_channel::{Receiver, Sender, TrySendError};
 use estream_audio::{BLOCK, Block, TRACKS, TrackSink};
-use estream_core::{CanvasId, SourceId, Timestamp};
+use estream_core::{CanvasId, Rational, SourceId, Timestamp};
 use estream_engine::Engine;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -50,6 +50,8 @@ pub(crate) struct ChannelSink {
     pub(crate) tx: Sender<AudioChunk>,
     pub(crate) closed: Arc<AtomicBool>,
     pub(crate) sources: Vec<SourceId>,
+    /// Also take them while they aren't in the mix.
+    pub(crate) hidden: bool,
     pub(crate) pool: Receiver<Vec<Block>>,
     pub(crate) pool_return: Sender<Vec<Block>>,
     pub(crate) pending: Option<Vec<Block>>,
@@ -80,6 +82,10 @@ impl TrackSink for ChannelSink {
         if let Some(target) = self.pending.as_mut().and_then(|p| p.get_mut(slot)) {
             target.clone_from(block);
         }
+    }
+
+    fn takes_hidden(&self) -> bool {
+        self.hidden
     }
 
     fn is_closed(&self) -> bool {
@@ -138,22 +144,221 @@ pub(crate) fn resolve_canvas(engine: &Engine, wanted: Option<CanvasId>) -> Optio
         .or_else(|| snapshot.canvases.first().map(|c| c.id))
 }
 
+/// At most this many sources are recorded by themselves at once: graphics drivers limit how many
+/// videos they encode.
+pub const MAX_SOURCE_RECORDINGS: usize = 4;
+
+/// The size and frame rate `source`'s own file gets, or why it can't be recorded now.
+pub fn source_format(
+    engine: &Engine,
+    source: SourceId,
+    settings: &RecordingSettings,
+) -> Result<(u32, u32, Rational), String> {
+    let snapshot = engine.snapshot();
+    let canvas = resolve_canvas(engine, settings.canvas)
+        .and_then(|id| snapshot.canvas(id))
+        .ok_or("there is no canvas")?;
+    let info = engine.source_infos().get(&source).cloned();
+    let info = info.ok_or("it is gone")?;
+    let size = info.drawn.ok_or("it has no picture yet")?;
+    let fps = canvas.fps.as_f64();
+    // A camera with half the canvas's frames only repeats each one.
+    let slow = info.frame_rate.is_some_and(|r| r <= fps * 0.5 + 0.5);
+    let (w, h) = (size.width.round() as u32, size.height.round() as u32);
+    let (width, height, half) = settings.source_file(w, h, fps, slow);
+    if width < 160 || height < 64 {
+        return Err("its picture is too small".into());
+    }
+    let den = canvas.fps.den.saturating_mul(if half { 2 } else { 1 });
+    Ok((width, height, Rational::new(canvas.fps.num, den)))
+}
+
+/// A recording of one source by itself, in a file of its own.
+pub struct SourceRecording {
+    pub source: SourceId,
+    /// The source's name when it started.
+    pub name: String,
+    pub path: PathBuf,
+    output: CanvasId,
+    session: Subscription,
+    settings: RecordingSettings,
+}
+
+impl SourceRecording {
+    pub fn start(
+        engine: &Engine,
+        source: SourceId,
+        settings: &RecordingSettings,
+    ) -> Result<Self, MediaError> {
+        Self::start_with(engine, source, settings, None)
+    }
+
+    fn start_with(
+        engine: &Engine,
+        source: SourceId,
+        settings: &RecordingSettings,
+        gate: Option<Arc<Gate>>,
+    ) -> Result<Self, MediaError> {
+        let snapshot = engine.snapshot();
+        let def = snapshot
+            .source(source)
+            .ok_or_else(|| MediaError::Engine("it is gone".into()))?;
+        let (width, height, fps) =
+            source_format(engine, source, settings).map_err(MediaError::Engine)?;
+        let mix = resolve_canvas(engine, settings.canvas)
+            .ok_or_else(|| MediaError::Engine("there is no canvas".into()))?;
+        let canvas = snapshot.canvas(mix).map_or("", |c| c.name.as_str());
+        let suffix = format!(" ({})", safe_name(&def.name));
+        let path = settings.next_path(canvas, &suffix, settings.container);
+        // "Only you hear it" stays out of every recording.
+        let own = def.audio.monitoring != estream_engine::project::Monitoring::MonitorOnly
+            && engine
+                .registry()
+                .get(&def.kind)
+                .is_some_and(|t| t.has_audio());
+        let settings = RecordingSettings {
+            // The full mix.
+            tracks: 1,
+            size: crate::settings::OutputSize::Canvas,
+            half_fps: false,
+            ..settings.clone()
+        };
+        let output =
+            engine.add_source_output(source, (width, height), fps, settings.source_background);
+        let feed = Feed {
+            id: output,
+            name: def.name.clone(),
+            width,
+            height,
+            fps,
+            mix,
+            sources: own
+                .then(|| (source, def.name.clone()))
+                .into_iter()
+                .collect(),
+            alone: true,
+        };
+        let kind = Kind::File(path.clone());
+        let session = Subscription::start_feed(engine, feed, &settings, kind, gate)
+            .inspect_err(|_| engine.remove_source_output(output))?;
+        tracing::info!(path = %path.display(), width, height, "source recording started");
+        Ok(Self {
+            source,
+            name: def.name.clone(),
+            path,
+            output,
+            session,
+            settings,
+        })
+    }
+
+    pub fn stats(&self) -> &Arc<OutputStats> {
+        &self.session.stats
+    }
+
+    pub fn elapsed(&self) -> Duration {
+        self.session.started.elapsed()
+    }
+
+    /// Updates the dropped-frame counter from the engine.
+    pub fn poll(&self, engine: &Engine) {
+        self.session.update_dropped(engine);
+    }
+
+    fn detach(&mut self, engine: &Engine) {
+        self.session.detach(engine);
+        engine.remove_source_output(self.output);
+    }
+
+    /// Stops and finalizes the file. Returns its final path (the MP4 if remuxed).
+    pub fn stop(mut self, engine: &Engine) -> Result<PathBuf, MediaError> {
+        self.detach(engine);
+        self.finish().1
+    }
+
+    /// Stops it and finalizes the file on a thread of its own: a long file takes a moment.
+    pub fn stop_in_background(
+        mut self,
+        engine: &Engine,
+    ) -> std::sync::mpsc::Receiver<Result<PathBuf, MediaError>> {
+        self.detach(engine);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let run = move || {
+            let _ = tx.send(self.finish().1);
+        };
+        // Without a thread `self` is dropped, and the receiver hears that it ended.
+        if let Err(e) = std::thread::Builder::new()
+            .name("source-file".into())
+            .spawn(run)
+        {
+            tracing::error!(error = %e, "couldn't finish a source recording");
+        }
+        rx
+    }
+
+    fn finish(self) -> (PathBuf, Result<PathBuf, MediaError>) {
+        finish_file(self.session, self.path, &self.settings)
+    }
+}
+
+/// Waits for a file that is ending and turns it into an MP4 if asked. Returns where it is, also
+/// when its recording failed.
+fn finish_file(
+    session: Subscription,
+    path: PathBuf,
+    settings: &RecordingSettings,
+) -> (PathBuf, Result<PathBuf, MediaError>) {
+    let (silent, error) = match session.join() {
+        Ok(silent) => (silent, None),
+        Err(e) => (Vec::new(), Some(e)),
+    };
+    tracing::info!(path = %path.display(), "recording stopped");
+    let mut final_path = path.clone();
+    if settings.auto_remux && settings.container == Container::Mkv {
+        let mp4 = path.with_extension("mp4");
+        // The MP4 leaves out source tracks whose source was never heard.
+        match remux_without(&path, &mp4, Container::Mp4, &silent) {
+            Ok(()) => final_path = mp4,
+            Err(e) => tracing::warn!(error = %e, "remux to MP4 failed; keeping MKV"),
+        }
+    }
+    (final_path.clone(), error.map_or(Ok(final_path), Err))
+}
+
 /// A running recording (one file per recorded canvas).
 pub struct Recording {
     /// Main canvas first.
     sessions: Vec<(Subscription, PathBuf)>,
+    /// Sources that started, and stop, together with it.
+    pub sources: Vec<SourceRecording>,
+    /// Sources that should have, and why they didn't.
+    pub left_out: Vec<(String, String)>,
     /// The main file.
     pub path: PathBuf,
     settings: RecordingSettings,
 }
 
 impl Recording {
-    /// Every file being written (one per recorded canvas, main first).
+    /// Every file being written (one per recorded canvas, main first, then the sources').
     pub fn paths(&self) -> impl Iterator<Item = &std::path::Path> {
-        self.sessions.iter().map(|(_, p)| p.as_path())
+        let sources = self.sources.iter().map(|s| s.path.as_path());
+        self.sessions
+            .iter()
+            .map(|(_, p)| p.as_path())
+            .chain(sources)
     }
 
     pub fn start(engine: &Engine, settings: &RecordingSettings) -> Result<Self, MediaError> {
+        Self::start_with(engine, settings, &[])
+    }
+
+    /// Records the canvas, and each of `sources` to a file of its own that starts with the same
+    /// moment. A source that can't be recorded doesn't hold up the rest.
+    pub fn start_with(
+        engine: &Engine,
+        settings: &RecordingSettings,
+        sources: &[SourceId],
+    ) -> Result<Self, MediaError> {
         let snapshot = engine.snapshot();
         let main = resolve_canvas(engine, settings.canvas)
             .ok_or_else(|| MediaError::Engine("there is no canvas to record".into()))?;
@@ -167,6 +372,7 @@ impl Recording {
                     .filter(|c| *c != main),
             );
         }
+        let gate = (!sources.is_empty()).then(|| Gate::new(engine, canvases.len() + sources.len()));
         let mut sessions = Vec::new();
         for (i, canvas) in canvases.into_iter().enumerate() {
             let name = snapshot.canvas(canvas).map_or("", |c| c.name.as_str());
@@ -181,7 +387,11 @@ impl Recording {
                 canvas: Some(canvas),
                 ..settings.clone()
             };
-            match Subscription::start(engine, &per_canvas, Kind::File(path.clone())) {
+            let kind = Kind::File(path.clone());
+            let started = Feed::canvas(engine, &per_canvas, &kind).and_then(|feed| {
+                Subscription::start_feed(engine, feed, &per_canvas, kind, gate.clone())
+            });
+            match started {
                 Ok(session) => {
                     tracing::info!(path = %path.display(), "recording started");
                     sessions.push((session, path));
@@ -195,9 +405,27 @@ impl Recording {
                 }
             }
         }
+        let mut started = Vec::new();
+        let mut left_out = Vec::new();
+        for &source in sources {
+            match SourceRecording::start_with(engine, source, settings, gate.clone()) {
+                Ok(s) => started.push(s),
+                Err(e) => {
+                    // The others don't wait for it.
+                    if let Some(gate) = &gate {
+                        gate.arrive();
+                    }
+                    let name = snapshot.source(source).map_or("", |s| s.name.as_str());
+                    tracing::warn!(source = name, error = %e, "source not recorded");
+                    left_out.push((name.to_owned(), e.to_string()));
+                }
+            }
+        }
         let path = sessions[0].1.clone();
         Ok(Self {
             sessions,
+            sources: started,
+            left_out,
             path,
             settings: settings.clone(),
         })
@@ -210,7 +438,7 @@ impl Recording {
 
     /// Number of files being written.
     pub fn file_count(&self) -> usize {
-        self.sessions.len()
+        self.sessions.len() + self.sources.len()
     }
 
     pub fn elapsed(&self) -> Duration {
@@ -222,6 +450,9 @@ impl Recording {
         for (s, _) in &self.sessions {
             s.update_dropped(engine);
         }
+        for s in &self.sources {
+            s.poll(engine);
+        }
     }
 
     /// Stops and finalizes the main file. Returns its final path (the MP4 if remuxed).
@@ -232,34 +463,34 @@ impl Recording {
             .ok_or_else(|| MediaError::Engine("nothing was recorded".into()))
     }
 
-    /// Stops every canvas's recording. Returns the final paths, main canvas first.
+    /// Stops every file. Returns the final paths, main canvas first and sources last.
     pub fn stop_all(self, engine: &Engine) -> Result<Vec<PathBuf>, MediaError> {
         let mut result = Ok(());
         let mut paths = Vec::new();
         // Leave every session first so all files finish in parallel.
         let mut sessions = self.sessions;
+        let mut sources = self.sources;
         for (s, _) in &mut sessions {
             s.detach(engine);
         }
+        for s in &mut sources {
+            s.detach(engine);
+        }
         for (session, path) in sessions {
-            let silent = match session.join() {
-                Ok(silent) => silent,
-                Err(e) => {
-                    result = Err(e);
-                    Vec::new()
-                }
-            };
-            tracing::info!(path = %path.display(), "recording stopped");
-            let mut final_path = path.clone();
-            if self.settings.auto_remux && self.settings.container == Container::Mkv {
-                let mp4 = path.with_extension("mp4");
-                // The MP4 leaves out source tracks whose source was never heard.
-                match remux_without(&path, &mp4, Container::Mp4, &silent) {
-                    Ok(()) => final_path = mp4,
-                    Err(e) => tracing::warn!(error = %e, "remux to MP4 failed; keeping MKV"),
-                }
+            let (path, done) = finish_file(session, path, &self.settings);
+            if let Err(e) = done {
+                result = Err(e);
             }
-            paths.push(final_path);
+            paths.push(path);
+        }
+        for s in sources {
+            let name = s.name.clone();
+            let (path, done) = s.finish();
+            // It doesn't make the recording itself a failed one.
+            if let Err(e) = done {
+                tracing::error!(source = %name, error = %e, "source recording failed");
+            }
+            paths.push(path);
         }
         result.map(|()| paths)
     }

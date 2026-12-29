@@ -20,10 +20,10 @@ use crate::settings::{AudioCodec, Container, RecordingSettings};
 use crate::stream::{Entry, NetSpec, NetTarget, share};
 use crossbeam_channel::{Receiver, Sender, TrySendError, bounded, select, unbounded};
 use estream_audio::{BLOCK, Block, SAMPLE_RATE, TRACKS};
-use estream_core::{CanvasId, Rational, SourceId, Timestamp};
+use estream_core::{CanvasId, EngineClock, Rational, SourceId, Timestamp};
 use estream_engine::{Engine, VideoFrame};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -115,6 +115,100 @@ const LEAVE_WAIT: Duration = Duration::from_secs(3);
 
 type Finished = Result<Vec<usize>, MediaError>;
 
+/// The picture and sound an output takes.
+pub(crate) struct Feed {
+    /// What the engine renders: a canvas, or a source's own output.
+    pub id: CanvasId,
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub fps: Rational,
+    /// The canvas whose mix it carries.
+    pub mix: CanvasId,
+    /// Sources with a track of their own.
+    pub sources: Vec<(SourceId, String)>,
+    /// One source by itself: its own sound comes first, whether or not a scene shows it.
+    pub alone: bool,
+}
+
+impl Feed {
+    /// `canvas` with everything that is heard on it.
+    pub(crate) fn canvas(
+        engine: &Engine,
+        settings: &RecordingSettings,
+        kind: &Kind,
+    ) -> Result<Self, MediaError> {
+        let snapshot = engine.snapshot();
+        let canvas = resolve_canvas(engine, settings.canvas)
+            .and_then(|id| snapshot.canvas(id))
+            .ok_or_else(|| MediaError::Engine("there is no canvas to record".into()))?;
+        // Each source the canvas can be heard with gets its own track (not for streams).
+        let mut sources = Vec::new();
+        if settings.source_tracks && !matches!(kind, Kind::Network(_)) {
+            sources = engine.audio_sources_of(canvas.id);
+            sources.truncate(MAX_SOURCE_TRACKS);
+        }
+        Ok(Self {
+            id: canvas.id,
+            name: canvas.name.clone(),
+            width: canvas.width,
+            height: canvas.height,
+            fps: canvas.fps,
+            mix: canvas.id,
+            sources,
+            alone: false,
+        })
+    }
+}
+
+/// Lets files start with the same moment: each waits until all their encoders run, then starts
+/// at the first frame after that.
+pub(crate) struct Gate {
+    clock: EngineClock,
+    waiting: AtomicUsize,
+    /// The common start (engine clock), 0 until it is known.
+    at: AtomicU64,
+    created: Instant,
+}
+
+/// The longest a file waits for the others.
+const GATE_WAIT: Duration = Duration::from_secs(2);
+
+impl Gate {
+    pub(crate) fn new(engine: &Engine, outputs: usize) -> Arc<Self> {
+        Arc::new(Self {
+            clock: engine.clock(),
+            waiting: AtomicUsize::new(outputs),
+            at: AtomicU64::new(0),
+            created: Instant::now(),
+        })
+    }
+
+    /// An output is ready, or won't come.
+    pub(crate) fn arrive(&self) {
+        if self.waiting.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.open();
+        }
+    }
+
+    /// No frame from now on has been rendered yet, so every file can still start with it.
+    fn open(&self) {
+        let now = self.clock.now().0.max(1);
+        let _ = self
+            .at
+            .compare_exchange(0, now, Ordering::AcqRel, Ordering::Acquire);
+    }
+
+    fn start(&self) -> Option<Timestamp> {
+        if self.created.elapsed() > GATE_WAIT {
+            self.open();
+        }
+        Some(self.at.load(Ordering::Acquire))
+            .filter(|t| *t > 0)
+            .map(Timestamp)
+    }
+}
+
 /// A new output joining a session.
 struct Join {
     id: u64,
@@ -125,6 +219,8 @@ struct Join {
     /// Mixed tracks to carry (bit 0 = track 1).
     tracks: u8,
     source_tracks: bool,
+    alone: bool,
+    gate: Option<Arc<Gate>>,
     done: Sender<Finished>,
 }
 
@@ -165,11 +261,20 @@ impl Subscription {
         settings: &RecordingSettings,
         kind: Kind,
     ) -> Result<Self, MediaError> {
+        let canvas = Feed::canvas(engine, settings, &kind)?;
+        Self::start_feed(engine, canvas, settings, kind, None)
+    }
+
+    /// The same for `canvas`, or a source by itself. With `gate` the output starts together with
+    /// the others that have it.
+    pub(crate) fn start_feed(
+        engine: &Engine,
+        canvas: Feed,
+        settings: &RecordingSettings,
+        kind: Kind,
+        gate: Option<Arc<Gate>>,
+    ) -> Result<Self, MediaError> {
         crate::init();
-        let snapshot = engine.snapshot();
-        let canvas = resolve_canvas(engine, settings.canvas)
-            .and_then(|id| snapshot.canvas(id))
-            .ok_or_else(|| MediaError::Engine("there is no canvas to record".into()))?;
         // Half fps keeps every other canvas frame, so frames stay on the engine clock.
         let format = settings.size.format(settings.half_fps, canvas.fps.as_f64());
         let fps = if format.step == 2 {
@@ -183,15 +288,8 @@ impl Subscription {
         if let Ok(mut e) = stats.encoder.lock() {
             *e = encoder.label.to_owned();
         }
-        // Each source the canvas can be heard with gets its own track (not for streams).
-        let wants_sources = settings.source_tracks && !matches!(kind, Kind::Network(_));
-        let sources: Vec<(SourceId, String)> = if wants_sources {
-            let mut s = engine.audio_sources_of(canvas.id);
-            s.truncate(MAX_SOURCE_TRACKS);
-            s
-        } else {
-            Vec::new()
-        };
+        let sources = canvas.sources;
+        let wants_sources = !sources.is_empty();
         let source_ids: Vec<SourceId> = sources.iter().map(|(id, _)| *id).collect();
         let key = VideoKey::new(engine, canvas.id, encoder.name, format, settings);
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
@@ -204,6 +302,8 @@ impl Subscription {
             canvas_name: canvas.name.clone(),
             tracks: settings.tracks,
             source_tracks: wants_sources,
+            alone: canvas.alone,
+            gate,
             done: done_tx,
         });
         let dropped_base = engine
@@ -280,11 +380,12 @@ impl Subscription {
         }
         // The mix of this output's canvas: only what that canvas shows.
         engine.add_track_sink(
-            canvas.id,
+            canvas.mix,
             Box::new(ChannelSink {
                 tx: audio_tx,
                 closed: sink_closed.clone(),
                 sources: source_ids.clone(),
+                hidden: canvas.alone,
                 pool,
                 pool_return: pool_return.clone(),
                 pending: None,
@@ -505,6 +606,8 @@ enum Target {
 enum Phase {
     /// Waiting for the video encoder to open (its parameters are needed for the file header).
     Pending(Box<Join>),
+    /// Waiting for the files it starts together with; whether they know that it is ready.
+    Held(Arc<Gate>, bool),
     /// Waiting for a keyframe at or after this frame.
     Waiting(i64),
     /// Started at the keyframe of frame `video`; audio sample `audio` is its time zero.
@@ -522,8 +625,8 @@ struct Output {
     stats: Arc<OutputStats>,
     /// Audio slot of each of the output's audio streams (stream `k + 1`).
     audio: Vec<usize>,
-    /// Mixed tracks among them (the rest are source tracks).
-    mixed: usize,
+    /// The file's stream index of the first source track.
+    first_source: usize,
     /// Per source track: whether its source was heard while the output ran.
     ever_heard: Vec<bool>,
     time_bases: Vec<ffmpeg::Rational>,
@@ -649,10 +752,10 @@ impl Session {
         } else {
             0
         };
-        let inputs = tracks
-            .iter()
-            .map(|&t| Input::Track(t))
-            .chain((0..sources).map(Input::Source));
+        let mut inputs: Vec<Input> = tracks.iter().map(|&t| Input::Track(t)).collect();
+        // A source by itself: players play its own sound, the first track.
+        let at = if join.alone { 0 } else { inputs.len() };
+        inputs.splice(at..at, (0..sources).map(Input::Source));
         for input in inputs {
             audio.push(self.audio_slot(
                 join.settings.audio_codec,
@@ -669,7 +772,7 @@ impl Session {
             target: None,
             stats,
             audio,
-            mixed: tracks.len(),
+            first_source: 1 + at,
             ever_heard: vec![false; sources],
             time_bases: Vec::new(),
             stop_at: None,
@@ -744,15 +847,19 @@ impl Session {
                 let Some(enc) = &s.encoder else { continue };
                 let spec = StreamSpec::new(enc.parameters(), enc.time_base, false);
                 specs.push(match s.input {
+                    Input::Track(_) if join.alone => spec.named("Full mix"),
                     Input::Track(t) => spec.named(format!("Track {}", t + 1)),
                     Input::Source(i) => StreamSpec {
-                        source_track: true,
+                        source_track: !join.alone,
                         ..spec.named(self.run.source_names[i].clone())
                     },
                 });
                 debug_assert_eq!(specs.len(), k + 2);
             }
             o.time_bases = specs.iter().map(|s| s.time_base).collect();
+            if let Some(gate) = &join.gate {
+                o.phase = Phase::Held(gate.clone(), false);
+            }
             let target = match join.kind {
                 Kind::Replay => Ok(Target::Replay(PacketRing::new(
                     specs,
@@ -804,7 +911,16 @@ impl Session {
         self.last_pts = pts;
         // A (re)connecting destination asks for a keyframe; clear every request.
         let mut force_key = std::mem::take(&mut self.force_key);
-        for o in &self.outputs {
+        for o in &mut self.outputs {
+            if let Phase::Held(gate, ready) = &mut o.phase {
+                if !std::mem::replace(ready, true) {
+                    gate.arrive();
+                }
+                if gate.start().is_some_and(|t| frame.timestamp >= t) {
+                    o.phase = Phase::Waiting(pts);
+                    force_key = true;
+                }
+            }
             if let Some(Target::Network(n)) = &o.target {
                 force_key |= n.force_key.swap(false, Ordering::AcqRel);
             }
@@ -1013,7 +1129,7 @@ impl Session {
                     if let Some(Target::Replay(ring)) = &mut o.target {
                         let at = (next - a0) as f64 / SAMPLE_RATE as f64;
                         let from = at - BLOCK as f64 / SAMPLE_RATE as f64;
-                        ring.mark_heard(1 + o.mixed + i, from, at);
+                        ring.mark_heard(o.first_source + i, from, at);
                     }
                 }
             }
@@ -1061,7 +1177,7 @@ impl Session {
         if let Some(e) = &failed {
             set_error(&o.stats, e);
         }
-        let first_source = 1 + o.mixed;
+        let first_source = o.first_source;
         let silent: Vec<usize> = o
             .ever_heard
             .iter()

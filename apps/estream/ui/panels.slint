@@ -885,6 +885,10 @@ export component SourcesPanel inherits Panel {
     callback select(string);
     callback toggle-visible(string);
     callback toggle-lock(string);
+    /// Record this source to its own file, or stop (after a second click).
+    callback record(string);
+    /// "Record with every recording", on or off.
+    callback record-always(string);
     callback add();
     callback remove();
     callback move-up();
@@ -925,8 +929,63 @@ export component SourcesPanel inherits Panel {
                 accessible-label: layer.name;
                 accessible-item-selected: layer.selected;
                 accessible-action-default => { root.select(layer.id); }
+                property <length> menu-x;
                 layer-ta := TouchArea {
                     clicked => { root.select(layer.id); }
+                    pointer-event(e) => {
+                        if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) {
+                            Hint.text = "";
+                            menu-x = self.mouse-x;
+                            layer-menu.show();
+                        }
+                    }
+                }
+                layer-menu := PopupWindow {
+                    x: min(menu-x, max(0px, parent.width - 236px));
+                    y: parent.height - 2px;
+                    width: 236px;
+                    Rectangle {
+                        background: Theme.surface-3;
+                        border-radius: Theme.radius-m;
+                        border-width: 1px;
+                        border-color: Theme.border-strong;
+                        drop-shadow-blur: 16px;
+                        drop-shadow-color: #00000060;
+                        VerticalLayout {
+                            padding: 4px;
+                            if layer.recordable: MenuRow {
+                                label: !layer.recording ? "Record this source" : layer.stop-armed ? "Click again to stop" : "Stop recording this source";
+                                icon: layer.recording ? Icons.square : Icons.circle;
+                                danger: layer.recording;
+                                clicked => { root.record(layer.id); }
+                            }
+                            if layer.recordable: MenuRow {
+                                label: layer.record-always ? "Don't record with every recording" : "Record with every recording";
+                                icon: layer.record-always ? Icons.x : Icons.check;
+                                clicked => { root.record-always(layer.id); }
+                            }
+                            MenuRow { label: "Settings…"; icon: Icons.sliders-horizontal; clicked => { root.select(layer.id); } }
+                            MenuRow {
+                                label: layer.visible ? "Hide" : "Show";
+                                icon: layer.visible ? Icons.eye-off : Icons.eye;
+                                clicked => { root.toggle-visible(layer.id); }
+                            }
+                            MenuRow {
+                                label: layer.locked ? "Unlock" : "Lock";
+                                icon: layer.locked ? Icons.lock-open : Icons.lock;
+                                clicked => { root.toggle-lock(layer.id); }
+                            }
+                            MenuRow {
+                                label: "Delete";
+                                icon: Icons.trash;
+                                danger: true;
+                                clicked => {
+                                    root.select(layer.id);
+                                    root.remove();
+                                }
+                            }
+                        }
+                    }
                 }
                 HorizontalLayout {
                     padding-left: 8px + layer.depth * 18px;
@@ -941,8 +1000,8 @@ export component SourcesPanel inherits Panel {
                         }
                     }
                     Text {
-                        text: layer.name;
-                        color: !layer.visible ? Theme.text-faint : layer.selected ? Theme.text : Theme.text-muted;
+                        text: layer.stop-armed ? "Click again to stop" : layer.name;
+                        color: layer.stop-armed ? Theme.live : !layer.visible ? Theme.text-faint : layer.selected ? Theme.text : Theme.text-muted;
                         font-size: Theme.font-m;
                         vertical-alignment: center;
                         overflow: elide;
@@ -951,6 +1010,19 @@ export component SourcesPanel inherits Panel {
                     if layer.problem != "": VerticalLayout {
                         alignment: center;
                         Badge { text: "Unavailable"; tone: Theme.warn; }
+                    }
+                    if layer.recording || layer.record-always: VerticalLayout {
+                        alignment: center;
+                        IconButton {
+                            icon: layer.stop-armed ? Icons.square : Icons.circle;
+                            tooltip: !layer.recording ? "Recorded with every recording" : layer.stop-armed ? "Click again within 4 seconds to stop" : "Recording to its own file. Click to stop (asks you to click again)";
+                            size: 24px;
+                            icon-size: 13px;
+                            tint: layer.recording ? Theme.live : Theme.text-faint;
+                            clicked => {
+                                if (layer.recording) { root.record(layer.id); } else { root.select(layer.id); }
+                            }
+                        }
                     }
                     VerticalLayout {
                         alignment: center;

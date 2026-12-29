@@ -24,12 +24,14 @@ Alternative: tap the source's texture in the encoder. It needs a second path for
 filters and pacing, and saves nothing over the direct path.
 
 ### Size and frame rate
-- The size is fixed when the recording starts: the source's size then, rounded to even numbers, or
-  fitted to 1080 or 720 lines. It is never made larger.
+- The size is fixed when the recording starts: the source's size then (after its filters), rounded
+  down to even numbers, or fitted to 1080 or 720 lines. It is never made larger. H.264 files stay
+  within 4096 pixels a side, the others within 8192: hardware encoders take no more.
 - If the source changes size later (a resized window), it is fitted into the file's picture with black at
   the sides. One file never changes size.
-- The frame rate is that of the recorded canvas. A source that reports its own rate (cameras, media
-  files) and runs at half of it or less is recorded at half. The setting can force half for all.
+- The frame rate is that of the recorded canvas. A camera reports its own
+  rate, and one that runs at half of the canvas's or less is recorded at half. A media source doesn't:
+  the next file in its list can have another rate. The setting can force half for all.
 - Transparent parts become black. H.264, HEVC and AV1 from hardware encoders carry no transparency; the
   user can set another background color, such as green, for keying later.
 
@@ -44,18 +46,22 @@ default, and an editor sees both. Without own sound, the mix is the only track.
 ### Starting and stopping together
 - Record starts the canvas and all marked sources. The outputs get one common start time, and each file's
   zero is the first frame at or after it, so they line up to within one frame.
+- Each file waits until every encoder is open (two seconds at most), then all start at the first frame
+  after that moment, with a keyframe.
 - If a marked source can't start (unplugged camera, no picture yet), the normal recording starts anyway and
   a message names the source.
 - Stop ends the normal recording and what started with it. A source started by itself keeps recording
   until it is stopped. Both use the two-step stop.
+- Files of single sources are finished (remuxed to MP4) on a thread of their own.
 - A source that is deleted while it is recorded ends its own file properly. One that loses its device
   records black until the device is back.
 
 ### Load
 Each recorded source is one entry in `encode_load`, with its own size and rate. The check runs when a source
 recording starts, and when the switch is turned on, together with the streams, replay buffer and
-recording that are running. Optimize doesn't turn source recordings off; it can suggest 720p or half the
-frame rate for them, after the fixes it has today.
+recording that are running. When it doesn't fit, a question names what would be too much and offers the
+first of 720p, half the frame rate or both that does fit. Optimize counts source recordings but leaves
+their size alone.
 
 Every source has an encoder session of its own. If one can't keep up it drops its own frames, and the
 stream and the normal recording are left alone.

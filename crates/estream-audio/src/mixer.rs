@@ -115,6 +115,12 @@ pub trait TrackSink: Send {
     /// before each [`push`](TrackSink::push).
     fn push_source(&mut self, _slot: usize, _block: &Block) {}
 
+    /// Whether [`push_source`](TrackSink::push_source) also gets sources that this sink's mix
+    /// doesn't hold now (a source recorded on its own while it is hidden).
+    fn takes_hidden(&self) -> bool {
+        false
+    }
+
     /// Closed sinks are removed by the mixer.
     fn is_closed(&self) -> bool {
         false
@@ -439,7 +445,8 @@ impl AudioCore {
             ch.gain = target;
             ch.meter.store(ch.block.peak(), ch.block.rms());
 
-            if cfg.monitoring != Monitoring::Off {
+            // Only recorded on its own: no scene shows it, so nobody listens to it either.
+            if cfg.monitoring != Monitoring::Off && ch.buses != 0 {
                 self.monitor.add(&ch.block);
             }
             if cfg.monitoring != Monitoring::MonitorOnly {
@@ -481,12 +488,14 @@ impl AudioCore {
             };
             for slot in 0..sink.sources().len() {
                 let id = sink.sources()[slot];
-                let block = bus
-                    .and_then(|b| {
-                        self.channels.get(&id).filter(|ch| {
-                            ch.buses & (1 << b) != 0
-                                && ch.config.monitoring != Monitoring::MonitorOnly
-                        })
+                let mask = bus.map_or(0, |b| 1 << b);
+                let hidden = sink.takes_hidden();
+                let block = self
+                    .channels
+                    .get(&id)
+                    .filter(|ch| {
+                        (hidden || ch.buses & mask != 0)
+                            && ch.config.monitoring != Monitoring::MonitorOnly
                     })
                     .map_or(&SILENT_BLOCK, |ch| &ch.block);
                 sink.push_source(slot, block);
@@ -846,6 +855,63 @@ mod tests {
             &[0.0, 0.0, 0.0],
             "muted, monitor-only and absent are silent"
         );
+    }
+
+    #[test]
+    fn a_source_recorded_alone_is_heard_there_while_hidden() {
+        struct Alone(SourceCapture);
+        impl TrackSink for Alone {
+            fn push(&mut self, at: Timestamp, tracks: &[Block; TRACKS]) {
+                self.0.push(at, tracks);
+            }
+            fn sources(&self) -> &[SourceId] {
+                self.0.sources()
+            }
+            fn takes_hidden(&self) -> bool {
+                true
+            }
+            fn push_source(&mut self, slot: usize, block: &Block) {
+                self.0.push_source(slot, block);
+            }
+        }
+        let canvas = estream_core::CanvasId::new();
+        // Only on an output that isn't a mix.
+        let hidden = |config| AudioNode {
+            canvases: vec![estream_core::CanvasId::new()],
+            ..node(0.0, config)
+        };
+        let heard = hidden(AudioConfig::default());
+        let muted = hidden(AudioConfig {
+            muted: true,
+            ..Default::default()
+        });
+        let monitor_only = hidden(AudioConfig {
+            monitoring: Monitoring::MonitorOnly,
+            ..Default::default()
+        });
+        let blocks = Arc::new(Mutex::new(Vec::new()));
+        let mix = Arc::new(Mutex::new(Vec::new()));
+        let mut core = AudioCore::new(factory());
+        core.add_sink(
+            Some(canvas),
+            Box::new(Alone(SourceCapture {
+                sources: vec![heard.source, muted.source, monitor_only.source],
+                current: vec![9.0; 3],
+                blocks: blocks.clone(),
+            })),
+        );
+        core.add_sink(Some(canvas), Box::new(Capture(mix.clone())));
+        core.sync(&AudioGraph {
+            nodes: vec![heard, muted, monitor_only],
+            canvases: vec![canvas],
+            ..Default::default()
+        });
+        run(&mut core, 5);
+        let last = blocks.lock().unwrap().last().unwrap().clone();
+        assert!(last[0] > 0.5, "its own file has it: {}", last[0]);
+        assert_eq!(&last[1..], &[0.0, 0.0], "muted and monitor-only don't");
+        let mix = mix.lock().unwrap().last().copied().unwrap();
+        assert_eq!(mix[0], 0.0, "the canvas's mix doesn't have it");
     }
 
     #[test]

@@ -177,6 +177,11 @@ pub enum Command {
         source: SourceId,
         filters: Vec<FilterDef>,
     },
+    /// Records a source to a file of its own with every recording, or not.
+    SetSourceRecord {
+        source: SourceId,
+        record: bool,
+    },
     /// Replaces project-wide audio settings (monitoring device).
     SetProjectAudio {
         audio: ProjectAudio,
@@ -707,6 +712,19 @@ impl Command {
                     SetSourceFilters {
                         source,
                         filters: old,
+                    },
+                    Change::SourceChanged { source },
+                ))
+            }
+            SetSourceRecord { source, record } => {
+                let s = project
+                    .source_mut(source)
+                    .ok_or(CommandError::NoSource(source))?;
+                let old = std::mem::replace(&mut s.record, record);
+                Ok(applied(
+                    SetSourceRecord {
+                        source,
+                        record: old,
                     },
                     Change::SourceChanged { source },
                 ))
