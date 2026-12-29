@@ -196,6 +196,13 @@ fn delta(now: u64, before: Option<u64>) -> f64 {
     }
 }
 
+/// An output's name inside a sentence; names the user chose keep their capitals.
+fn in_sentence(name: &str) -> String {
+    let mut c = name.chars();
+    let first = c.next().map(|c| c.to_lowercase().to_string());
+    first.unwrap_or_default() + c.as_str()
+}
+
 impl Monitor {
     pub fn new() -> Self {
         Self::default()
@@ -324,7 +331,7 @@ impl Monitor {
                     } else {
                         Severity::Warning
                     },
-                    format!("The {} encoder is overloaded", o.name.to_lowercase()),
+                    format!("The {} encoder is overloaded", in_sentence(&o.name)),
                     format!(
                         "{pct:.1}% of frames dropped before encoding ({})",
                         o.encoder
@@ -345,7 +352,7 @@ impl Monitor {
                     } else {
                         Severity::Warning
                     },
-                    format!("Audio dropped out on the {}", o.name.to_lowercase()),
+                    format!("Audio dropped out on the {}", in_sentence(&o.name)),
                     format!(
                         "{recent_ms:.0} ms of audio was missing in the last 10 s and was replaced \
                          with silence to keep sound in sync with the picture"

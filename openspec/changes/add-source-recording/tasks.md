@@ -4,7 +4,7 @@
 - [ ] 1.1 Source outputs in the view state: one source fitted to a fixed size, without preview, project entry or undo
 - [ ] 1.2 Direct path at the source's own size without filters; test that nothing is composited
 - [ ] 1.3 Tests: hidden source, source with filters, size change while recording, lost device, transparent source
-- [ ] 1.4 Rate reported by cameras and media files; half rate when that is enough
+- [ ] 1.4 Rate reported by cameras; half rate when that is enough
 - [ ] 1.5 Mixer tap for one source, after its volume and mute, on or off the canvas
 
 ## 2. Recording

@@ -357,6 +357,34 @@ fn a_source_that_changes_size_or_goes_away_keeps_a_whole_file() {
 }
 
 #[test]
+fn a_source_that_loses_its_device_is_black_until_it_is_back() {
+    let camera = def("Camera", "ramp", json!({}));
+    let id = camera.id;
+    let engine = engine(vec![camera]);
+    let dir = temp_dir("source-lost");
+    let rec = SourceRecording::start(&engine, id, &settings(&dir)).unwrap();
+    for ready in [true, false, true] {
+        engine
+            .execute(Command::SetSourceSettings {
+                source: id,
+                settings: json!({ "ready": ready }),
+            })
+            .unwrap();
+        let so_far = rec.stats().frames.load(Ordering::Relaxed);
+        wait(rec.stats(), so_far + 30);
+    }
+    let path = rec.stop(&engine).unwrap();
+    let frames = video_frames(&path).0;
+    let end = frames as f64 / 30.0;
+    let greys: Vec<u8> = (0..20)
+        .map(|i| luma(&path, end * f64::from(i) / 20.0, 0.5, 0.5))
+        .collect();
+    let black = |g: &u8| *g <= 18;
+    assert!(!black(&greys[0]) && !black(&greys[19]), "{greys:?}");
+    assert!(greys[7..13].iter().any(black), "{greys:?}");
+}
+
+#[test]
 fn the_format_follows_filters_and_settings() {
     let mut source = def("Wide", "ramp", json!({ "width": 1920, "height": 1080 }));
     source.filters.push(FilterDef {
@@ -382,4 +410,83 @@ fn the_format_follows_filters_and_settings() {
         .unwrap();
     until(|| source_format(&engine, id, &set).is_err_and(|e| e.contains("small")));
     assert_eq!(MAX_SOURCE_RECORDINGS, 4);
+}
+
+/// Prints what each way of recording costs: `cargo test --release -p estream-media --test
+/// source_recordings -- --ignored --nocapture cost`.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn cost_next_to_a_canvas() {
+    let canvas = (1920, 1080, Rational::fps(60));
+    let game = def("Game", "ramp", json!({ "width": 2560, "height": 1440 }));
+    let webcam = json!({ "width": 1280, "height": 720, "rate": 30.0 });
+    let webcam = def("Webcam", "ramp", webcam);
+    let fit = |id, (w, h): (u32, u32)| {
+        let mut item = SceneItem::source(id);
+        item.transform = ItemTransform {
+            bounds_mode: BoundsMode::Stretch,
+            bounds: [w as f32, h as f32].into(),
+            bounds_alignment: Alignment::TopLeft,
+            ..Default::default()
+        };
+        item
+    };
+    for (what, extra_canvas, alone) in [
+        ("canvas only", false, &[][..]),
+        ("canvas + webcam file", false, &[webcam.id][..]),
+        ("canvas + game file", false, &[game.id][..]),
+        ("canvas + both files", false, &[webcam.id, game.id][..]),
+        ("canvas + a 1440p canvas with the game", true, &[][..]),
+    ] {
+        let mut p = Project::new_default(canvas.0, canvas.1, canvas.2);
+        p.scenes[0].items = vec![fit(game.id, (1920, 1080)), fit(webcam.id, (480, 270))];
+        p.sources = vec![game.clone(), webcam.clone()];
+        if extra_canvas {
+            let mut c = estream_project::Canvas::new("Game", 2560, 1440, canvas.2);
+            let mut scene = estream_project::Scene::new("Game", c.id);
+            scene.items = vec![fit(game.id, (2560, 1440))];
+            c.active_scene = Some(scene.id);
+            p.canvases.push(c);
+            p.scenes.push(scene);
+        }
+        let config = EngineConfig {
+            gpu: Some(gpu()),
+            registry: registry(),
+            ..Default::default()
+        };
+        let engine = Engine::start(p, config).unwrap();
+        // As with the studio open: canvases draw their previews.
+        engine.set_preview_wanted(true);
+        std::thread::sleep(Duration::from_secs(1));
+        let dir = temp_dir("source-cost");
+        let set = RecordingSettings {
+            all_canvases: true,
+            ..settings(&dir)
+        };
+        let rec = Recording::start_with(&engine, &set, alone).unwrap();
+        std::thread::sleep(Duration::from_secs(7));
+        rec.poll(&engine);
+        let t = engine.video_timings().unwrap();
+        let dropped: u64 = rec
+            .sources
+            .iter()
+            .map(|s| s.stats().dropped.load(Ordering::Relaxed))
+            .sum();
+        let lagged: u64 = engine
+            .canvas_outputs()
+            .iter()
+            .map(|c| c.stats.lagged.load(Ordering::Relaxed))
+            .sum();
+        println!(
+            "{what}: {} files, video thread {:.2} ms a frame (p95 {:.2}), dropped {} + {dropped}, late {lagged}, encoder {}",
+            rec.file_count(),
+            t.total.avg.as_secs_f64() * 1e3,
+            t.total.p95.as_secs_f64() * 1e3,
+            rec.stats().dropped.load(Ordering::Relaxed),
+            rec.stats().encoder.lock().unwrap(),
+        );
+        rec.stop_all(&engine).unwrap();
+        engine.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -960,8 +960,8 @@ export component SourcesPanel inherits Panel {
                                 clicked => { root.record(layer.id); }
                             }
                             if layer.recordable: MenuRow {
-                                label: layer.record-always ? "Don't record with every recording" : "Record with every recording";
-                                icon: layer.record-always ? Icons.x : Icons.check;
+                                label: "Record with every recording";
+                                icon: layer.record-always ? Icons.check : Icons.square;
                                 clicked => { root.record-always(layer.id); }
                             }
                             MenuRow { label: "Settings…"; icon: Icons.sliders-horizontal; clicked => { root.select(layer.id); } }
@@ -1019,6 +1019,13 @@ export component SourcesPanel inherits Panel {
                             size: 24px;
                             icon-size: 13px;
                             tint: layer.recording ? Theme.live : Theme.text-faint;
+                            // A full dot while it runs, a ring when it only will.
+                            if layer.recording && !layer.stop-armed: Rectangle {
+                                width: 11px;
+                                height: 11px;
+                                border-radius: 5.5px;
+                                background: Theme.live;
+                            }
                             clicked => {
                                 if (layer.recording) { root.record(layer.id); } else { root.select(layer.id); }
                             }

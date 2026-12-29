@@ -10116,10 +10116,10 @@ impl App {
     /// What a clip or recording is called: its title, or a recording's file name.
     fn entry_title(&self, clip: &estream_clips::Clip) -> String {
         if clip.meta.title.is_none() && self.recordings.get(&clip.path).is_some() {
-            return clip
-                .path
-                .file_stem()
-                .map_or_else(|| "Recording".into(), |s| s.to_string_lossy().into_owned());
+            return clip.path.file_stem().map_or_else(
+                || "Recording".into(),
+                |s| recording_title(&s.to_string_lossy()),
+            );
         }
         clip.meta.display_title()
     }
@@ -13710,7 +13710,7 @@ impl App {
             let s = rec.stats();
             outputs.push(OutputCounters {
                 key: format!("source:{}", rec.source),
-                name: format!("Recording of “{}”", rec.name),
+                name: format!("“{}” recording", rec.name),
                 encoder: encoder_name(s),
                 hardware: hardware(s),
                 frames: s.frames.load(Relaxed),
@@ -18909,6 +18909,26 @@ fn window_state(window: &slint::Window) -> WindowState {
     }
 }
 
+/// A recording's name from its file: a single source's name, which ends the file name in
+/// brackets, comes first, where a narrow card still shows it.
+fn recording_title(stem: &str) -> String {
+    let last = |s: &str| {
+        let (name, inside) = s.strip_suffix(')')?.rsplit_once(" (")?;
+        let some = !name.is_empty() && !inside.is_empty();
+        some.then(|| (name.to_owned(), inside.to_owned()))
+    };
+    let number = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    // A second file of the same name ends in " (2)".
+    let (stem, copy) = match last(stem) {
+        Some((name, n)) if number(&n) => (name, format!(" ({n})")),
+        _ => (stem.to_owned(), String::new()),
+    };
+    match last(&stem) {
+        Some((name, source)) => format!("{source} · {name}{copy}"),
+        None => stem + &copy,
+    }
+}
+
 /// What can be behind a recorded source's see-through parts: black, green, blue, white.
 const SOURCE_BACKGROUNDS: [estream_core::Rgba8; 4] = [
     estream_core::Rgba8::new(0, 0, 0, 255),
@@ -20011,6 +20031,16 @@ mod tests {
         let wide: Vec<_> = sizes.iter().filter(|s| s.label.ends_with("wide")).collect();
         assert_eq!(wide.len(), 4);
         assert!(wide.iter().all(|s| s.width > 2 * s.height));
+    }
+
+    #[test]
+    fn a_recorded_source_leads_its_title() {
+        let title = recording_title("Apex - Main - Clutch 2026-12-29 16-29-36 (Webcam)");
+        assert_eq!(title, "Webcam · Apex - Main - Clutch 2026-12-29 16-29-36");
+        assert_eq!(recording_title("Clutch 2026-12-29"), "Clutch 2026-12-29");
+        assert_eq!(recording_title("(Webcam)"), "(Webcam)");
+        assert_eq!(recording_title("Clutch (2)"), "Clutch (2)");
+        assert_eq!(recording_title("Clutch (Cam) (2)"), "Cam · Clutch (2)");
     }
 
     #[test]

@@ -250,7 +250,10 @@ pub(crate) struct Subscription {
     pub stats: Arc<OutputStats>,
     pub(crate) started: Instant,
     canvas: CanvasId,
-    dropped_base: u64,
+    /// The canvas's count when this output's own began.
+    dropped_base: AtomicU64,
+    /// Its first frame is encoded. Frames before that, while the encoder opened, weren't lost.
+    counting: AtomicBool,
     left: bool,
 }
 
@@ -317,7 +320,8 @@ impl Subscription {
             stats,
             started: Instant::now(),
             canvas: canvas.id,
-            dropped_base,
+            dropped_base: AtomicU64::new(dropped_base),
+            counting: AtomicBool::new(false),
             left: false,
         };
 
@@ -444,9 +448,15 @@ impl Subscription {
     pub(crate) fn update_dropped(&self, engine: &Engine) {
         if let Some(out) = engine.canvas_output(self.canvas) {
             let total = out.stats.encoder_dropped.load(Ordering::Relaxed);
+            if !self.counting.load(Ordering::Relaxed) {
+                self.dropped_base.store(total, Ordering::Relaxed);
+                let encoded = self.stats.frames.load(Ordering::Relaxed) > 0;
+                self.counting.store(encoded, Ordering::Relaxed);
+            }
+            let base = self.dropped_base.load(Ordering::Relaxed);
             self.stats
                 .dropped
-                .store(total.saturating_sub(self.dropped_base), Ordering::Relaxed);
+                .store(total.saturating_sub(base), Ordering::Relaxed);
         }
     }
 
@@ -456,6 +466,8 @@ impl Subscription {
         if std::mem::replace(&mut self.left, true) {
             return;
         }
+        // Never asked before: everything since the start counts.
+        self.counting.store(true, Ordering::Relaxed);
         self.update_dropped(engine);
         let _ = self.control.send(Control::Leave(self.id));
         let mut list = sessions();

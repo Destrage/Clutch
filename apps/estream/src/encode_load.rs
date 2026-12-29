@@ -185,9 +185,14 @@ impl Context {
             s.recording.source_half_fps = *half;
             all.fits(&s)
         });
+        let others = if self.encodes(settings).is_empty() {
+            "Its file could lose frames."
+        } else {
+            "It comes on top of what is encoded already, so your stream and recordings could lose \
+             frames too."
+        };
         let mut text = format!(
-            "Your graphics card may not keep up with {} on top of what it encodes already. \
-             Your stream and recordings could lose frames.",
+            "Your graphics card may not keep up with {}. {others}",
             label(settings)
         );
         if smaller.is_some() {
