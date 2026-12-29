@@ -182,6 +182,8 @@ impl Shared {
             merged.entry(*id).or_insert_with(|| SourceInfo {
                 status: status.clone(),
                 size: None,
+                frame_rate: None,
+                drawn: None,
             });
         }
         self.statuses.store(Arc::new(merged));
@@ -258,6 +260,8 @@ enum Request {
         canvas: CanvasId,
         scene: Option<SceneId>,
     },
+    AddSourceOutput(crate::graph::SourceOutput),
+    RemoveSourceOutput(CanvasId),
     Save {
         path: Option<PathBuf>,
         reply: Reply<PathBuf>,
@@ -534,6 +538,33 @@ impl Engine {
     /// Shows `scene` in the studio-mode Preview of `canvas`; `None` turns the Preview off.
     pub fn set_preview_scene(&self, canvas: CanvasId, scene: Option<SceneId>) {
         let _ = self.requests.send(Request::SetPreview { canvas, scene });
+    }
+
+    /// Gives `source` an output of its own: the source alone with its filters, fitted into
+    /// `width` × `height` over `background`, also while no scene shows it. Encoders attach to the
+    /// returned id like to a canvas. It isn't part of the project.
+    pub fn add_source_output(
+        &self,
+        source: SourceId,
+        (width, height): (u32, u32),
+        fps: estream_core::Rational,
+        background: estream_core::Rgba8,
+    ) -> CanvasId {
+        let output = crate::graph::SourceOutput {
+            id: CanvasId::new(),
+            item: estream_core::ItemId::new(),
+            source,
+            width,
+            height,
+            fps,
+            background,
+        };
+        let _ = self.requests.send(Request::AddSourceOutput(output));
+        output.id
+    }
+
+    pub fn remove_source_output(&self, id: CanvasId) {
+        let _ = self.requests.send(Request::RemoveSourceOutput(id));
     }
 
     /// The render graph the video thread draws now (project plus view state).
@@ -851,6 +882,14 @@ impl Control {
                     if changed {
                         self.publish_graph();
                     }
+                }
+                Request::AddSourceOutput(output) => {
+                    self.view.source_outputs.push(output);
+                    self.publish_graph();
+                }
+                Request::RemoveSourceOutput(id) => {
+                    self.view.source_outputs.retain(|o| o.id != id);
+                    self.publish_graph();
                 }
                 Request::Save { path, reply } => {
                     let _ = reply.send(self.save(path));

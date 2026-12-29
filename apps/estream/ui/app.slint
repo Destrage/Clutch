@@ -22,7 +22,7 @@ import { VariablesPanel } from "variables.slint";
 import { Sidebar } from "sidebar.slint";
 import { SceneStrip } from "stage.slint";
 import { ChatTabRow, ChatLive, ChatLine, ChatStateRow, SignInDialog } from "chat.slint";
-import { GoLiveDialog, GoLiveCheckDialog, UncoverDialog, StreamDetailsDialog, DetailsSection, DetailsKey, DestCanvas } from "golive.slint";
+import { GoLiveDialog, GoLiveCheckDialog, SourceLoadDialog, UncoverDialog, StreamDetailsDialog, DetailsSection, DetailsKey, DestCanvas } from "golive.slint";
 import { ColorPicking, ColorPickerPanel } from "color.slint";
 import { CharactersDialog, CharactersView, CharacterRow, CharacterSlot } from "characters.slint";
 import { TourOverlay, TourStep, TourRect } from "tour.slint";
@@ -373,6 +373,16 @@ export component AppWindow inherits Window {
     /// "Go live anyway?" and what it lists.
     /// Turning off a camera's avatar while live or recording.
     in-out property <bool> uncover-open;
+    /// Recording a source to its own file ("" is the selected one).
+    callback source-record(string);
+    callback source-record-always(string);
+    in property <string> source-record-time;
+    /// "Your graphics card may not keep up": 0 don't, 1 as it is, 2 with the smaller settings.
+    in-out property <bool> source-load-open;
+    in property <string> source-load-text;
+    in property <string> source-load-fix;
+    in property <string> source-load-go;
+    callback source-load-answer(int);
     in property <string> uncover-name;
     callback uncover-answer(bool);
     in-out property <bool> characters-open;
@@ -851,6 +861,8 @@ export component AppWindow inherits Window {
                             select(id) => { root.layer-select(id); main-keys.focus(); }
                             toggle-visible(id) => { root.layer-toggle-visible(id); }
                             toggle-lock(id) => { root.layer-toggle-lock(id); }
+                            record(id) => { root.source-record(id); }
+                            record-always(id) => { root.source-record-always(id); }
                             add => { root.action("source.add"); }
                             remove => { root.action("item.remove"); }
                             move-up => { root.action("item.up"); }
@@ -872,6 +884,9 @@ export component AppWindow inherits Window {
                             width: parent.width;
                             height: parent.height;
                             sel: root.inspect;
+                            record-time: root.source-record-time;
+                            record => { root.source-record(""); }
+                            record-always => { root.source-record-always(""); }
                             mask: root.mask-inspect;
                             tab <=> root.inspector-tab;
                             folds <=> root.inspector-folds;
@@ -1410,6 +1425,20 @@ export component AppWindow inherits Window {
         number(key, v) => { root.characters-number(key, v); }
         dismiss => {
             root.characters-dismiss();
+            main-keys.focus();
+        }
+    }
+
+    if root.source-load-open: SourceLoadDialog {
+        text: root.source-load-text;
+        fix: root.source-load-fix;
+        go: root.source-load-go;
+        answer(a) => {
+            root.source-load-answer(a);
+            main-keys.focus();
+        }
+        dismiss => {
+            root.source-load-answer(0);
             main-keys.focus();
         }
     }

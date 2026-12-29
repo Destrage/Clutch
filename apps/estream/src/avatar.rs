@@ -23,14 +23,14 @@ fn device(source: &SourceDef) -> &str {
 }
 
 /// The first camera whose avatar is on in `before` and off in `after`.
-pub fn uncovered(before: &Project, after: &Project) -> Option<String> {
+pub fn uncovered(before: &Project, after: &Project) -> Option<(SourceId, String)> {
     cameras(before)
         .filter(|s| has_avatar(&s.settings))
         .find(|s| {
             let now = after.source(s.id);
             now.is_some_and(|now| !has_avatar(&now.settings))
         })
-        .map(|s| s.name.clone())
+        .map(|s| (s.id, s.name.clone()))
 }
 
 /// Pairs of sources on one camera: the first has an avatar, the second doesn't.
@@ -76,14 +76,17 @@ mod tests {
         let with = |avatar: serde_json::Value| {
             let mut after = before.clone();
             after.sources[0].settings["avatar"] = avatar;
-            uncovered(&before, &after)
+            uncovered(&before, &after).map(|c| c.1)
         };
         assert_eq!(with(json!("off")).as_deref(), Some("Cam"));
         assert_eq!(with(json!("")).as_deref(), Some("Cam"));
         assert_eq!(with(json!("avatar")), None);
         let mut after = before.clone();
         after.sources[0].settings = json!({ "device": "a" });
-        assert_eq!(uncovered(&before, &after).as_deref(), Some("Cam"));
+        assert_eq!(
+            uncovered(&before, &after).map(|c| c.1).as_deref(),
+            Some("Cam")
+        );
         after.sources.clear();
         assert_eq!(uncovered(&before, &after), None, "removed, not shown");
     }

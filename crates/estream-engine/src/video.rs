@@ -75,18 +75,18 @@ pub struct CanvasFrame<'a> {
 }
 
 impl CanvasOutput {
-    fn new(gpu: &GpuContext, id: CanvasId, width: u32, height: u32) -> Self {
+    /// `hidden`: nothing shows it, so its previews are only a pixel.
+    fn new(gpu: &GpuContext, id: CanvasId, width: u32, height: u32, hidden: bool) -> Self {
         let slots = std::array::from_fn(|_| {
             let shared = gpu
                 .bridge
                 .as_ref()
+                .filter(|_| !hidden)
                 .and_then(|b| b.create_preview(width, height));
+            let (w, h) = if hidden { (1, 1) } else { (width, height) };
             let (preview, ui_preview) = match shared {
                 Some((preview, ui)) => (preview, Some(ui)),
-                None => (
-                    estream_gpu::create_preview_texture(gpu, width, height),
-                    None,
-                ),
+                None => (estream_gpu::create_preview_texture(gpu, w, h), None),
             };
             OutputSlot {
                 preview,
@@ -224,6 +224,10 @@ pub struct SourceInfo {
     pub status: SourceStatus,
     /// Size of the latest frame, if one exists.
     pub size: Option<estream_core::Size>,
+    /// Frames a second the source delivers, if it knows.
+    pub frame_rate: Option<f64>,
+    /// Size of the picture as scenes show it, after the source's filters.
+    pub drawn: Option<estream_core::Size>,
 }
 
 struct SourceSlot {
@@ -933,6 +937,8 @@ impl VideoCore {
                             (_, Some(instance)) => instance.status(),
                         },
                         size,
+                        frame_rate: s.instance.as_deref().and_then(|i| i.frame_rate()),
+                        drawn: source_frame(&self.sources, &self.filters, *id).map(|f| f.1),
                     },
                 )
             })
@@ -1014,7 +1020,13 @@ impl VideoCore {
                     slot.background = background(cg);
                     slot
                 }
-                None => self.create_canvas(cg, now),
+                // A source's own output runs in step with the first canvas: sources and their
+                // filters are drawn once for both.
+                None => {
+                    let first = self.canvases.first().filter(|_| cg.hidden);
+                    let start = first.map_or(now, |c| c.clock.next_deadline().max(now));
+                    self.create_canvas(cg, start)
+                }
             };
             let mut slot = slot;
             slot.paint = self.canvas_paint(cg, slot.paint.take());
@@ -1063,7 +1075,8 @@ impl VideoCore {
     }
 
     fn create_preview(&self, cg: &CanvasGraph) -> StudioPreview {
-        let output = Arc::new(CanvasOutput::new(&self.gpu, cg.id, cg.width, cg.height));
+        let output = CanvasOutput::new(&self.gpu, cg.id, cg.width, cg.height, false);
+        let output = Arc::new(output);
         let preview_views =
             std::array::from_fn(|i| estream_gpu::preview_target_view(&output.slots[i].preview));
         StudioPreview {
@@ -1077,7 +1090,8 @@ impl VideoCore {
     }
 
     fn create_canvas(&self, cg: &CanvasGraph, now: Timestamp) -> CanvasSlot {
-        let output = Arc::new(CanvasOutput::new(&self.gpu, cg.id, cg.width, cg.height));
+        let output = CanvasOutput::new(&self.gpu, cg.id, cg.width, cg.height, cg.hidden);
+        let output = Arc::new(output);
         let preview_views =
             std::array::from_fn(|i| estream_gpu::preview_target_view(&output.slots[i].preview));
         CanvasSlot {
@@ -1354,7 +1368,7 @@ impl VideoCore {
         }
         recycle(over, scratch_over);
         // Left alone while no UI shows it, or while the UI is still copying this slot.
-        canvas.drawn = preview_wanted && canvas.output.preview_free(slot);
+        canvas.drawn = preview_wanted && !cg.hidden && canvas.output.preview_free(slot);
         canvas.preview_due = canvas.drawn;
         recycle(items, scratch);
 

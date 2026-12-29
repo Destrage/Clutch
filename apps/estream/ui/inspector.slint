@@ -564,12 +564,17 @@ export component InspectorPanel inherits Panel {
     callback prop-refresh();
     /// Close the panel (deselect).
     callback close();
+    /// Record the selected source to its own file, or stop (after a second click).
+    callback record();
+    callback record-always();
+    /// How long it has been recorded.
+    in property <string> record-time;
     /// The chosen tab ("source", "layout", "look" or "sound"; "" for the first) and the folded
     /// panels. Both belong to the window, so they outlive the selection.
     in-out property <string> tab;
     in-out property <InspectorFolds> folds;
 
-    property <bool> has-source: root.sel.has && !root.sel.group && (root.props.length > 0 || root.browser || root.media.has);
+    property <bool> has-source: root.sel.has && !root.sel.group && (root.props.length > 0 || root.browser || root.media.has || root.sel.recordable);
     property <bool> has-layout: root.sel.has && !root.sel.no-video;
     property <bool> has-look: root.sel.has && !root.sel.no-video;
     property <bool> has-sound: root.audio.has;
@@ -738,6 +743,26 @@ export component InspectorPanel inherits Panel {
                         commit => { root.commit(); }
                         refresh => { root.prop-refresh(); }
                     }
+                }
+                if root.sel.recordable: FoldPanel {
+                    title: "Record";
+                    note: root.sel.recording ? root.record-time : "";
+                    folded: root.folds.record;
+                    toggle-fold => { root.folds.record = !root.folds.record; }
+                    Text {
+                        text: "Records only this source, with its filters, to a file of its own.";
+                        color: Theme.text-muted;
+                        font-size: Theme.font-xs;
+                        wrap: word-wrap;
+                    }
+                    Button {
+                        text: !root.sel.recording ? "Record this source" : root.sel.stop-armed ? "Click again to stop" : "Stop  " + root.record-time;
+                        has-icon: true;
+                        icon: root.sel.recording ? Icons.square : Icons.circle;
+                        kind: root.sel.recording ? "live" : "default";
+                        clicked => { root.record(); }
+                    }
+                    Toggle { checked: root.sel.record-always; label: "Record with every recording"; toggled(v) => { root.record-always(); } }
                 }
                 if root.browser: FoldPanel {
                     title: "Page";

@@ -43,6 +43,13 @@ export struct LayerRow {
     selected: bool,
     // Empty when the source is active; otherwise a human-readable problem.
     problem: string,
+    /// It has a picture, so it can be recorded to a file of its own.
+    recordable: bool,
+    recording: bool,
+    /// Stop was clicked once; the next click stops.
+    stop-armed: bool,
+    /// Recorded along with every recording.
+    record-always: bool,
 }
 
 // Selection or hover box in canvas pixels (rotated around its center).
@@ -176,6 +183,11 @@ export struct PropRow {
 }
 export struct Inspect {
     has: bool,
+    /// Recording this source to a file of its own (see LayerRow).
+    recordable: bool,
+    recording: bool,
+    stop-armed: bool,
+    record-always: bool,
     id: string,
     name: string,
     kind: string,
@@ -227,6 +239,7 @@ export struct Inspect {
 export struct InspectorFolds {
     settings: bool,
     page: bool,
+    record: bool,
     playback: bool,
     place: bool,
     position: bool,
@@ -508,6 +521,11 @@ export struct SettingsForm {
     /// Recordings and the replay buffer also write each source on its own track.
     source-tracks: bool,
     replay-seconds: float,
+    /// Sources recorded on their own: size (0 their own, 1 1080p, 2 720p), frame rate (0 canvas,
+    /// 1 half), behind see-through parts (0 black, 1 green, 2 blue, 3 white).
+    source-size: int,
+    source-rate: int,
+    source-background: int,
     /// Output size (0 canvas, 1 720p, 2 480p) and frame rate (0 canvas, 1 half) of the
     /// recording, the replay buffer and the selected destination.
     rec-size: int,

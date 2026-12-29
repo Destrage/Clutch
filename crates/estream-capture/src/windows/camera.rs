@@ -16,7 +16,7 @@ use estream_gpu::{Nv12Frame, YuvConverter, YuvMatrix, wgpu};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -260,6 +260,8 @@ fn shared_worker(device: &str, format: &str) -> Arc<Worker> {
 struct Worker {
     stop: Arc<AtomicBool>,
     shared: Arc<Mutex<Shared>>,
+    /// Frames a second the camera was set to (`f32` bits; 0 before that).
+    rate: Arc<AtomicU32>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -275,12 +277,13 @@ impl Drop for Worker {
 fn spawn_worker(device: String, format: String) -> Worker {
     let stop = Arc::new(AtomicBool::new(false));
     let shared = Arc::new(Mutex::new(Shared::default()));
+    let rate = Arc::new(AtomicU32::new(0));
     let thread = {
-        let (stop, shared) = (stop.clone(), shared.clone());
+        let (stop, shared, rate) = (stop.clone(), shared.clone(), rate.clone());
         std::thread::Builder::new()
             .name("estream-camera".into())
             .spawn(move || {
-                let reason = match run_worker(&device, &format, &stop, &shared) {
+                let reason = match run_worker(&device, &format, &stop, &shared, &rate) {
                     Ok(()) => "Camera stopped".to_owned(),
                     Err(e) => e,
                 };
@@ -303,6 +306,7 @@ fn spawn_worker(device: String, format: String) -> Worker {
     Worker {
         stop,
         shared,
+        rate,
         thread,
     }
 }
@@ -312,6 +316,7 @@ fn run_worker(
     format: &str,
     stop: &AtomicBool,
     shared: &Mutex<Shared>,
+    rate: &AtomicU32,
 ) -> Result<(), String> {
     // SAFETY: per-thread COM init; balanced by thread exit.
     let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
@@ -333,6 +338,7 @@ fn run_worker(
         })
         .cloned()
         .ok_or("The camera reports no usable formats")?;
+    rate.store((wanted.1.fps() as f32).to_bits(), Ordering::Release);
 
     // SAFETY: COM calls with checked results.
     let (width, height, matrix, full_range) = unsafe {
@@ -648,6 +654,11 @@ impl VideoSource for CameraSource {
             return cover.status(&self.status);
         }
         self.status.clone()
+    }
+
+    fn frame_rate(&self) -> Option<f64> {
+        let rate = self.worker.as_ref()?.rate.load(Ordering::Acquire);
+        Some(f64::from(f32::from_bits(rate))).filter(|r| *r > 0.0)
     }
 }
 

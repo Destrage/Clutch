@@ -2,17 +2,20 @@
 //! Single-source pass-through: a canvas showing one full-canvas source is converted straight
 //! from the source's texture, with the same result as compositing it.
 
-use estream_core::{Alignment, BoundsMode, ItemTransform, Rational, Rgba8, Size, Timestamp};
-use estream_engine::graph::RenderGraph;
+use estream_core::{
+    Alignment, BoundsMode, CanvasId, ItemId, ItemTransform, Rational, Rgba8, Size, Timestamp,
+};
+use estream_engine::graph::{RenderGraph, SourceOutput, ViewState};
 use estream_engine::{
-    PropertySchema, SourceContext, SourceError, SourceFrame, SourceRegistry, SourceType, VideoCore,
-    VideoSource,
+    Engine, EngineConfig, PropertySchema, SourceContext, SourceError, SourceFrame, SourceRegistry,
+    SourceType, VideoCore, VideoSource,
 };
 use estream_gpu::{GpuContext, GpuOptions, readback, wgpu};
-use estream_project::{Project, SceneItem, SourceDef};
+use estream_project::{FilterDef, Project, SceneItem, SourceDef};
 use glam::Vec2;
 use serde_json::Value;
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 const W: u32 = 64;
 const H: u32 = 32;
@@ -180,4 +183,101 @@ fn an_overlay_brings_the_composite_back() {
     let (direct, composited_now) = render(&project(true, true));
     assert!(composited_now, "composited with the overlay");
     assert_eq!(composited, direct);
+}
+
+/// `project` with its first source recorded on its own at `size`: its picture as an encoder
+/// gets it (NV12), and whether it was composited.
+fn render_alone(project: &Project, size: (u32, u32), background: Rgba8) -> (Vec<u8>, bool) {
+    let output = SourceOutput {
+        id: CanvasId::new(),
+        item: ItemId::new(),
+        source: project.sources[0].id,
+        width: size.0,
+        height: size.1,
+        fps: Rational::fps(30),
+        background,
+    };
+    let view = ViewState {
+        source_outputs: vec![output],
+        ..Default::default()
+    };
+    let mut core = VideoCore::new(gpu(), registry());
+    let graph = RenderGraph::build_with(project, 1, &view, Timestamp::ZERO);
+    core.sync(Arc::new(graph), Timestamp::ZERO);
+    core.render_now(Timestamp::ZERO);
+    let composited = core.is_composited(output.id);
+
+    let config = EngineConfig {
+        gpu: Some(gpu()),
+        registry: registry(),
+        ..Default::default()
+    };
+    let engine = Engine::start(project.clone(), config).unwrap();
+    let id = engine.add_source_output(output.source, size, output.fps, background);
+    let (tx, rx) = crossbeam_channel::bounded(8);
+    engine.video_tap().add(id, tx);
+    // Later than the first frames, which may come before the source's picture.
+    let mut data = Vec::new();
+    for _ in 0..6 {
+        let frame = rx.recv_timeout(Duration::from_secs(20)).expect("a frame");
+        assert_eq!((frame.width, frame.height), size);
+        data = frame.data.clone();
+    }
+    engine.remove_source_output(id);
+    // The encoder gets nothing more once the output is gone.
+    let until = Instant::now() + Duration::from_secs(10);
+    while engine.render_graph().canvases.iter().any(|c| c.id == id) {
+        assert!(Instant::now() < until, "the output is still there");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    (data, composited)
+}
+
+const BLACK: Rgba8 = Rgba8::new(0, 0, 0, 255);
+
+#[test]
+fn a_source_alone_is_not_composited_even_when_no_scene_shows_it() {
+    let mut p = project(true, true);
+    let (shown, composited) = render_alone(&p, (W, H), BLACK);
+    assert!(!composited, "the encoder reads the source's own texture");
+    // Hidden, the picture is the same; the overlay is never on it.
+    for scene in &mut p.scenes {
+        scene.items.clear();
+    }
+    let (hidden, composited) = render_alone(&p, (W, H), BLACK);
+    assert!(!composited);
+    assert_eq!(shown, hidden);
+    p.sources[0].settings = serde_json::json!({ "direct": false });
+    let (drawn, composited) = render_alone(&p, (W, H), BLACK);
+    assert!(composited);
+    assert!(worst(&drawn, &hidden) <= 3, "{}", worst(&drawn, &hidden));
+}
+
+#[test]
+fn a_source_alone_keeps_its_shape_and_filters() {
+    // A file twice as high as the 2:1 source: its picture in the middle, nothing beside it.
+    let mut p = project(true, false);
+    let (tall, composited) = render_alone(&p, (W, W), BLACK);
+    assert!(composited);
+    let row = |y: u32| &tall[(y * W) as usize..((y + 1) * W) as usize];
+    assert!(row(4).iter().all(|y| *y <= 17), "black above");
+    assert!(row(W - 4).iter().all(|y| *y <= 17), "black below");
+    assert!(row(W / 2).iter().any(|y| *y > 60), "the picture between");
+
+    let (plain, _) = render_alone(&p, (W, H), BLACK);
+    let (green, _) = render_alone(&p, (W, H), Rgba8::new(0, 255, 0, 255));
+    assert_ne!(plain, green, "see-through parts show the background");
+
+    p.sources[0].filters.push(FilterDef {
+        id: "grey".into(),
+        kind: "color_correction".into(),
+        enabled: true,
+        settings: serde_json::json!({ "saturation": 0.0 }),
+    });
+    let (grey, _) = render_alone(&p, (W, H), BLACK);
+    let chroma = &grey[(W * H) as usize..];
+    assert!(
+        chroma.iter().all(|c| (126..=130).contains(c)),
+        "no color left"
+    );
 }

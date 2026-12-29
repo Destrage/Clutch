@@ -985,6 +985,62 @@ export component GoLiveCheckDialog inherits Modal {
     }
 }
 
+/// One more video may be too much for the graphics card: use smaller settings, go on or don't.
+export component SourceLoadDialog inherits Modal {
+    in property <string> text;
+    /// The button for the smaller settings ("" when none would fit).
+    in property <string> fix;
+    in property <string> go;
+    /// 0 don't, 1 as it is, 2 with the smaller settings.
+    callback answer(int);
+
+    card-width: 480px;
+    fixed-frame: true;
+
+    FocusScope {
+        height: 0px;
+        init => { self.focus(); }
+        key-pressed(e) => {
+            if (e.text == Key.Escape) {
+                root.answer(0);
+                return EventResult.accept;
+            }
+            return EventResult.reject;
+        }
+    }
+    VerticalLayout {
+        padding: 24px;
+        spacing: 14px;
+        HorizontalLayout {
+            spacing: 12px;
+            Rectangle {
+                width: 40px;
+                height: 40px;
+                border-radius: 11px;
+                background: Theme.warn;
+                Icon { source: Icons.triangle-alert; size: 20px; tint: Theme.on-accent; }
+            }
+            VerticalLayout {
+                alignment: center;
+                Text { text: "A lot for your graphics card"; color: Theme.text; font-size: Theme.font-xl; font-weight: 700; }
+            }
+        }
+        Text {
+            text: root.text;
+            color: Theme.text;
+            font-size: Theme.font-m;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Button { text: "Cancel"; kind: "ghost"; clicked => { root.answer(0); } }
+            Rectangle { horizontal-stretch: 1; }
+            Button { text: root.go; clicked => { root.answer(1); } }
+            if root.fix != "": Button { text: root.fix; kind: "primary"; clicked => { root.answer(2); } }
+        }
+    }
+}
+
 // "Show your real face?": an avatar is about to be turned off while others can see the camera.
 export component UncoverDialog inherits Modal {
     in property <string> name;

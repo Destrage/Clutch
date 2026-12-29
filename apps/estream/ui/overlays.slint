@@ -2203,6 +2203,41 @@ export component SettingsDialog inherits Modal {
                         hint: "Recordings and clips also keep the game, mic, Discord… on tracks of their own";
                         Toggle { checked: root.form.source-tracks; toggled(v) => { root.set("source-tracks", v ? 1 : 0); } }
                     }
+
+                    SectionTitle { text: "SOURCES IN THEIR OWN FILES"; }
+                    Text {
+                        text: "Right-click a source in the studio to record it to a file of its own, by itself or with every recording. The codec, bitrate and preset above apply to these files too.";
+                        color: Theme.text-faint;
+                        font-size: Theme.font-s;
+                        wrap: word-wrap;
+                        width: root.form-width - 36px;
+                    }
+                    SettingRow {
+                        label: "Size and frame rate";
+                        hint: "A smaller source keeps its size. A camera with half the canvas's frames gets half anyway";
+                        Select {
+                            label: "Size of recorded sources";
+                            options: ["Same as the source", "1080p", "720p"];
+                            current-index: root.form.source-size;
+                            selected(i) => { root.set("source-size", i); }
+                        }
+                        Select {
+                            label: "Frame rate of recorded sources";
+                            options: ["Canvas frame rate", "Half (60 → 30)"];
+                            current-index: root.form.source-rate;
+                            selected(i) => { root.set("source-rate", i); }
+                        }
+                    }
+                    SettingRow {
+                        label: "Behind see-through parts";
+                        hint: "Video files can't be see-through. Green or blue can be keyed out in an editor";
+                        Select {
+                            label: "Color behind see-through parts";
+                            options: ["Black", "Green", "Blue", "White"];
+                            current-index: root.form.source-background;
+                            selected(i) => { root.set("source-background", i); }
+                        }
+                    }
                 }
 
                 if root.page == 3: VerticalLayout {

@@ -65,6 +65,11 @@ pub trait VideoSource: Send {
     fn status(&self) -> SourceStatus {
         SourceStatus::Active
     }
+
+    /// Frames a second the source itself delivers, if it knows.
+    fn frame_rate(&self) -> Option<f64> {
+        None
+    }
 }
 
 type Factory =

@@ -314,6 +314,9 @@ pub struct SourceDef {
     /// Settings bound to stream variables (setting key to variable).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub bindings: std::collections::BTreeMap<String, estream_core::VariableId>,
+    /// Every recording also writes this source to a file of its own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub record: bool,
 }
 
 /// How a source is monitored (heard locally by the streamer).
@@ -441,6 +444,7 @@ impl SourceDef {
             audio: AudioConfig::default(),
             filters: Vec::new(),
             bindings: Default::default(),
+            record: false,
         }
     }
 }
