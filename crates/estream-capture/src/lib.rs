@@ -11,6 +11,8 @@ pub mod devices;
 #[cfg(target_os = "linux")]
 pub mod linux;
 pub mod media;
+#[cfg(any(windows, target_os = "linux"))]
+mod power;
 #[cfg(windows)]
 pub mod windows;
 

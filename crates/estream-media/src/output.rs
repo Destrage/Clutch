@@ -8,7 +8,7 @@ use crate::settings::{Container, RecordingSettings, safe_name};
 use crossbeam_channel::{Receiver, Sender, TrySendError};
 use estream_audio::{BLOCK, Block, TRACKS, TrackSink};
 use estream_core::{CanvasId, Rational, SourceId, Timestamp};
-use estream_engine::Engine;
+use estream_engine::{Engine, SourceStatus};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -160,6 +160,9 @@ pub fn source_format(
         .ok_or("there is no canvas")?;
     let info = engine.source_infos().get(&source).cloned();
     let info = info.ok_or("it is gone")?;
+    if info.status == SourceStatus::Off {
+        return Err("its camera is off".into());
+    }
     let size = info.drawn.ok_or("it has no picture yet")?;
     let fps = canvas.fps.as_f64();
     // A camera with half the canvas's frames only repeats each one.

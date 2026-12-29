@@ -9,7 +9,7 @@ use estream_core::{
 };
 use estream_engine::{
     Command, Engine, EngineConfig, PropertySchema, SourceContext, SourceError, SourceFrame,
-    SourceRegistry, SourceType, VideoSource,
+    SourceRegistry, SourceStatus, SourceType, VideoSource,
 };
 use estream_gpu::wgpu;
 use estream_media::frames::FrameReader;
@@ -31,6 +31,7 @@ struct Ramp {
     size: (u32, u32),
     rate: Option<f64>,
     ready: bool,
+    off: bool,
     ticks: u32,
 }
 
@@ -51,6 +52,7 @@ impl Ramp {
             size,
             rate: s["rate"].as_f64(),
             ready: s["ready"].as_bool().unwrap_or(true),
+            off: s["off"].as_bool().unwrap_or(false),
             ticks: 0,
         }
     }
@@ -96,6 +98,13 @@ impl VideoSource for Ramp {
             binding: &self.binding,
             size: Size::new(self.size.0 as f32, self.size.1 as f32),
         })
+    }
+
+    fn status(&self) -> SourceStatus {
+        match self.off {
+            true => SourceStatus::Off,
+            false => SourceStatus::Active,
+        }
     }
 
     fn direct_view(&self) -> Option<&wgpu::TextureView> {
@@ -427,6 +436,17 @@ fn a_source_that_loses_its_device_is_black_until_it_is_back() {
     let black = |g: &u8| *g <= 18;
     assert!(!black(&greys[0]) && !black(&greys[19]), "{greys:?}");
     assert!(greys[7..13].iter().any(black), "{greys:?}");
+}
+
+#[test]
+fn a_camera_that_is_off_is_not_recorded_and_the_reason_says_so() {
+    let shown = def("Game", "ramp", json!({}));
+    let camera = def("Camera", "ramp", json!({ "ready": false, "off": true }));
+    let id = camera.id;
+    let engine = engine(vec![shown, camera]);
+    let dir = temp_dir("source-off");
+    let why = SourceRecording::start(&engine, id, &settings(&dir)).err();
+    assert!(why.unwrap().to_string().contains("its camera is off"));
 }
 
 #[test]

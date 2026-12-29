@@ -7,5 +7,7 @@ pub enum SourceStatus {
     Active,
     /// The device, window or file is not available right now.
     Unavailable(String),
+    /// Turned off by the user: nothing to show, and nothing wrong.
+    Off,
     Error(String),
 }

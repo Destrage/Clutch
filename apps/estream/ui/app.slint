@@ -378,6 +378,7 @@ export component AppWindow inherits Window {
     /// Recording a source to its own file ("" is the selected one).
     callback source-record(string);
     callback source-record-always(string);
+    callback camera-switch(string);
     in property <string> source-record-time;
     /// "Your graphics card may not keep up": 0 don't, 1 as it is, 2 with the smaller settings.
     in-out property <bool> source-load-open;
@@ -386,6 +387,7 @@ export component AppWindow inherits Window {
     in property <string> source-load-go;
     callback source-load-answer(int);
     in property <string> uncover-name;
+    in property <bool> uncover-turns-on;
     callback uncover-answer(bool);
     in-out property <bool> characters-open;
     in property <CharactersView> characters;
@@ -866,6 +868,7 @@ export component AppWindow inherits Window {
                             toggle-lock(id) => { root.layer-toggle-lock(id); }
                             record(id) => { root.source-record(id); }
                             record-always(id) => { root.source-record-always(id); }
+                            camera-switch(id) => { root.camera-switch(id); }
                             add => { root.action("source.add"); }
                             remove => { root.action("item.remove"); }
                             move-up => { root.action("item.up"); }
@@ -1449,6 +1452,7 @@ export component AppWindow inherits Window {
 
     if root.uncover-open: UncoverDialog {
         name: root.uncover-name;
+        turns-on: root.uncover-turns-on;
         answer(show) => {
             root.uncover-answer(show);
             main-keys.focus();
