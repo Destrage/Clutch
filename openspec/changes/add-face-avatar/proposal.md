@@ -20,8 +20,8 @@ itself and draw a 3D character that moves with it, on the PC, with nothing uploa
     wizard, santa, cat, pumpkin and toast, with eyes and a mouth that copy the streamer's.
   - **Realistic**: crusader, trooper, race driver and survivor. Helmets
     have no mouth, so lights or moving parts react to talking and blinking.
-  - **Anime** (added 2026-12-29): a few original characters in the style of virtual streamers, with faces that
-    change shape.
+  - **Anime** (added 2026-12-29): original characters in the style of virtual streamers: twin tails, headset boy, cat girl
+    and dragon girl, shaded like a drawing, with eyes that close to a soft line.
 - **Create your own**: pick a head shape, eyes, mouth, headwear, extras and colors from built-in parts,
   see it live, then name and save it.
 - **Import your own**: a VRM avatar or a GLB model from a file. Clutch shows the author and license

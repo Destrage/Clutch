@@ -2,7 +2,9 @@
 //! A mask must hide the whole tracked face. Uses a real face (`estream-face/models/NOTICE.md`) and
 //! turns its landmarks in 3D.
 
-use estream_avatar::{Avatar, BUILT_IN, Character, CharacterData, Look, Pick, Recipe, Slot};
+use estream_avatar::{
+    Avatar, BUILT_IN, Character, CharacterData, Look, Pick, Recipe, Role, Slot, Style,
+};
 use estream_core::Timestamp;
 use estream_face::{Face, FaceFilter, FacePose, FaceTracker, Frame, Landmarks};
 use estream_gpu::{
@@ -197,4 +199,67 @@ fn broken_files_are_refused() {
     use estream_avatar::CharacterData;
     assert!(CharacterData::from_glb(&[]).is_err());
     assert!(CharacterData::from_glb(b"glTF not really").is_err());
+}
+
+#[test]
+fn drawn_eyes_close_to_a_line_and_the_color_changes_its_shadow_too() {
+    let gpu = gpu();
+    let renderer = ModelRenderer::new(&gpu, &Compositor::new(&gpu).source_bindings());
+    let (_, mut face) = turned(&real_face(), (0.0, 0.0, 0.0), 0.0, 0.0);
+    face.head.rotation = Quat::IDENTITY;
+    let out = gpu.create_render_texture("eyes", SIZE, SIZE, MODEL_OUTPUT_FORMAT);
+    let view = out.create_view(&Default::default());
+    let anime = BUILT_IN.iter().filter(|c| c.style == Style::Anime);
+    assert_eq!(anime.clone().count(), 4);
+    for c in anime {
+        let data = c.load().unwrap();
+        let iris = data.parts.iter().filter(|p| p.role == Role::IrisLeft);
+        let iris: Vec<[u8; 3]> = iris
+            .map(|p| p.material.color.map(|v| (srgb(v) * 255.0).round() as u8))
+            .collect();
+        assert!(!iris.is_empty(), "{}", c.id);
+        let character = Arc::new(Character::new(&gpu, &renderer, data));
+        let mut avatar = Avatar::new(&gpu, renderer.clone(), character);
+        let mut draw = |open: f32, color| {
+            (face.eye_left, face.eye_right) = (open, open);
+            let look = Look { size: 1.0, color };
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            let size = Vec2::splat(SIZE as f32);
+            avatar.draw(&gpu, &mut encoder, &face, &look, None, &view, size);
+            gpu.queue.submit([encoder.finish()]);
+            readback::read_texture(&gpu, &out).unwrap()
+        };
+        let colored = |pixels: &[u8]| {
+            let near = |p: &[u8]| {
+                iris.iter()
+                    .any(|c| (0..3).all(|i| p[i].abs_diff(c[i]) < 6) && p[3] == 255)
+            };
+            pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|p| near(*p))
+                .count()
+        };
+        let (open, shut) = (colored(&draw(1.0, None)), colored(&draw(0.1, None)));
+        assert!(open > 100, "{}: iris in {open} pixels", c.id);
+        assert!(shut * 20 < open, "{}: {shut} of {open} left", c.id);
+        // Green hair has green shadows: nothing of the old color stays behind.
+        let green = draw(1.0, Some([0.0, 0.5, 0.0]));
+        let hair = green
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[1] > 60 && p[0] < 5 && p[2] < 5 && p[3] == 255);
+        let count = hair.count();
+        assert!(count > 2000, "{}: {count} green pixels", c.id);
+    }
+}
+
+fn srgb(v: f32) -> f32 {
+    if v <= 0.003_130_8 {
+        v * 12.92
+    } else {
+        1.055 * v.powf(1.0 / 2.4) - 0.055
+    }
 }

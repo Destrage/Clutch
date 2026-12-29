@@ -1,6 +1,6 @@
 //! Reading characters from GLB files.
 
-use estream_gpu::{Material, MeshData, ModelPicture, ModelVertex};
+use estream_gpu::{Material, MeshData, ModelPicture, ModelVertex, Toon};
 use glam::{Mat4, Vec3};
 use gltf::mesh::Mode;
 
@@ -31,6 +31,12 @@ pub enum Role {
     /// The wearer's left and right iris and pupil: move over the eye and close with it.
     IrisLeft,
     IrisRight,
+    /// The wearer's left and right upper lashes: come down as the eye closes.
+    LashLeft,
+    LashRight,
+    /// Shown instead of the wearer's left and right eye when it is closed.
+    ShutLeft,
+    ShutRight,
     /// The wearer's left and right eyebrow: move up and down.
     BrowLeft,
     BrowRight,
@@ -60,6 +66,10 @@ impl Role {
             "vent" => Self::Vent,
             "iris_l" => Self::IrisLeft,
             "iris_r" => Self::IrisRight,
+            "lash_l" => Self::LashLeft,
+            "lash_r" => Self::LashRight,
+            "shut_l" => Self::ShutLeft,
+            "shut_r" => Self::ShutRight,
             "brow_l" => Self::BrowLeft,
             "brow_r" => Self::BrowRight,
             "jaw" => Self::Jaw,
@@ -167,6 +177,21 @@ fn read_material(source: &gltf::Material<'_>) -> (Material, bool) {
             *c = v.as_f64().unwrap_or(0.0) as f32;
         }
     }
+    // How bright the shadow of a drawn surface is; it keeps more red and blue than green.
+    let toon = extras.get("toon").map(|_| number(&extras, "toon"));
+    let toon = toon.map(|s| Toon {
+        shade: if s >= 1.0 {
+            [r, g, b]
+        } else {
+            [
+                r * (s + (1.0 - s) * 0.35),
+                g * s * 0.9,
+                b * (s + (1.0 - s) * 0.2),
+            ]
+        },
+        shift: 0.15,
+        hard: 0.93,
+    });
     let material = Material {
         color: [r, g, b],
         metal: pbr.metallic_factor(),
@@ -177,6 +202,7 @@ fn read_material(source: &gltf::Material<'_>) -> (Material, bool) {
         wear: number(&extras, "wear"),
         bump: number(&extras, "bump"),
         bump_scale: number(&extras, "bump_scale"),
+        toon,
         ..Default::default()
     };
     (material, number(&extras, "main") > 0.0)

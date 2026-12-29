@@ -43,8 +43,8 @@
 - [x] 6.3 Anime shading (flat colors, clean shadow edges), face shapes and textures in the renderer
 - [x] 6.4 GLB import with position, size and direction
 - [x] 6.5 Solid head behind imported masks; limits and tests with broken files
-- [ ] 6.6 Anime characters, our own designs built in Blender: girl, boy, cat ears, fantasy. Drafts approved
-      by the user before they are added
+- [x] 6.6 Anime characters, our own designs built in Blender: girl, boy, cat ears, fantasy. Drafts approved
+      by the user (2026-12-29), eyes that close to a line
 - [x] 6.7 Create your own: part library with attachment points; recipe format; save, rename, delete
 - [x] 6.8 Create page with live preview
 

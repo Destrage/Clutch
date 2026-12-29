@@ -67,8 +67,8 @@ people, the body and the room stay visible.
 - **THEN** the studio warns and names that source
 
 ### Requirement: Built-in Characters
-Clutch SHALL include original characters to choose from, in a Cartoon and a Realistic style, with an
-adjustable main color and size. No character SHALL show any part of the streamer's real face.
+Clutch SHALL include original characters to choose from, in a Cartoon, a Realistic and an
+Anime style, with an adjustable main color and size. No character SHALL show any part of the streamer's real face.
 
 #### Scenario: Changing character
 - **WHEN** the user picks another character while Avatar is on

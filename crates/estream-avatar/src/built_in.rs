@@ -1,4 +1,4 @@
-//! Clutch's own characters, made by `tools/avatars/build.py`.
+//! Clutch's own characters, made by `tools/avatars/build.py` and `anime.py`.
 
 use crate::{CharacterData, CharacterError};
 
@@ -6,6 +6,7 @@ use crate::{CharacterData, CharacterError};
 pub enum Style {
     Cartoon,
     Realistic,
+    Anime,
 }
 
 /// A character that comes with Clutch.
@@ -39,13 +40,17 @@ macro_rules! characters {
     };
 }
 
-/// In the order they are offered. The realistic ones come first: at the end of a long list nobody
+/// In the order they are offered. The realistic and anime ones come first: at the end of a long list nobody
 /// finds them.
 pub const BUILT_IN: &[BuiltIn] = characters![
     "crusader" "Crusader" Realistic,
     "trooper" "Trooper" Realistic,
     "helmet" "Race driver" Realistic,
     "survivor" "Survivor" Realistic,
+    "anime_girl" "Twin tails" Anime,
+    "anime_boy" "Headset boy" Anime,
+    "anime_cat" "Cat girl" Anime,
+    "anime_dragon" "Dragon girl" Anime,
     "knight" "Knight" Cartoon,
     "soldier" "Space soldier" Cartoon,
     "ninja" "Ninja" Cartoon,
