@@ -30,7 +30,7 @@
 - [x] 5.1 Tests and lints on Windows and Linux
 - [x] 5.2 Measured cost: canvas recording, plus webcam, plus gameplay, against the same with an extra canvas
 - [ ] 5.3 In the app with a game running: camera with and without avatar, game capture, several canvases, a stream
-- [ ] 5.4 Documentation, testing guide and release notes
+- [x] 5.4 Documentation, testing guide and release notes
 
 Measured for 5.2 (RTX 4070 Ti SUPER, release build, no game, 7 s each, 1080p60 canvas; average
 video thread time a frame): canvas 1.65 ms, with a webcam file 1.63, with a 1440p game file 3.21 (one
