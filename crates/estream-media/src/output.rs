@@ -325,9 +325,9 @@ fn finish_file(
     (final_path.clone(), error.map_or(Ok(final_path), Err))
 }
 
-/// A running recording (one file per recorded canvas).
+/// A running recording: one file per recorded canvas, and one per source taken along.
 pub struct Recording {
-    /// Main canvas first.
+    /// Main canvas first; empty when only sources are recorded.
     sessions: Vec<(Subscription, PathBuf)>,
     /// Sources that started, and stop, together with it.
     pub sources: Vec<SourceRecording>,
@@ -335,6 +335,7 @@ pub struct Recording {
     pub left_out: Vec<(String, String)>,
     /// The main file.
     pub path: PathBuf,
+    started: std::time::Instant,
     settings: RecordingSettings,
 }
 
@@ -353,7 +354,8 @@ impl Recording {
     }
 
     /// Records the canvas, and each of `sources` to a file of its own that starts with the same
-    /// moment. A source that can't be recorded doesn't hold up the rest.
+    /// moment. A source that can't be recorded doesn't hold up the rest. With `sources_only` no
+    /// canvas is recorded, and it fails when none of the sources can be.
     pub fn start_with(
         engine: &Engine,
         settings: &RecordingSettings,
@@ -362,8 +364,11 @@ impl Recording {
         let snapshot = engine.snapshot();
         let main = resolve_canvas(engine, settings.canvas)
             .ok_or_else(|| MediaError::Engine("there is no canvas to record".into()))?;
-        let mut canvases = vec![main];
-        if settings.all_canvases {
+        let mut canvases = Vec::new();
+        if !settings.sources_only {
+            canvases.push(main);
+        }
+        if settings.all_canvases && !settings.sources_only {
             canvases.extend(
                 snapshot
                     .canvases
@@ -372,6 +377,7 @@ impl Recording {
                     .filter(|c| *c != main),
             );
         }
+        let began = std::time::Instant::now();
         let gate = (!sources.is_empty()).then(|| Gate::new(engine, canvases.len() + sources.len()));
         let mut sessions = Vec::new();
         for (i, canvas) in canvases.into_iter().enumerate() {
@@ -421,8 +427,23 @@ impl Recording {
                 }
             }
         }
-        let path = sessions[0].1.clone();
+        let path = match (sessions.first(), started.first()) {
+            (Some((_, path)), _) => path.clone(),
+            (None, Some(source)) => source.path.clone(),
+            (None, None) => {
+                let why: Vec<String> = left_out
+                    .iter()
+                    .map(|(name, why)| format!("“{name}”: {why}"))
+                    .collect();
+                return Err(MediaError::Engine(if why.is_empty() {
+                    "no source is marked to be recorded".into()
+                } else {
+                    why.join(", ")
+                }));
+            }
+        };
         Ok(Self {
+            started: began,
             sessions,
             sources: started,
             left_out,
@@ -431,9 +452,16 @@ impl Recording {
         })
     }
 
-    /// Statistics of the main canvas's recording.
-    pub fn stats(&self) -> &Arc<OutputStats> {
-        &self.sessions[0].0.stats
+    /// Statistics of the main canvas's recording (`None` when only sources are recorded).
+    pub fn canvas_stats(&self) -> Option<&Arc<OutputStats>> {
+        self.sessions.first().map(|(s, _)| &s.stats)
+    }
+
+    /// Statistics of the main file: the main canvas's, or the first source's. `None` once every
+    /// source of a recording without a canvas has ended.
+    pub fn stats(&self) -> Option<&Arc<OutputStats>> {
+        self.canvas_stats()
+            .or_else(|| self.sources.first().map(SourceRecording::stats))
     }
 
     /// Number of files being written.
@@ -442,7 +470,7 @@ impl Recording {
     }
 
     pub fn elapsed(&self) -> Duration {
-        self.sessions[0].0.started.elapsed()
+        self.started.elapsed()
     }
 
     /// Updates the dropped-frame counters from the engine.
@@ -470,6 +498,8 @@ impl Recording {
         // Leave every session first so all files finish in parallel.
         let mut sessions = self.sessions;
         let mut sources = self.sources;
+        let only_sources = sessions.is_empty();
+        let mut failed = None;
         for (s, _) in &mut sessions {
             s.detach(engine);
         }
@@ -486,11 +516,18 @@ impl Recording {
         for s in sources {
             let name = s.name.clone();
             let (path, done) = s.finish();
-            // It doesn't make the recording itself a failed one.
+            // It doesn't make the recording itself a failed one, unless there is nothing else.
             if let Err(e) = done {
                 tracing::error!(source = %name, error = %e, "source recording failed");
+                if only_sources {
+                    failed.get_or_insert(e);
+                    continue;
+                }
             }
             paths.push(path);
+        }
+        if let Some(e) = failed.filter(|_| paths.is_empty()) {
+            result = Err(e);
         }
         result.map(|()| paths)
     }

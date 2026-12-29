@@ -130,7 +130,7 @@ impl Context {
         if self.also.replay {
             self.add(&mut list, Output::Replay, &rec.for_replay());
         }
-        if self.also.recording {
+        if self.also.recording && !rec.sources_only {
             let canvases = if rec.all_canvases {
                 self.canvases.iter().map(|c| Some(c.id)).collect()
             } else {
@@ -709,6 +709,17 @@ mod tests {
         assert_eq!(all[before].label(&s), "Game, 2560 × 1440 at 60 fps");
         assert_eq!(all[before + 1].label(&s), "Webcam, 1280 × 720 at 30 fps");
         assert_eq!(c.warning(&s), None);
+    }
+
+    #[test]
+    fn recording_only_sources_leaves_the_canvas_out() {
+        let (mut c, mut s) = two_canvases(nvenc(1000, 2));
+        let streams = c.encodes(&s).len();
+        c.also.recording = true;
+        c.sources = vec![source("Webcam", 1280, 720, true)];
+        s.recording.all_canvases = true;
+        s.recording.sources_only = true;
+        assert_eq!(c.encodes(&s).len(), streams + 1);
     }
 
     #[test]

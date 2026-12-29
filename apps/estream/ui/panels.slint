@@ -264,6 +264,8 @@ export component TopBar inherits Rectangle {
     callback undo();
     callback redo();
     callback toggle-theme();
+    /// The Record button records sources and no canvas.
+    in property <bool> record-sources-only;
     callback toggle-record();
     callback toggle-replay();
     callback save-replay();
@@ -476,7 +478,7 @@ export component TopBar inherits Rectangle {
                 icon: root.recording ? Icons.square : Icons.circle;
                 kind: root.recording ? "live" : "default";
                 active: root.recording;
-                tooltip: !root.recording ? "Start recording" : root.record-armed ? "Click again within 4 seconds to stop recording" : "Stop recording (asks you to click again)";
+                tooltip: !root.recording ? (root.record-sources-only ? "Record the marked sources, without the canvas" : "Start recording") : root.record-armed ? "Click again within 4 seconds to stop recording" : "Stop recording (asks you to click again)";
                 clicked => { root.toggle-record(); }
             }
         }

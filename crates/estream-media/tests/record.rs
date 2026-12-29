@@ -158,6 +158,7 @@ fn records_video_and_two_audio_tracks_in_sync() {
     std::thread::sleep(Duration::from_secs(3));
     let frames = rec
         .stats()
+        .unwrap()
         .frames
         .load(std::sync::atomic::Ordering::Relaxed);
     let path = rec.stop(&engine).unwrap();
@@ -367,6 +368,7 @@ fn records_with_an_encoder_on_another_gpu() {
         wait_frames(&rec, 30);
         assert!(
             !rec.stats()
+                .unwrap()
                 .gpu_frames
                 .load(std::sync::atomic::Ordering::Relaxed)
         );
