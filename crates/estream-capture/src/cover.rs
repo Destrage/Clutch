@@ -162,6 +162,7 @@ impl CoverSettings {
                 match c.style {
                     Style::Cartoon => c.name.to_owned(),
                     Style::Realistic => format!("{} (realistic)", c.name),
+                    Style::Anime => format!("{} (anime)", c.name),
                 },
             )
         }));

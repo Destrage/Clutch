@@ -22,6 +22,10 @@ const HINGE: Vec3 = Vec3::new(0.0, -0.1, 0.1);
 const SWING: f32 = 0.2;
 /// Height of a closed mouth, relative to its shape in the file. Only a line is left.
 const LIPS: f32 = 0.09;
+/// Drawn eyes are closed below this.
+const SHUT: f32 = 0.2;
+/// How flat the arch of the lashes gets before the eye is closed.
+const ARCH: f32 = 0.5;
 /// How far eyebrows move, in units.
 const BROWS: f32 = 0.13;
 /// Radius and color of the solid head behind an imported mask, which may have holes. Larger than
@@ -61,6 +65,8 @@ pub struct Character {
     iris: f32,
     /// Half the width of the mouth.
     mouth: f32,
+    /// Set when the eyes are drawn: how high the lashes are over the lower edge of the eye.
+    lash: Option<f32>,
     /// Color inside the mouth.
     inside: [f32; 3],
     /// An imported face: its vertices, from this number on, and what each move does to them.
@@ -141,6 +147,10 @@ impl Character {
             let far = p.mesh.vertices.iter().map(|v| v.position[0].abs());
             far.fold(0.0, f32::max) * p.place.x_axis.truncate().length()
         };
+        let lashes = || data.parts.iter().filter(|p| p.role == Role::LashLeft);
+        let lash = lashes()
+            .flat_map(|p| p.mesh.vertices.iter().map(|v| v.position[1]))
+            .reduce(f32::max);
         let mouths = || data.parts.iter().filter(|p| p.role.is_mouth());
         let mouth = mouths().map(width).fold(0.05, f32::max);
         let irises = || data.parts.iter().filter(|p| p.role == Role::IrisLeft);
@@ -182,6 +192,7 @@ impl Character {
             radius,
             iris,
             mouth,
+            lash,
             inside,
         }
     }
@@ -236,24 +247,44 @@ impl Character {
         };
         self.parts.iter().map(move |(role, place, material, main)| {
             let mut material = *material;
+            let original = material.color;
             if let (true, Some(color)) = (*main, look.color) {
                 material.color = color;
             }
+            // How far a drawn eye is open. The others keep a thin line.
+            let drawn = |open: f32| ((open - SHUT) / (0.9 - SHUT)).clamp(0.0, 1.0);
             let squash = |y: f32, z: f32| *place * Mat4::from_scale(Vec3::new(1.0, y, z));
             // Closed eyes also sink in, or they would stick out from the side.
-            let eye = |open: f32| squash(0.08 + 0.92 * open, 0.3 + 0.7 * open);
+            let eye = |open: f32| match self.lash {
+                Some(_) => squash(drawn(open).max(0.01), 1.0),
+                None => squash(0.08 + 0.92 * open, 0.3 + 0.7 * open),
+            };
+            let open = match role {
+                Role::EyeLeft | Role::IrisLeft | Role::LashLeft | Role::ShutLeft => face.eye_left,
+                Role::EyeRight | Role::IrisRight | Role::LashRight | Role::ShutRight => {
+                    face.eye_right
+                }
+                _ => 1.0,
+            };
             let mut light = 1.0;
             let local = match role {
-                Role::Body | Role::Solid => *place,
-                Role::EyeLeft => eye(face.eye_left),
-                Role::EyeRight => eye(face.eye_right),
+                Role::Body | Role::Solid | Role::ShutLeft | Role::ShutRight => *place,
+                Role::EyeLeft | Role::EyeRight => eye(open),
+                Role::LashLeft | Role::LashRight => {
+                    // On the upper edge of the eye, but never as flat.
+                    let open = drawn(open);
+                    let high = ARCH + (1.0 - ARCH) * open;
+                    let down = self.lash.unwrap_or(0.0) * (open - high);
+                    *place
+                        * Mat4::from_translation(Vec3::Y * down)
+                        * Mat4::from_scale(Vec3::new(1.0, high, 1.0))
+                }
                 Role::Mouth | Role::Grin => *place * Mat4::from_scale(Vec3::new(wide, height, 1.0)),
                 Role::Vent => squash(0.4 + 0.8 * face.mouth, 1.0),
                 // Around their own place, which only moves.
                 Role::BrowLeft => *place * brows.0,
                 Role::BrowRight => *place * brows.1,
-                Role::IrisLeft => eye(face.eye_left) * gaze,
-                Role::IrisRight => eye(face.eye_right) * gaze,
+                Role::IrisLeft | Role::IrisRight => eye(open) * gaze,
                 Role::Jaw => jaw * *place,
                 Role::LookLeft | Role::LookRight | Role::Talk => {
                     light = match role {
@@ -276,11 +307,23 @@ impl Character {
                 // A lamp that is off is dark, not a bright surface.
                 material.color = material.color.map(|c| c * (0.2 + 0.8 * light));
             }
+            if let Some(toon) = &mut material.toon {
+                // The shadow changes along with the color.
+                for ((s, new), old) in toon.shade.iter_mut().zip(material.color).zip(original) {
+                    *s = if old > 0.0 { *s * new / old } else { new };
+                }
+            }
+            let shut = self.lash.is_some() && drawn(open) == 0.0;
+            let hidden = match role {
+                Role::Solid => !mask,
+                Role::ShutLeft | Role::ShutRight => !shut,
+                _ => shut,
+            };
             PartState {
                 transform: head * local,
                 material,
                 bend: bend(*role),
-                hidden: *role == Role::Solid && !mask,
+                hidden,
             }
         })
     }

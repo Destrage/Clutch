@@ -102,8 +102,12 @@ are needed quickly, the KayKit and Quaternius packs are CC0. They are drawn
 into an antialiased target with its own depth buffer. Models are parsed off the video thread.
 Masks must enclose the whole face from every angle; open designs (ninja) keep a solid head inside.
 
-### Two styles, one renderer
-Both styles use the same physically based shading (base color, metal, roughness, glow, normal map)
+### Styles, one renderer
+Anime characters use the flat shading made for VRM models (`tools/avatars/anime.py`; a material's `toon` value
+is how bright its shadow is). Squashing a drawn eye left its color showing, so the lashes come down
+instead and a closed eye is a shape of its own.
+
+The Cartoon and Realistic styles use the same physically based shading (base color, metal, roughness, glow, normal map)
 with a small built-in reflection picture; metal looks flat without one. The drafts were rendered in
 Blender with ray tracing, so the live look will be somewhat simpler. Realistic is limited to hard
 surfaces (helmets, robots, masks) for now: convincing skin, hair and creatures need a sculptor or
