@@ -79,6 +79,6 @@ recording today; it also has to cover a recording of that camera alone.
 - **Two files play the wrong track:** some players mix or ignore extra tracks. The first track is always the
   one that belongs to the picture.
 
-## Open questions for the user
-1. Sound of a webcam file: the full mix (proposed, easiest to line up) or the microphone alone?
-2. Should the first version also have a hotkey per source?
+## Decided with the user (2026-12-29)
+- A source without sound, such as a webcam, gets the full mix.
+- No hotkey per source in the first version.
