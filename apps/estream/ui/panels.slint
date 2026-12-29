@@ -891,6 +891,8 @@ export component SourcesPanel inherits Panel {
     callback record(string);
     /// "Record with every recording", on or off.
     callback record-always(string);
+    /// Turn this camera off, or on again.
+    callback camera-switch(string);
     callback add();
     callback remove();
     callback move-up();
@@ -966,6 +968,11 @@ export component SourcesPanel inherits Panel {
                                 icon: layer.record-always ? Icons.check : Icons.square;
                                 clicked => { root.record-always(layer.id); }
                             }
+                            if layer.camera: MenuRow {
+                                label: layer.camera-off ? "Turn camera on" : "Turn camera off";
+                                icon: Icons.camera;
+                                clicked => { root.camera-switch(layer.id); }
+                            }
                             MenuRow { label: "Settings…"; icon: Icons.sliders-horizontal; clicked => { root.select(layer.id); } }
                             MenuRow {
                                 label: layer.visible ? "Hide" : "Show";
@@ -1008,6 +1015,10 @@ export component SourcesPanel inherits Panel {
                         vertical-alignment: center;
                         overflow: elide;
                         horizontal-stretch: 1;
+                    }
+                    if layer.camera-off: VerticalLayout {
+                        alignment: center;
+                        Badge { text: "Camera is off"; tone: Theme.text-muted; }
                     }
                     if layer.problem != "": VerticalLayout {
                         alignment: center;

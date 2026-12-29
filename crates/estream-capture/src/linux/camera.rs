@@ -8,6 +8,7 @@ use super::frames::{Frame, FrameSlot, Layout};
 use crate::camera::{CameraFormat, best_format};
 use crate::cover::{Cover, CoverSettings, Picture};
 use crate::media::upload::CpuTexture;
+use crate::power::{self, KeepOff, OpenCamera};
 use estream_core::{Size, Timestamp};
 use estream_engine::source::parse;
 use estream_engine::{
@@ -17,7 +18,7 @@ use estream_engine::{
 use estream_gpu::{Nv12Frame, YuvConverter, YuvMatrix, wgpu};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -307,6 +308,9 @@ fn read(
     rate: &AtomicU32,
     stop: &AtomicBool,
 ) -> Result<(), String> {
+    let Some(mut open) = OpenCamera::wait(device, stop) else {
+        return Ok(());
+    };
     let dev = Device::with_path(device).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => "Camera disconnected".to_owned(),
         std::io::ErrorKind::PermissionDenied => {
@@ -343,6 +347,7 @@ fn read(
         Some(EBUSY) => IN_USE.to_owned(),
         _ => format!("Couldn't start the camera: {e}"),
     })?;
+    open.started = true;
     stream.set_timeout(Duration::from_millis(500));
     let mut frame = Frame::default();
     let mut jpeg = Vec::new();
@@ -406,6 +411,9 @@ struct CameraSettings {
     device: String,
     /// Format key (see [`CameraFormat::key`]); empty = automatic.
     format: String,
+    /// Turned off: the camera isn't opened.
+    #[serde(rename = "camera_off")]
+    off: bool,
     #[serde(flatten)]
     cover: CoverSettings,
 }
@@ -428,6 +436,10 @@ pub struct CameraSource {
     last: u64,
     status: SourceStatus,
     next_attempt: Instant,
+    /// While the settings turn the camera off.
+    keep_off: Option<KeepOff>,
+    /// Whether it is off now, through these settings or another source's.
+    off: bool,
 }
 
 impl CameraSource {
@@ -442,6 +454,26 @@ impl CameraSource {
             last: 0,
             status: SourceStatus::Unavailable("Starting camera…".into()),
             next_attempt: Instant::now(),
+            keep_off: None,
+            off: false,
+        }
+    }
+
+    /// Turns the camera off or on. Off lets go of it and of everything it showed.
+    fn set_off(&mut self, ctx: &SourceContext<'_>, off: bool) {
+        self.off = off;
+        self.worker = None;
+        self.output = Output::None;
+        self.frame = Frame::default();
+        self.cover = None;
+        self.last = 0;
+        self.next_attempt = Instant::now();
+        if off {
+            self.status = SourceStatus::Off;
+        } else {
+            self.status = SourceStatus::Unavailable("Starting camera…".into());
+            let none = CoverSettings::default();
+            Cover::apply(&mut self.cover, ctx, &none, &self.settings.cover);
         }
     }
 
@@ -521,6 +553,13 @@ impl CameraSource {
 impl VideoSource for CameraSource {
     fn update(&mut self, ctx: &SourceContext<'_>, settings: &Value) -> Result<(), SourceError> {
         let new: CameraSettings = parse(settings)?;
+        self.keep_off = KeepOff::wanted(new.off, &new.device);
+        let off = new.off || power::kept_off(&new.device);
+        if off || self.off {
+            self.settings = new;
+            self.set_off(ctx, off);
+            return Ok(());
+        }
         if (&new.device, &new.format) != (&self.settings.device, &self.settings.format) {
             self.worker = None;
             self.next_attempt = Instant::now();
@@ -535,6 +574,14 @@ impl VideoSource for CameraSource {
     }
 
     fn tick(&mut self, ctx: &SourceContext<'_>, encoder: &mut wgpu::CommandEncoder, _: Timestamp) {
+        // Another source can turn the same camera off or on.
+        let off = self.settings.off || power::kept_off(&self.settings.device);
+        if off != self.off {
+            self.set_off(ctx, off);
+        }
+        if off {
+            return;
+        }
         self.read(ctx, encoder);
         if let Some(cover) = &mut self.cover {
             cover.tick(ctx, encoder, Instant::now());
@@ -592,21 +639,18 @@ pub fn source_type() -> SourceType {
             } else {
                 current
             };
-            let mut format_options = vec![SelectOption::new(
-                "",
-                "Automatic (best quality up to 1080p60)",
+            let mut list = vec![Property::select(
+                "device",
+                "Device",
+                device_options,
+                device.clone(),
             )];
-            if Path::new(&device).exists() {
-                format_options.extend(
-                    formats(&device)
-                        .iter()
-                        .map(|f| SelectOption::new(f.key(), f.label())),
-                );
-            }
-            let mut list = vec![
-                Property::select("device", "Device", device_options, device),
-                Property::select("format", "Resolution / frame rate", format_options, ""),
-            ];
+            list.extend(power::properties(
+                settings,
+                &device,
+                |_| Vec::new(),
+                formats,
+            ));
             list.extend(
                 parse::<CoverSettings>(settings)
                     .unwrap_or_default()
@@ -624,6 +668,7 @@ pub fn source_type() -> SourceType {
         let mut list = vec![
             Property::select("device", "Device", vec![], ""),
             Property::select("format", "Resolution / frame rate", vec![], ""),
+            power::validation(),
         ];
         list.extend(CoverSettings::default().properties(true));
         PropertySchema::new(list)
@@ -669,6 +714,54 @@ mod tests {
         assert_eq!(subtype(FourCC::new(b"YUYV")), Some("YUY2"));
         assert_eq!(fourcc("MJPG"), Some(FourCC::new(b"MJPG")));
         assert_eq!(subtype(FourCC::new(b"H264")), None);
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn a_camera_that_is_off_is_closed_and_shows_nothing_in_every_source() {
+        use estream_gpu::{Compositor, GpuContext, GpuOptions, GradientRenderer};
+        let software = GpuOptions {
+            force_software: true,
+            ..Default::default()
+        };
+        let gpu = GpuContext::new_headless(&GpuOptions::default())
+            .or_else(|_| GpuContext::new_headless(&software))
+            .unwrap();
+        let ctx = SourceContext {
+            gpu: &gpu,
+            compositor: &Compositor::new(&gpu),
+            gradients: &GradientRenderer::new(&gpu),
+            source: estream_core::SourceId::new(),
+        };
+        // No such camera: nothing real is turned on.
+        let on = serde_json::json!({ "device": "test:no-such-camera", "avatar": "mask" });
+        let mut off = on.clone();
+        off["camera_off"] = true.into();
+        let tick = |s: &mut CameraSource| {
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            s.tick(&ctx, &mut encoder, Timestamp::ZERO);
+        };
+        let (mut a, mut b) = (CameraSource::new(&ctx), CameraSource::new(&ctx));
+        a.update(&ctx, &on).unwrap();
+        b.update(&ctx, &on).unwrap();
+        tick(&mut b);
+        assert!(b.worker.is_some() && b.cover.is_some());
+
+        a.update(&ctx, &off).unwrap();
+        tick(&mut a);
+        tick(&mut b);
+        for s in [&a, &b] {
+            assert_eq!(s.status(), SourceStatus::Off);
+            assert!(s.worker.is_none() && s.cover.is_none() && s.frame().is_none());
+        }
+
+        a.update(&ctx, &on).unwrap();
+        tick(&mut b);
+        for s in [&a, &b] {
+            assert_ne!(s.status(), SourceStatus::Off);
+            assert!(s.cover.is_some(), "the avatar is back before any picture");
+        }
+        assert!(b.worker.is_some());
     }
 
     #[test]

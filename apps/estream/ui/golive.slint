@@ -1044,7 +1044,9 @@ export component SourceLoadDialog inherits Modal {
 // "Show your real face?": an avatar is about to be turned off while others can see the camera.
 export component UncoverDialog inherits Modal {
     in property <string> name;
-    /// `true`: show the camera picture; `false`: keep the avatar.
+    /// The camera goes on again (else it loses its avatar).
+    in property <bool> turns-on;
+    /// `true`: show the camera picture; `false`: leave it as it is.
     callback answer(bool);
 
     card-width: 440px;
@@ -1075,11 +1077,11 @@ export component UncoverDialog inherits Modal {
             }
             VerticalLayout {
                 alignment: center;
-                Text { text: "Show your real face?"; color: Theme.text; font-size: Theme.font-xl; font-weight: 700; }
+                Text { text: root.turns-on ? "Turn the camera on?" : "Show your real face?"; color: Theme.text; font-size: Theme.font-xl; font-weight: 700; }
             }
         }
         Text {
-            text: "This turns off the avatar on “" + root.name + "” while your picture is going out. Everyone watching sees your camera at once.";
+            text: root.turns-on ? "This turns on the camera of “" + root.name + "” again while your picture is going out." : "This turns off the avatar on “" + root.name + "” while your picture is going out. Everyone watching sees your camera at once.";
             color: Theme.text;
             font-size: Theme.font-m;
             wrap: word-wrap;
@@ -1087,8 +1089,8 @@ export component UncoverDialog inherits Modal {
         HorizontalLayout {
             spacing: 8px;
             Rectangle { horizontal-stretch: 1; }
-            Button { text: "Keep the avatar"; kind: "primary"; clicked => { root.answer(false); } }
-            Button { text: "Show my face"; kind: "danger"; clicked => { root.answer(true); } }
+            Button { text: root.turns-on ? "Leave it off" : "Keep the avatar"; kind: "primary"; clicked => { root.answer(false); } }
+            Button { text: root.turns-on ? "Turn on" : "Show my face"; kind: "danger"; clicked => { root.answer(true); } }
         }
     }
 }

@@ -991,7 +991,7 @@ impl VideoCore {
                             }
                             Err(e) => (None, SourceStatus::Error(e.to_string())),
                         };
-                    if !matches!(status, SourceStatus::Active) {
+                    if !matches!(status, SourceStatus::Active | SourceStatus::Off) {
                         tracing::warn!(source = %def.name, ?status, "source not active");
                     }
                     self.sources.insert(

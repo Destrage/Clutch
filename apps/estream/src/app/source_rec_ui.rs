@@ -131,6 +131,17 @@ impl App {
         snapshot.scene(scene?)?.find_item(item)?.source_id()
     }
 
+    /// Turns the camera of a row in the source list, or of the selected item, off or on.
+    pub fn camera_switch(&mut self, item: &str) {
+        let Some(source) = self.source_of_item(item) else {
+            return;
+        };
+        let snapshot = self.engine.as_ref().map(|e| e.snapshot());
+        if let Some(command) = snapshot.and_then(|s| crate::camera::switch(&s, source)) {
+            self.exec(command);
+        }
+    }
+
     /// Record this source, or stop it (which takes two steps).
     pub fn source_record(&mut self, item: &str) {
         let Some(source) = self.source_of_item(item) else {

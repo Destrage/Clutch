@@ -7,6 +7,7 @@ mod actions;
 mod app;
 mod avatar;
 mod backups;
+mod camera;
 mod channel;
 mod chat;
 mod clip_picker;

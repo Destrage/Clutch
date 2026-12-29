@@ -6295,10 +6295,11 @@ impl App {
 
     // ------------------------------------------------------------ commands
 
-    fn exec(&mut self, command: Command) -> bool {
+    fn exec(&mut self, mut command: Command) -> bool {
         let Some(engine) = &self.engine else {
             return false;
         };
+        crate::camera::join_added(&engine.snapshot(), &mut command);
         match engine.execute(command) {
             Ok(_) => {
                 self.dirty = true;
@@ -8096,7 +8097,9 @@ impl App {
         let check = origin != crate::confirm::Origin::Now
             && !self.settings.enabled_destinations().is_empty();
         if check && let Some(w) = self.window() {
-            let mut problems = prelive_problems(&self.program_problems(), w.get_mic_state());
+            let mut missing = self.program_problems();
+            missing.extend(self.program_cameras_off());
+            let mut problems = prelive_problems(&missing, w.get_mic_state());
             let overload = self.encode_context().warning(&self.settings);
             w.set_prelive_optimize(overload.is_some());
             problems.extend(overload);
@@ -13888,6 +13891,28 @@ impl App {
     /// Visible items of the edited canvas's program scene whose source is unavailable:
     /// (item id, source name, reason).
     fn program_problems(&self) -> Vec<(String, String, String)> {
+        let infos = self.engine.as_ref().map(|e| e.source_infos());
+        self.program_items(&|_, id| status_problem(infos.as_ref().and_then(|i| i.get(&id))))
+    }
+
+    /// The program scene's visible cameras that are turned off. Not a problem while working, but
+    /// worth a look before going live.
+    fn program_cameras_off(&self) -> Vec<(String, String, String)> {
+        self.program_items(&|p, id| {
+            let source = p.source(id);
+            match source.is_some_and(|s| crate::camera::turned_off(p, s)) {
+                true => "Camera is off".into(),
+                false => String::new(),
+            }
+        })
+    }
+
+    /// The program scene's visible items for which `reason` has something to say (item id, name,
+    /// reason).
+    fn program_items(
+        &self,
+        reason: &dyn Fn(&Project, SourceId) -> String,
+    ) -> Vec<(String, String, String)> {
         let Some(engine) = &self.engine else {
             return Vec::new();
         };
@@ -13899,12 +13924,11 @@ impl App {
         else {
             return Vec::new();
         };
-        let infos = engine.source_infos();
         let mut out = Vec::new();
         unavailable_items(
             &scene.items,
             &snapshot,
-            &|id| status_problem(infos.get(&id)),
+            &|id| reason(&snapshot, id),
             &mut out,
         );
         out
@@ -16533,6 +16557,10 @@ impl App {
     pub fn prop_browse(&mut self, key: &str) {
         let filters = match self.prop(key).map(|p| p.kind) {
             Some(PropKind::Path { filters }) => filters,
+            Some(PropKind::Button { .. }) if key == estream_capture::camera::POWER_BUTTON => {
+                self.camera_switch("");
+                return;
+            }
             Some(PropKind::Button { .. }) if key == estream_capture::AVATAR_LIBRARY_BUTTON => {
                 self.characters_open();
                 return;
@@ -16822,22 +16850,26 @@ impl App {
             return;
         }
         settings[key] = value;
+        if def.kind == crate::camera::KIND && key == "device" {
+            crate::camera::join(&snapshot, &mut settings);
+        }
         let has_avatar = estream_capture::camera::has_avatar;
         if def.kind == "camera" && has_avatar(&def.settings) && !has_avatar(&settings) {
             let pending = crate::avatar::Pending::Settings(source, settings.clone());
-            if self.asks_to_uncover(source, &def.name, pending) {
+            if self.asks_on_air(source, &def.name, false, pending) {
                 return;
             }
         }
         self.exec(Command::SetSourceSettings { source, settings });
     }
 
-    /// While viewers, a recording or a call would see it, asks before the camera `name`
-    /// loses its avatar. `true`: asked, so don't do it yet.
-    fn asks_to_uncover(
+    /// While viewers, a recording or a call would see it, asks before the camera `name` loses its
+    /// avatar, or before it goes on again (`turns_on`). `true`: asked, so don't do it yet.
+    fn asks_on_air(
         &mut self,
         camera: SourceId,
         name: &str,
+        turns_on: bool,
         pending: crate::avatar::Pending,
     ) -> bool {
         let on_air = self.stream.is_some()
@@ -16849,12 +16881,14 @@ impl App {
         }
         let Some(w) = self.window() else { return false };
         w.set_uncover_name(name.into());
+        w.set_uncover_turns_on(turns_on);
         w.set_uncover_open(true);
         self.pending_uncover = Some(pending);
         true
     }
 
-    /// "Show your real face?": `show` does what was held back, otherwise it's dropped.
+    /// "Show your real face?" or "Turn the camera on?": `show` does what was held back, otherwise
+    /// it's dropped.
     pub fn uncover_answer(&mut self, show: bool) {
         if let Some(w) = self.window() {
             w.set_uncover_open(false);
@@ -16869,19 +16903,21 @@ impl App {
         }
     }
 
-    /// Undo or redo from inside the app. Asks first if that would turn an avatar off on air.
+    /// Undo or redo from inside the app. Asks first if that would turn an avatar off or a
+    /// camera on while on air.
     fn undo_or_redo(&mut self, redo: bool) {
-        let uncovered = self.engine.as_ref().and_then(|e| {
-            let next = e.peek_history(redo).ok()??;
-            crate::avatar::uncovered(&e.snapshot(), &next)
+        let shown = self.engine.as_ref().and_then(|e| {
+            let (now, next) = (e.snapshot(), e.peek_history(redo).ok()??);
+            let uncovered = crate::avatar::uncovered(&now, &next).map(|c| (c, false));
+            uncovered.or_else(|| crate::camera::turned_on(&now, &next).map(|c| (c, true)))
         });
-        if let Some((camera, name)) = uncovered {
+        if let Some(((camera, name), turns_on)) = shown {
             let pending = if redo {
                 crate::avatar::Pending::Redo
             } else {
                 crate::avatar::Pending::Undo
             };
-            if self.asks_to_uncover(camera, &name, pending) {
+            if self.asks_on_air(camera, &name, turns_on, pending) {
                 return;
             }
         }
@@ -18512,6 +18548,8 @@ fn push_layers(
             recording: mark.recording,
             stop_armed: mark.armed,
             record_always: source.is_some_and(|s| s.record),
+            camera: source.is_some_and(|s| s.kind == crate::camera::KIND),
+            camera_off: source.is_some_and(|s| crate::camera::turned_off(snapshot, s)),
             id: id_str(item.id),
             name: item
                 .name
@@ -19484,6 +19522,7 @@ pub fn install(app: &Shared, w: &AppWindow) -> Vec<slint::Timer> {
     on!(on_uncover_answer, |a, show| a.uncover_answer(show));
     on!(on_source_record, |a, id| a.source_record(&id));
     on!(on_source_record_always, |a, id| a.source_record_always(&id));
+    on!(on_camera_switch, |a, id| a.camera_switch(&id));
     on!(on_source_load_answer, |a, answer| a
         .source_load_answer(answer));
     on!(on_characters_act, |a, what, id, index| a

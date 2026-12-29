@@ -3,7 +3,7 @@
 Stream, record and clip your best moments, then cut them into beat-synced montages. Clutch is a modern studio written from scratch in Rust, with a wgpu compositor, a Slint UI and FFmpeg encoding.
 
 **Features so far:**
-- scenes and sources: display, window and camera capture, media files and playlists, browser pages, test patterns;
+- scenes and sources: display, window and camera capture (a camera can be turned off without removing it), media files and playlists, browser pages, test patterns;
 - audio mixer with filters;
 - recording and replay buffer;
 - streaming to several platforms at once;

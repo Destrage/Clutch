@@ -6,6 +6,7 @@
 
 pub use crate::camera::{CameraFormat, best_format};
 use crate::cover::{Cover, CoverSettings, Picture};
+use crate::power::{self, KeepOff, OpenCamera};
 use estream_core::{Size, Timestamp};
 use estream_engine::source::parse;
 use estream_engine::{
@@ -17,8 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
-use std::thread::JoinHandle;
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree};
@@ -179,11 +179,15 @@ fn native_formats(reader: &IMFSourceReader) -> Vec<(u32, CameraFormat)> {
     out
 }
 
+static FORMATS: LazyLock<Mutex<HashMap<String, Vec<CameraFormat>>>> = LazyLock::new(Mutex::default);
+
+fn found_formats(id: &str) -> Option<Vec<CameraFormat>> {
+    FORMATS.lock().ok().and_then(|c| c.get(id).cloned())
+}
+
 /// Formats a device supports (cached; opening a device is slow).
 pub fn formats(id: &str) -> Vec<CameraFormat> {
-    static CACHE: OnceLock<Mutex<HashMap<String, Vec<CameraFormat>>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(Default::default);
-    if let Some(found) = cache.lock().ok().and_then(|c| c.get(id).cloned()) {
+    if let Some(found) = found_formats(id) {
         return found;
     }
     if !startup() {
@@ -199,7 +203,7 @@ pub fn formats(id: &str) -> Vec<CameraFormat> {
             .cmp(&(a.width * a.height, (a.fps() * 1000.0) as u64))
     });
     list.dedup_by(|a, b| a.key() == b.key());
-    if let Ok(mut c) = cache.lock() {
+    if let Ok(mut c) = FORMATS.lock() {
         c.insert(id.to_owned(), list.clone());
     }
     list
@@ -262,15 +266,13 @@ struct Worker {
     shared: Arc<Mutex<Shared>>,
     /// Frames a second the camera was set to (`f32` bits; 0 before that).
     rate: Arc<AtomicU32>,
-    thread: Option<JoinHandle<()>>,
 }
 
 impl Drop for Worker {
     fn drop(&mut self) {
+        // The thread notices after the read it is in and closes the camera. Waiting for that
+        // (a stalled read takes long) would stop the video thread.
         self.stop.store(true, Ordering::Release);
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
     }
 }
 
@@ -278,15 +280,18 @@ fn spawn_worker(device: String, format: String) -> Worker {
     let stop = Arc::new(AtomicBool::new(false));
     let shared = Arc::new(Mutex::new(Shared::default()));
     let rate = Arc::new(AtomicU32::new(0));
-    let thread = {
+    {
         let (stop, shared, rate) = (stop.clone(), shared.clone(), rate.clone());
-        std::thread::Builder::new()
+        let spawned = std::thread::Builder::new()
             .name("estream-camera".into())
             .spawn(move || {
                 let reason = match run_worker(&device, &format, &stop, &shared, &rate) {
                     Ok(()) => "Camera stopped".to_owned(),
                     Err(e) => e,
                 };
+                if stop.load(Ordering::Acquire) {
+                    return;
+                }
                 let still_connected = devices().iter().any(|d| d.id == device);
                 let taken = reason == TAKEN;
                 if let Ok(mut s) = shared.lock() {
@@ -300,15 +305,12 @@ fn spawn_worker(device: String, format: String) -> Worker {
                         taken,
                     });
                 }
-            })
-            .ok()
-    };
-    Worker {
-        stop,
-        shared,
-        rate,
-        thread,
+            });
+        if let Err(e) = spawned {
+            tracing::error!(error = %e, "couldn't start a camera thread");
+        }
     }
+    Worker { stop, shared, rate }
 }
 
 fn run_worker(
@@ -318,6 +320,9 @@ fn run_worker(
     shared: &Mutex<Shared>,
     rate: &AtomicU32,
 ) -> Result<(), String> {
+    let Some(mut open) = OpenCamera::wait(device, stop) else {
+        return Ok(());
+    };
     // SAFETY: per-thread COM init; balanced by thread exit.
     let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
     if !startup() {
@@ -382,6 +387,7 @@ fn run_worker(
             .is_ok_and(|r| MFNominalRange(r as i32) == MFNominalRange_0_255);
         (w, h, matrix, full)
     };
+    open.started = true;
     tracing::info!(device, format = %wanted.1.label(), "camera started");
 
     let mut back: Vec<u8> = Vec::new();
@@ -472,6 +478,9 @@ pub struct CameraSettings {
     pub device: String,
     /// Format key (see [`CameraFormat::key`]); empty = automatic.
     pub format: String,
+    /// Turned off: the camera isn't opened.
+    #[serde(rename = "camera_off")]
+    pub off: bool,
     #[serde(flatten)]
     pub(crate) cover: CoverSettings,
 }
@@ -489,6 +498,10 @@ pub struct CameraSource {
     next_attempt: Instant,
     /// When the camera recently dropped out while still connected (to notice it happening often).
     dropouts: Vec<Instant>,
+    /// While the settings turn the camera off.
+    keep_off: Option<KeepOff>,
+    /// Whether it is off now, through these settings or another source's.
+    off: bool,
 }
 
 /// Dropouts within this window that make the camera count as unreliable.
@@ -508,6 +521,27 @@ impl CameraSource {
             status: SourceStatus::Unavailable("Starting camera…".into()),
             next_attempt: Instant::now(),
             dropouts: Vec::new(),
+            keep_off: None,
+            off: false,
+        }
+    }
+
+    /// Turns the camera off or on. Off lets go of it and of everything it showed.
+    fn set_off(&mut self, ctx: &SourceContext<'_>, off: bool) {
+        self.off = off;
+        self.worker = None;
+        self.frame = None;
+        self.binding = None;
+        self.cover = None;
+        self.sequence = 0;
+        self.dropouts.clear();
+        self.next_attempt = Instant::now();
+        if off {
+            self.status = SourceStatus::Off;
+        } else {
+            self.status = SourceStatus::Unavailable("Starting camera…".into());
+            let none = CoverSettings::default();
+            Cover::apply(&mut self.cover, ctx, &none, &self.settings.cover);
         }
     }
 
@@ -617,6 +651,13 @@ impl CameraSource {
 impl VideoSource for CameraSource {
     fn update(&mut self, ctx: &SourceContext<'_>, settings: &Value) -> Result<(), SourceError> {
         let new: CameraSettings = parse(settings)?;
+        self.keep_off = KeepOff::wanted(new.off, &new.device);
+        let off = new.off || power::kept_off(&new.device);
+        if off || self.off {
+            self.settings = new;
+            self.set_off(ctx, off);
+            return Ok(());
+        }
         if (&new.device, &new.format) != (&self.settings.device, &self.settings.format) {
             self.worker = None;
             self.next_attempt = Instant::now();
@@ -632,6 +673,14 @@ impl VideoSource for CameraSource {
     }
 
     fn tick(&mut self, ctx: &SourceContext<'_>, encoder: &mut wgpu::CommandEncoder, _: Timestamp) {
+        // Another source can turn the same camera off or on.
+        let off = self.settings.off || power::kept_off(&self.settings.device);
+        if off != self.off {
+            self.set_off(ctx, off);
+        }
+        if off {
+            return;
+        }
         self.read(ctx, encoder);
         if let Some(cover) = &mut self.cover {
             cover.tick(ctx, encoder, Instant::now());
@@ -686,21 +735,18 @@ pub fn source_type() -> SourceType {
             } else {
                 current
             };
-            let mut format_options = vec![SelectOption::new(
-                "",
-                "Automatic (best quality up to 1080p60)",
+            let mut list = vec![Property::select(
+                "device",
+                "Device",
+                device_options,
+                device.clone(),
             )];
-            if !device.is_empty() {
-                format_options.extend(
-                    formats(&device)
-                        .iter()
-                        .map(|f| SelectOption::new(f.key(), f.label())),
-                );
-            }
-            let mut list = vec![
-                Property::select("device", "Device", device_options, device),
-                Property::select("format", "Resolution / frame rate", format_options, ""),
-            ];
+            list.extend(power::properties(
+                settings,
+                &device,
+                |d| found_formats(d).unwrap_or_default(),
+                formats,
+            ));
             list.extend(
                 parse::<CoverSettings>(settings)
                     .unwrap_or_default()
@@ -718,6 +764,7 @@ pub fn source_type() -> SourceType {
         let mut list = vec![
             Property::select("device", "Device", vec![], ""),
             Property::select("format", "Resolution / frame rate", vec![], ""),
+            power::validation(),
         ];
         list.extend(CoverSettings::default().properties(true));
         PropertySchema::new(list)
@@ -762,6 +809,54 @@ mod tests {
             .update(&ctx, &serde_json::json!({ "avatar": 5 }))
             .expect_err("not a choice");
         assert!(source.cover.is_some(), "bad settings leave the avatar on");
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn a_camera_that_is_off_is_closed_and_shows_nothing_in_every_source() {
+        use estream_gpu::{Compositor, GpuContext, GpuOptions, GradientRenderer};
+        let software = GpuOptions {
+            force_software: true,
+            ..Default::default()
+        };
+        let gpu = GpuContext::new_headless(&GpuOptions::default())
+            .or_else(|_| GpuContext::new_headless(&software))
+            .unwrap();
+        let ctx = SourceContext {
+            gpu: &gpu,
+            compositor: &Compositor::new(&gpu),
+            gradients: &GradientRenderer::new(&gpu),
+            source: estream_core::SourceId::new(),
+        };
+        // No such camera: nothing real is turned on.
+        let on = serde_json::json!({ "device": "test:no-such-camera", "avatar": "mask" });
+        let mut off = on.clone();
+        off["camera_off"] = true.into();
+        let tick = |s: &mut CameraSource| {
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            s.tick(&ctx, &mut encoder, Timestamp::ZERO);
+        };
+        let (mut a, mut b) = (CameraSource::new(&ctx), CameraSource::new(&ctx));
+        a.update(&ctx, &on).unwrap();
+        b.update(&ctx, &on).unwrap();
+        tick(&mut b);
+        assert!(b.worker.is_some() && b.cover.is_some());
+
+        a.update(&ctx, &off).unwrap();
+        tick(&mut a);
+        tick(&mut b);
+        for s in [&a, &b] {
+            assert_eq!(s.status(), SourceStatus::Off);
+            assert!(s.worker.is_none() && s.cover.is_none() && s.frame().is_none());
+        }
+
+        a.update(&ctx, &on).unwrap();
+        tick(&mut b);
+        for s in [&a, &b] {
+            assert_ne!(s.status(), SourceStatus::Off);
+            assert!(s.cover.is_some(), "the avatar is back before any picture");
+        }
+        assert!(b.worker.is_some());
     }
 
     #[test]

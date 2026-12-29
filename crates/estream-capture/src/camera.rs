@@ -13,6 +13,20 @@ pub(crate) fn is_avatar(choice: &str) -> bool {
     !matches!(choice, "" | "off")
 }
 
+/// The setting that turns a camera off.
+pub const OFF_SETTING: &str = "camera_off";
+
+/// The "Turn camera off" button among a camera's settings.
+pub const POWER_BUTTON: &str = "camera_power";
+
+/// Whether camera settings turn the camera off.
+pub fn is_off(settings: &serde_json::Value) -> bool {
+    settings
+        .get(OFF_SETTING)
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or_default()
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct CameraFormat {
     pub width: u32,
@@ -23,6 +37,21 @@ pub struct CameraFormat {
 }
 
 impl CameraFormat {
+    /// Reads what [`CameraFormat::key`] wrote.
+    pub fn from_key(key: &str) -> Option<Self> {
+        let (size, rest) = key.split_once('@')?;
+        let (rate, subtype) = rest.split_once(':')?;
+        let (width, height) = size.split_once('x')?;
+        let (num, den) = rate.split_once('/')?;
+        Some(Self {
+            width: width.parse().ok()?,
+            height: height.parse().ok()?,
+            fps_num: num.parse().ok()?,
+            fps_den: den.parse().ok()?,
+            subtype: subtype.to_owned(),
+        })
+    }
+
     pub fn fps(&self) -> f64 {
         self.fps_num as f64 / self.fps_den.max(1) as f64
     }
@@ -96,6 +125,9 @@ mod tests {
             3840
         );
         assert_eq!(f(1920, 1080, 60, "MJPG").key(), "1920x1080@60/1:MJPG");
+        let odd = f(640, 480, 15, "NV12");
+        assert_eq!(CameraFormat::from_key(&odd.key()), Some(odd));
+        assert_eq!(CameraFormat::from_key("640x480"), None);
         // A bigger picture at a choppy rate loses to smooth 720p.
         assert_eq!(
             best_format(&[f(1280, 800, 10, "YUY2"), f(1280, 720, 30, "MJPG")]).unwrap(),
