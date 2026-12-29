@@ -263,3 +263,31 @@ fn srgb(v: f32) -> f32 {
         1.055 * v.powf(1.0 / 2.4) - 0.055
     }
 }
+
+#[test]
+fn close_hats_reach_over_the_long_head() {
+    for hat in ["hat_cap", "hat_headphones", "hat_mohawk"] {
+        for head in Slot::Head.choices() {
+            let mut recipe = Recipe::default();
+            recipe.head.part = head.id.into();
+            let top = |recipe: &Recipe| {
+                let parts = recipe.build().unwrap().parts;
+                let points = parts.iter().flat_map(|p| {
+                    let at = |v: &estream_gpu::ModelVertex| {
+                        p.place.transform_point3(Vec3::from(v.position))
+                    };
+                    p.mesh.vertices.iter().map(at)
+                });
+                // Over the middle of the head.
+                points
+                    .filter(|p| p.x.abs() < 0.2 && p.z.abs() < 0.2)
+                    .map(|p| p.y)
+                    .fold(0.0, f32::max)
+            };
+            recipe.hat = Pick::default();
+            let bare = top(&recipe);
+            recipe.hat.part = hat.into();
+            assert!(top(&recipe) > bare + 0.02, "{hat} on {}", head.id);
+        }
+    }
+}
