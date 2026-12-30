@@ -128,7 +128,9 @@ jobs:
       - run: cargo clippy -p estream --all-targets -j 1 -- -D warnings
       # The browser test launches the helper binary, which `cargo test` doesn't build.
       - run: cargo build -p estream-browser
-      - run: cargo test --workspace --no-fail-fast
+      # One test at a time, as on Windows: tests that render or record in real time starve each
+      # other on the runner's few cores, and a different one fails on each run.
+      - run: cargo test --workspace --no-fail-fast -- --test-threads=1
 
   appimage:
     # Built on the oldest supported Ubuntu (PipeWire 1.0, which the bindings need), so the
