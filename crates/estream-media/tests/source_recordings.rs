@@ -292,6 +292,31 @@ fn a_source_without_sound_carries_the_full_mix() {
 }
 
 #[test]
+fn the_full_mix_can_be_left_out_next_to_own_sound() {
+    let game = def("Game", "ramp_sound", json!({}));
+    let camera = def("Camera", "ramp", json!({}));
+    let (game_id, camera_id) = (game.id, camera.id);
+    let engine = engine(vec![game, camera]);
+    let dir = temp_dir("source-no-mix");
+    let set = RecordingSettings {
+        source_full_mix: false,
+        ..settings(&dir)
+    };
+    let game = SourceRecording::start(&engine, game_id, &set).unwrap();
+    let camera = SourceRecording::start(&engine, camera_id, &set).unwrap();
+    wait(game.stats(), 30);
+    wait(camera.stats(), 30);
+    let game = game.stop(&engine).unwrap();
+    let camera = camera.stop(&engine).unwrap();
+    let p = probe(&game);
+    assert_eq!(p.audio_names, [Some("Game".to_owned())]);
+    assert_eq!(p.audio_default, [true]);
+    assert!(peak(&game, 0) > 0.1, "its own sound");
+    // Without sound of its own, the mix stays.
+    assert_eq!(probe(&camera).audio_names, [Some("Full mix".to_owned())]);
+}
+
+#[test]
 fn record_takes_the_marked_sources_along_from_the_same_moment() {
     let shown = def("Shown", "ramp", json!({}));
     let id = shown.id;

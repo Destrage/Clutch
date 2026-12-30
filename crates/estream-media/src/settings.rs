@@ -247,6 +247,9 @@ pub struct RecordingSettings {
     pub source_size: SourceSize,
     pub source_half_fps: bool,
     pub source_background: estream_core::Rgba8,
+    /// A source's file also carries the full mix, after its own sound. Without own sound it always
+    /// gets the mix.
+    pub source_full_mix: bool,
 }
 
 impl Default for RecordingSettings {
@@ -280,6 +283,7 @@ impl Default for RecordingSettings {
             source_size: SourceSize::Own,
             source_half_fps: false,
             source_background: estream_core::Rgba8::new(0, 0, 0, 255),
+            source_full_mix: true,
         }
     }
 }
@@ -1116,5 +1120,6 @@ mod tests {
         let old: RecordingSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(old, RecordingSettings::default());
         assert_eq!(old.source_size, SourceSize::Own);
+        assert!(old.source_full_mix);
     }
 }
