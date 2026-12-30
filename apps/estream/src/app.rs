@@ -11428,6 +11428,7 @@ impl App {
             replay_seconds: r.replay_seconds as f32,
             source_size: r.source_size.index() as i32,
             source_rate: r.source_half_fps as i32,
+            source_full_mix: r.source_full_mix,
             rec_sources_only: r.sources_only as i32,
             source_background: SOURCE_BACKGROUNDS
                 .iter()
@@ -12898,6 +12899,7 @@ impl App {
             "rec-sources-only" => r.sources_only = i == 1,
             "source-size" => r.source_size = estream_media::SourceSize::from_index(i),
             "source-rate" => r.source_half_fps = i == 1,
+            "source-full-mix" => r.source_full_mix = value > 0.5,
             "source-background" => {
                 r.source_background = SOURCE_BACKGROUNDS[i.min(SOURCE_BACKGROUNDS.len() - 1)]
             }

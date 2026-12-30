@@ -2250,6 +2250,12 @@ export component SettingsDialog inherits Modal {
                             selected(i) => { root.set("source-background", i); }
                         }
                     }
+                    SettingRow {
+                        label: "Include the full mix";
+                        inline: true;
+                        hint: "A second audio track with everything heard on the canvas. Sources without sound always get it";
+                        Toggle { checked: root.form.source-full-mix; toggled(v) => { root.set("source-full-mix", v ? 1 : 0); } }
+                    }
                 }
 
                 if root.page == 3: VerticalLayout {

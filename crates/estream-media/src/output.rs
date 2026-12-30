@@ -220,8 +220,8 @@ impl SourceRecording {
                 .get(&def.kind)
                 .is_some_and(|t| t.has_audio());
         let settings = RecordingSettings {
-            // The full mix.
-            tracks: 1,
+            // The full mix, unless its own sound is enough.
+            tracks: u8::from(settings.source_full_mix || !own),
             size: crate::settings::OutputSize::Canvas,
             half_fps: false,
             ..settings.clone()
